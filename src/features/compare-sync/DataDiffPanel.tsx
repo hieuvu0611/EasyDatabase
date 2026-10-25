@@ -1,0 +1,301 @@
+import { useState } from "react";
+import CodeMirror from "@uiw/react-codemirror";
+import { sql } from "@codemirror/lang-sql";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { useThemeStore } from "../../stores/themeStore";
+import { TableDataDiff, TableDiff } from "../../shared/types";
+import { useTranslation } from "../../hooks/useTranslation";
+import {
+  Alert,
+  Badge,
+  Button,
+  EmptyState,
+  SegmentedControl,
+  Skeleton,
+  Switch,
+} from "../../shared/ds";
+
+const SQL_EXTENSIONS = [sql()];
+const MAX_INSERT_COLUMNS = 6;
+
+interface DataDiffPanelProps {
+  selectedTable: TableDiff | null;
+  dataLoading: boolean;
+  dataDiff: TableDataDiff | null;
+  dmlScript: string;
+  onChangeDmlScript: (val: string) => void;
+  includeDeletes: boolean;
+  onToggleIncludeDeletes: (include: boolean) => void;
+  copied: boolean;
+  onCopy: (text: string) => void;
+}
+
+type ViewMode = "rows" | "sql";
+
+export function formatCellValue(val: unknown): string {
+  if (val === null || val === undefined) return "NULL";
+  if (typeof val === "object") return JSON.stringify(val);
+  return String(val);
+}
+
+const cellStyle = {
+  padding: "var(--space-2) var(--space-3)",
+  verticalAlign: "top" as const,
+};
+
+function pkText(map: Record<string, unknown> | undefined, fallback: unknown) {
+  return map && Object.keys(map).length > 0
+    ? Object.entries(map)
+        .map(([k, v]) => `${k}=${formatCellValue(v)}`)
+        .join(", ")
+    : formatCellValue(fallback);
+}
+
+export function DataDiffPanel({
+  selectedTable,
+  dataLoading,
+  dataDiff,
+  dmlScript,
+  onChangeDmlScript,
+  includeDeletes,
+  onToggleIncludeDeletes,
+  copied,
+  onCopy,
+}: DataDiffPanelProps) {
+  const { t } = useTranslation();
+  const pref = useThemeStore((s) => s.pref);
+  const [viewMode, setViewMode] = useState<ViewMode>("rows");
+
+  if (!selectedTable) {
+    return (
+      <EmptyState
+        icon="table"
+        title={t("csSelectDataTablePrompt")}
+      />
+    );
+  }
+
+  const pkCols =
+    dataDiff?.pk_columns && dataDiff.pk_columns.length > 0
+      ? dataDiff.pk_columns
+      : selectedTable.pk_columns && selectedTable.pk_columns.length > 0
+        ? selectedTable.pk_columns
+        : dataDiff?.pk_column
+          ? [dataDiff.pk_column]
+          : [];
+
+  const totalRowChanges = dataDiff
+    ? dataDiff.inserts.length + dataDiff.updates.length + dataDiff.deletes.length
+    : 0;
+  const deleteCount = dataDiff?.deletes.length ?? 0;
+
+  const renderBody = () => {
+    if (dataLoading) {
+      return (
+        <div className="flex flex-col" style={{ gap: "var(--space-2)", padding: "var(--space-4)" }}>
+          <Skeleton height={28} />
+          <Skeleton height={28} />
+          <Skeleton height={28} />
+        </div>
+      );
+    }
+    if (!dataDiff || totalRowChanges === 0) {
+      return (
+        <EmptyState
+          tone="success"
+          icon="check-circle"
+          title={t("csDataFullySyncedTitle")}
+          description={t("csDataFullySyncedDesc")}
+        />
+      );
+    }
+    if (viewMode === "sql") {
+      return (
+        <CodeMirror
+          value={dmlScript}
+          onChange={onChangeDmlScript}
+          extensions={SQL_EXTENSIONS}
+          theme={pref === "light" ? "light" : oneDark}
+          editable={true}
+          height="100%"
+          aria-label={t("csDataSyncLabel")}
+        />
+      );
+    }
+    return (
+      <table
+        className="w-full text-left ed-t-mono"
+        style={{ borderCollapse: "collapse" }}
+      >
+        <thead
+          style={{
+            position: "sticky",
+            top: 0,
+            background: "var(--surface)",
+            borderBottom: "1px solid var(--separator)",
+            color: "var(--text-secondary)",
+            zIndex: "var(--z-content)",
+          }}
+        >
+          <tr>
+            <th style={{ ...cellStyle, width: 112 }}>{t("csColAction")}</th>
+            <th style={{ ...cellStyle, width: 200 }}>{t("csColPrimaryKey")}</th>
+            <th style={cellStyle}>{t("csColChanges")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {dataDiff.inserts.map((row, idx) => {
+            const entries = Object.entries(row);
+            const hidden = entries.length - MAX_INSERT_COLUMNS;
+            return (
+              <tr key={`ins-${idx}`} style={{ background: "var(--success-soft)" }}>
+                <td style={cellStyle}>
+                  <Badge tone="success" mono>+ INSERT</Badge>
+                </td>
+                <td style={cellStyle}>
+                  {pkCols.map((k) => `${k}=${formatCellValue(row[k])}`).join(", ")}
+                </td>
+                <td style={cellStyle}>
+                  <div className="flex flex-wrap" style={{ gap: "var(--space-1)" }}>
+                    {entries.slice(0, MAX_INSERT_COLUMNS).map(([k, v]) => (
+                      <span key={k}>
+                        <span style={{ color: "var(--text-secondary)" }}>{k}: </span>
+                        {formatCellValue(v)}
+                      </span>
+                    ))}
+                    {hidden > 0 ? (
+                      <span style={{ color: "var(--text-secondary)" }}>
+                        {t("csMoreColumns").replace("{count}", String(hidden))}
+                      </span>
+                    ) : null}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+
+          {dataDiff.updates.map((upd, idx) => (
+            <tr key={`upd-${idx}`} style={{ background: "var(--warning-soft)" }}>
+              <td style={cellStyle}>
+                <Badge tone="warning" mono>~ UPDATE</Badge>
+              </td>
+              <td style={cellStyle}>{pkText(upd.pk_values, upd.pk_value)}</td>
+              <td style={cellStyle}>
+                <div className="flex flex-wrap" style={{ gap: "var(--space-2)" }}>
+                  {Object.entries(upd.changed_columns).map(([col, newVal]) => (
+                    <span key={col} className="inline-flex items-center" style={{ gap: "var(--space-1)" }}>
+                      <b>{col}:</b>
+                      <span style={{ color: "var(--destructive)", textDecoration: "line-through" }}>
+                        {formatCellValue(upd.old_columns[col])}
+                      </span>
+                      <span style={{ color: "var(--text-secondary)" }}>→</span>
+                      <span style={{ color: "var(--success)", fontWeight: 600 }}>
+                        {formatCellValue(newVal)}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </td>
+            </tr>
+          ))}
+
+          {includeDeletes
+            ? dataDiff.deletes.map((delPk, idx) => (
+                <tr key={`del-${idx}`} style={{ background: "var(--destructive-soft)" }}>
+                  <td style={cellStyle}>
+                    <Badge tone="destructive" mono>- DELETE</Badge>
+                  </td>
+                  <td style={cellStyle}>{pkText(dataDiff.delete_keys?.[idx], delPk)}</td>
+                  <td style={cellStyle} />
+                </tr>
+              ))
+            : null}
+        </tbody>
+      </table>
+    );
+  };
+
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden" style={{ gap: "var(--space-3)" }}>
+      {selectedTable.diff_type === "EQUAL" && totalRowChanges > 0 ? (
+        <Alert tone="info" compact>{t("csDataSchemaEqualNote")}</Alert>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between shrink-0" style={{ gap: "var(--space-3)" }}>
+        <div className="flex flex-wrap items-center" style={{ gap: "var(--space-2)" }}>
+          <span style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+            {t("csTableDataTitle").replace("{tableName}", selectedTable.name)}
+          </span>
+          {pkCols.length > 0 ? (
+            <Badge icon="key" mono>
+              {t("csPkColumnsLabel").replace("{cols}", pkCols.join(", "))}
+            </Badge>
+          ) : null}
+          {dataDiff && !dataLoading ? (
+            <>
+              <Badge tone="success">
+                {t("csInsertsCount").replace("{count}", String(dataDiff.inserts.length))}
+              </Badge>
+              <Badge tone="warning">
+                {t("csUpdatesCount").replace("{count}", String(dataDiff.updates.length))}
+              </Badge>
+              <Badge tone="destructive">
+                {t("csDeletesCount").replace("{count}", String(deleteCount))}
+              </Badge>
+            </>
+          ) : null}
+        </div>
+        <div className="flex items-center" style={{ gap: "var(--space-3)" }}>
+          <SegmentedControl
+            size="sm"
+            label={t("csViewModeLabel")}
+            value={viewMode}
+            onChange={(v) => setViewMode(v as ViewMode)}
+            options={[
+              { value: "rows", label: t("csViewRows") },
+              { value: "sql", label: t("csViewSql") },
+            ]}
+          />
+          {dmlScript ? (
+            <Button
+              size="sm"
+              icon={copied ? "check" : "copy"}
+              onClick={() => onCopy(dmlScript)}
+            >
+              {copied ? t("csCopiedBtn") : t("csCopySqlBtn")}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="flex items-center shrink-0" style={{ gap: "var(--space-3)" }}>
+        <Switch
+          checked={includeDeletes}
+          onChange={onToggleIncludeDeletes}
+          label={t("csIncludeDeletesLabel")}
+        />
+      </div>
+
+      {includeDeletes && deleteCount > 0 ? (
+        <Alert tone="warning" compact>
+          {t("csDeletesWarnAlert").replace("{count}", String(deleteCount))}
+        </Alert>
+      ) : null}
+
+      {dataDiff?.truncated ? (
+        <Alert tone="warning" compact>{t("csTruncatedWarning")}</Alert>
+      ) : null}
+
+      <div
+        className="flex-1 overflow-auto"
+        style={{
+          border: "1px solid var(--separator)",
+          borderRadius: "var(--radius-surface-compact)",
+          background: "var(--surface)",
+        }}
+      >
+        {renderBody()}
+      </div>
+    </div>
+  );
+}

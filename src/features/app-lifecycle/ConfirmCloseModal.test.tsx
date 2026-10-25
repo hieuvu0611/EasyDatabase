@@ -1,0 +1,101 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+
+const apiMock = vi.hoisted(() => ({
+  exitApp: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(() => Promise.resolve(() => {})),
+}));
+vi.mock("./appLifecycleApi", () => apiMock);
+
+import { ConfirmCloseModal } from "./ConfirmCloseModal";
+import { useBackupStore } from "../../stores/backupStore";
+import { useConnectionStore } from "../connection/connectionStore";
+import type { ConnectionMeta } from "../../shared/types";
+
+describe("ConfirmCloseModal", () => {
+  const onClose = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useBackupStore.setState({ jobs: [] });
+    useConnectionStore.setState({ activeConnections: [] });
+  });
+
+  it("renders modal with title and cancel/confirm buttons", () => {
+    render(<ConfirmCloseModal onClose={onClose} />);
+
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Quit Application" })).toBeInTheDocument();
+  });
+
+  it("calls onClose when Cancel button is clicked", () => {
+    render(<ConfirmCloseModal onClose={onClose} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves default focus to Cancel", () => {
+    render(<ConfirmCloseModal onClose={onClose} />);
+
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("calls onClose when Escape key is pressed", () => {
+    render(<ConfirmCloseModal onClose={onClose} />);
+
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls exitApp when Confirm button is clicked", async () => {
+    render(<ConfirmCloseModal onClose={onClose} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Quit Application" }));
+
+    await waitFor(() => {
+      expect(apiMock.exitApp).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("does not quit when Enter is pressed on the default Cancel button", () => {
+    render(<ConfirmCloseModal onClose={onClose} />);
+
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(apiMock.exitApp).not.toHaveBeenCalled();
+  });
+
+  it("displays running jobs warning if there are active backup/export jobs", () => {
+    useBackupStore.setState({
+      jobs: [
+        {
+          id: "job-1",
+          connId: "c1",
+          outputPath: "/tmp/out.sql",
+          status: "running",
+          startTime: Date.now(),
+        },
+      ],
+    });
+
+    render(<ConfirmCloseModal onClose={onClose} />);
+
+    expect(screen.getByTestId("confirm-close-running-jobs-warning")).toBeInTheDocument();
+  });
+
+  it("displays active connections info if active connections exist", () => {
+    useConnectionStore.setState({
+      activeConnections: [
+        { id: "c1", name: "Production DB", db_type: "postgres" } as ConnectionMeta,
+      ],
+    });
+
+    render(<ConfirmCloseModal onClose={onClose} />);
+
+    expect(screen.getByTestId("confirm-close-active-connections-info")).toBeInTheDocument();
+  });
+});

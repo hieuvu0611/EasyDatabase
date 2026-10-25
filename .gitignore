@@ -1,0 +1,81 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Auto Claude generated files
+.auto-claude/
+.auto-claude-security.json
+.auto-claude-status
+.claude_settings.json
+.worktrees/
+.security-key
+logs/security/
+.agents/
+.hallmark/
+
+docs/
+
+# --- Open-source cleanup: AI-agent tooling, internal notes, unused assets ---
+# AI assistant config / memory / plans
+.claude/
+.agents/
+.automate/
+.hallmark/
+.mcp.json
+.claude_settings.json
+CLAUDE.md
+AGENTS.md
+.cursor/
+.windsurf/
+.aider*
+.auto-claude*
+src-tauri/src/.auto-claude-security.json
+
+# Internal docs: only README.md is kept (root-anchored so nested LICENSES.md stays)
+/*.md
+!/README.md
+!/CONTRIBUTING.md
+docs/
+design/
+
+# Unused template assets
+public/tauri.svg
+public/vite.svg
+src/assets/react.svg
+
+# Build / generated
+src-tauri/target/
+src-tauri/gen/
+coverage/
+
+# Local env & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.sqlite
+*.db
+

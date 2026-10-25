@@ -1,0 +1,419 @@
+import { useState, useEffect, useCallback, useRef, memo } from "react";
+import { Maximize2, Link2, Copy, Check } from "lucide-react";
+import { Input, Select, Textarea } from "../../shared/ds";
+import { CellExpandModal } from "../../shared/ui/CellExpandModal";
+import { useShallow } from "zustand/react/shallow";
+import { useDataGridStore, type DirtyCell, type DataGridState } from "./dataGridStore";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
+import { useTranslation } from "../../hooks/useTranslation";
+import { CELL_CONTENT_HEIGHT_CLASS } from "./gridLayout";
+
+const MAX_CELL_LEN = 80;
+
+interface DataGridCellProps {
+  column: string;
+  rowIndex: number;
+  value: unknown;
+  isPrimaryKey?: boolean;
+  isForeignKey?: boolean;
+  foreignKeyOptions?: { value: string; label: string }[];
+  dataType?: string;
+  onSave?: (edit: DirtyCell) => void;
+  onFkClick?: (column: string, value: unknown) => void;
+}
+
+/**
+ * Renders a single cell with view/edit mode support.
+ * - View mode: displays truncated value with expand button for long content
+ * - Edit mode: shows input/select on double-click
+ * - Enter saves, Escape cancels
+ */
+export const DataGridCell = memo(function DataGridCell({
+  column,
+  rowIndex,
+  value,
+  isPrimaryKey = false,
+  isForeignKey = false,
+  foreignKeyOptions = [],
+  dataType = "text",
+  onSave,
+  onFkClick,
+}: DataGridCellProps) {
+  const [editValue, setEditValue] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [showExpandModal, setShowExpandModal] = useState(false);
+  const [copied, setCopied] = useState(false);
+  // The copy button is mounted only while hovered: rendering one per cell was most of the grid's DOM.
+  const [isHovered, setIsHovered] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
+  const { t } = useTranslation();
+
+  // One store subscription per cell (not one per field): cells mount by the hundred on every
+  // horizontal scroll step, so each extra subscription is paid ~700 times per commit.
+  const { isEditing, dirtyValue, stagedRow, rowsOffset, startEditing, stopEditing, updateDirtyValue, updateStagedRow } =
+    useDataGridStore(
+      useShallow((s: DataGridState) => ({
+        isEditing: s.editingCell?.rowIndex === rowIndex && s.editingCell?.column === column,
+        dirtyValue: s.dirtyCells.get(`${rowIndex}:${column}`)?.newValue,
+        stagedRow: rowIndex >= s.rowsOffset ? s.stagedInsertions[rowIndex - s.rowsOffset] : undefined,
+        rowsOffset: s.rowsOffset,
+        startEditing: s.startEditing,
+        stopEditing: s.stopEditing,
+        updateDirtyValue: s.updateDirtyValue,
+        updateStagedRow: s.updateStagedRow,
+      }))
+    );
+
+  const hasDirty = dirtyValue !== undefined;
+  const currentValue = hasDirty
+    ? dirtyValue
+    : stagedRow && column in stagedRow
+    ? stagedRow[column]
+    : value;
+
+  const handleCopyCell = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      const textToCopy =
+        currentValue === null || currentValue === undefined
+          ? "NULL"
+          : typeof currentValue === "object"
+          ? JSON.stringify(currentValue, null, 2)
+          : String(currentValue);
+
+      navigator.clipboard.writeText(textToCopy);
+      setCopied(true);
+      scheduleTimeout(() => setCopied(false), 1500);
+    },
+    [currentValue, scheduleTimeout]
+  );
+
+  const cancellingRef = useRef(false);
+  const blurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearBlurTimeout = useCallback(() => {
+    if (blurTimeoutRef.current !== null) {
+      clearTimeout(blurTimeoutRef.current);
+      blurTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearBlurTimeout();
+  }, [clearBlurTimeout]);
+
+  // Reset edit value when starting to edit
+  useEffect(() => {
+    if (isEditing) {
+      clearBlurTimeout();
+      cancellingRef.current = false;
+      setEditValue(
+        currentValue === null || currentValue === undefined
+          ? ""
+          : typeof currentValue === "object"
+          ? JSON.stringify(currentValue)
+          : String(currentValue)
+      );
+      setError(null);
+    }
+  }, [isEditing, currentValue, clearBlurTimeout]);
+
+  const validateValue = useCallback((_val: string): string | null => {
+    // Allow empty string "" so users can clear nullable columns to NULL
+    return null;
+  }, []);
+
+  const commitValue = useCallback((newValue: unknown) => {
+    if (rowIndex >= rowsOffset) {
+      updateStagedRow(rowIndex - rowsOffset, column, newValue);
+    } else {
+      updateDirtyValue(rowIndex, column, value, newValue);
+    }
+
+    if (onSave) {
+      onSave({ rowIndex, column, originalValue: value, newValue });
+    }
+  }, [rowIndex, column, value, onSave, updateDirtyValue, rowsOffset, updateStagedRow]);
+
+  const handleSave = useCallback(() => {
+    clearBlurTimeout();
+    const validationError = validateValue(editValue);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    cancellingRef.current = true;
+    const lowerType = (dataType || "").toLowerCase();
+    const isUntyped = lowerType === "" || lowerType === "mixed" || lowerType === "any";
+    const isNumericType =
+      isUntyped ||
+      /int|serial|numeric|decimal|float|double|real|number/.test(lowerType);
+    const isBooleanType = isUntyped || /bool/.test(lowerType);
+    const isJsonType = isUntyped || /json|object|array|bson|map/.test(lowerType);
+    const isTextType =
+      /text|varchar|char|bpchar|name|string|citext/.test(lowerType) &&
+      !/uuid|date|time|json|int|serial|numeric|decimal|float|double|real|number|bool/.test(lowerType);
+
+    let newValue: unknown =
+      editValue === "NULL"
+        ? null
+        : editValue === ""
+        ? isTextType
+          ? ""
+          : null
+        : editValue;
+    if (typeof newValue === "string" && newValue.trim() !== "") {
+      const trimmed = newValue.trim();
+      if (isJsonType && ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))) {
+        try {
+          newValue = JSON.parse(trimmed);
+        } catch {
+          // Keep as string if parsing fails
+        }
+      } else if (isBooleanType && (trimmed === "true" || trimmed === "false")) {
+        newValue = trimmed === "true";
+      } else if (isNumericType && !isNaN(Number(trimmed)) && trimmed !== "") {
+        newValue = Number(trimmed);
+      }
+    }
+
+    const isChanged =
+      hasDirty ||
+      rowIndex >= rowsOffset ||
+      (newValue === null) !== (value === null) ||
+      String(newValue ?? "") !== String(value ?? "");
+    if (isChanged) {
+      commitValue(newValue);
+    }
+    stopEditing();
+  }, [editValue, dataType, commitValue, stopEditing, validateValue, clearBlurTimeout, hasDirty, rowIndex, rowsOffset, value]);
+
+  const handleCancel = useCallback(() => {
+    clearBlurTimeout();
+    cancellingRef.current = true;
+    setEditValue(
+      currentValue === null || currentValue === undefined
+        ? ""
+        : typeof currentValue === "object"
+        ? JSON.stringify(currentValue)
+        : String(currentValue)
+    );
+    setError(null);
+    stopEditing();
+  }, [currentValue, stopEditing, clearBlurTimeout]);
+
+  const isLongText = editValue.length > 50 || editValue.includes("\n");
+
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (e.key === "Enter") {
+        if (isLongText && e.shiftKey) {
+          return;
+        }
+        e.preventDefault();
+        handleSave();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        handleCancel();
+      }
+    },
+    [handleSave, handleCancel, isLongText]
+  );
+
+  const handleDoubleClick = useCallback(() => {
+    clearBlurTimeout();
+    if (!isPrimaryKey) {
+      startEditing(rowIndex, column);
+    } else {
+      setShowExpandModal(true);
+    }
+  }, [isPrimaryKey, rowIndex, column, startEditing, clearBlurTimeout]);
+
+  const handleBlur = useCallback(() => {
+    clearBlurTimeout();
+    // Delay to allow click events on buttons/selects to fire first
+    blurTimeoutRef.current = setTimeout(() => {
+      blurTimeoutRef.current = null;
+      if (!cancellingRef.current && isEditing && !error) {
+        handleSave();
+      }
+    }, 150);
+  }, [isEditing, error, handleSave, clearBlurTimeout]);
+
+  // Render edit mode
+  if (isEditing) {
+    return (
+      <div className="w-full">
+        {isForeignKey && foreignKeyOptions.length > 0 ? (
+          <Select
+            value={editValue}
+            onChange={(e) => setEditValue(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onBlur={handleBlur}
+            autoFocus
+            invalid={Boolean(error)}
+            options={[{ value: "", label: "-- null --" }, ...foreignKeyOptions]}
+          />
+        ) : editValue.length > 50 || editValue.includes("\n") ? (
+          <Textarea
+            value={editValue}
+            onChange={(e) => {
+              setEditValue(e.target.value);
+              setError(null);
+            }}
+            onKeyDown={handleKeyDown}
+            onBlur={handleBlur}
+            autoFocus
+            rows={Math.min(Math.ceil(editValue.length / 40) + 1, 10)}
+            invalid={Boolean(error)}
+            placeholder={dataType.includes("int") || dataType.includes("float") ? "0" : t("cellEnterValuePlaceholder")}
+          />
+        ) : (
+          <Input
+            value={editValue}
+            onChange={(e) => {
+              setEditValue(e.target.value);
+              setError(null);
+            }}
+            onKeyDown={handleKeyDown}
+            onBlur={handleBlur}
+            autoFocus
+            autoComplete="off"
+            invalid={Boolean(error)}
+            placeholder={dataType.includes("int") || dataType.includes("float") ? "0" : t("cellEnterValuePlaceholder")}
+          />
+        )}
+        {error && <span className="text-xs text-danger mt-0.5 block">{error}</span>}
+      </div>
+    );
+  }
+
+  // Render view mode
+  const renderDisplayValue = () => {
+    const copyBtn = isHovered || copied ? (
+      <button
+        onClick={handleCopyCell}
+        className={`p-0.5 rounded transition-colors shrink-0 cursor-pointer ${
+          copied ? "text-ok bg-ok/10" : "text-muted hover:text-fg hover:bg-hover"
+        }`}
+        title={copied ? t("cellCopied") : isPrimaryKey ? t("cellCopyPrimaryKey") : t("cellCopyValue")}
+      >
+        {copied ? <Check size={15} className="text-ok" /> : <Copy size={15} style={{ color: "var(--icon-teal)" }} />}
+      </button>
+    ) : (
+      // Same footprint as the button (15px icon + p-0.5) so truncation doesn't shift on hover.
+      <span aria-hidden className="w-[19px] shrink-0" />
+    );
+
+    if (currentValue === null || currentValue === undefined) {
+      return (
+        <span className="flex items-center justify-between gap-1 min-w-0 w-full px-0.5">
+          <span className="text-faint/50 italic select-none font-sans">∅</span>
+          {copyBtn}
+        </span>
+      );
+    }
+
+    const fkLink = isForeignKey && onFkClick && (
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          onFkClick(column, currentValue);
+        }}
+        className="shrink-0 p-0.5 text-accent hover:text-accent-strong hover:bg-hover rounded transition-colors inline-flex items-center"
+        title={t("cellGoToReferencedRow")}
+      >
+        <Link2 size={15} />
+      </button>
+    );
+
+    if (typeof currentValue === "object" && currentValue !== null) {
+      const isArr = Array.isArray(currentValue);
+      const count = isArr ? (currentValue as unknown[]).length : Object.keys(currentValue as object).length;
+      const label = isArr ? `Array(${count})` : `Object(${count})`;
+      return (
+        <span className="flex items-center justify-between gap-1 min-w-0 w-full px-1">
+          <span className={`inline-flex items-center text-table leading-none font-mono px-2 py-0.5 max-h-full rounded border select-none ${
+            isArr 
+              ? "bg-accent/10 border-accent/25 text-accent-text"
+              : "bg-hover border-border text-muted"
+          }`}>
+            {label}
+          </span>
+          <span className="flex items-center gap-0.5 shrink-0">
+            {copyBtn}
+            {fkLink}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowExpandModal(true);
+              }}
+              className="p-0.5 text-muted hover:text-fg hover:bg-hover rounded transition-colors"
+              title={t("cellExpandContent")}
+            >
+              <Maximize2 size={15} style={{ color: "var(--icon-blue)" }} />
+            </button>
+          </span>
+        </span>
+      );
+    }
+
+    const str = String(currentValue);
+    const isLongContent = str.length > MAX_CELL_LEN;
+
+    if (!isLongContent) {
+      return (
+        <span className="flex items-center justify-between gap-1 min-w-0 w-full px-0.5">
+          <span className="block truncate whitespace-nowrap">{str}</span>
+          <span className="flex items-center gap-0.5 shrink-0">
+            {copyBtn}
+            {fkLink}
+          </span>
+        </span>
+      );
+    }
+
+    return (
+      <span className="flex items-center gap-1 min-w-0 flex-1 w-full justify-between px-0.5">
+        <span className="flex-1 truncate whitespace-nowrap min-w-0">{str.slice(0, MAX_CELL_LEN)}…</span>
+        <span className="flex items-center gap-0.5 shrink-0">
+          {copyBtn}
+          {fkLink}
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowExpandModal(true);
+            }}
+            className="p-0.5 text-muted hover:text-fg hover:bg-hover rounded transition-colors"
+            title={t("cellExpandContent")}
+          >
+            <Maximize2 size={15} style={{ color: "var(--icon-blue)" }} />
+          </button>
+        </span>
+      </span>
+    );
+  };
+
+  return (
+    <>
+      <div
+        className={`w-full ${CELL_CONTENT_HEIGHT_CLASS} flex items-center cursor-text group/cell ${hasDirty ? "bg-accent/10" : ""}`}
+        onDoubleClick={handleDoubleClick}
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => setIsHovered(false)}
+        title={isPrimaryKey ? t("cellPkReadonlyHint") : t("cellDoubleClickEdit")}
+      >
+        {renderDisplayValue()}
+      </div>
+      {showExpandModal && (
+        <CellExpandModal
+          column={column}
+          value={currentValue}
+          onClose={() => setShowExpandModal(false)}
+          onSave={isPrimaryKey ? undefined : commitValue}
+        />
+      )}
+    </>
+  );
+});

@@ -1,0 +1,416 @@
+import { sendAgentChatMessage } from "./agentApi";
+import {
+  doesToolRequireApproval,
+  executeAgentToolCall,
+  extractToolCallsFromResponse,
+} from "./agentTools";
+import { computeActionDigest } from "./agentActionTarget";
+import { findStaleSnapshot } from "./shareWithAgent";
+import { useAgentTraceStore, type TracePolicyDecision } from "./agentTrace";
+import type {
+  AgentChatMessage,
+  AgentRunContext,
+  AgentWireMessage,
+  AgentRunState,
+  AgentThread,
+  AgentToolCall,
+} from "./agentTypes";
+
+/** Runs the user asked to stop; checked between steps (an in-flight model call or write cannot be recalled). */
+const cancelRequests = new Set<string>();
+
+/** Model calls allowed per user message / approval round. */
+export const MAX_TOOL_STEPS = 4;
+
+/** Rough context budget for the replayed transcript (≈15k tokens) and per tool result. */
+export const MAX_HISTORY_CHARS = 60_000;
+export const MAX_RESULT_CHARS = 6_000;
+
+const TERMINAL_STATUSES: ReadonlySet<AgentToolCall["status"]> = new Set([
+  "completed",
+  "error",
+  "rejected",
+]);
+
+/** The slice of the store the run loop reads and writes. */
+export interface AgentRunHost {
+  get: () => { threads: AgentThread[] };
+  set: (
+    update: (s: { threads: AgentThread[]; sending: boolean; error: string | null }) => Partial<{
+      threads: AgentThread[];
+      sending: boolean;
+      error: string | null;
+    }>
+  ) => void;
+}
+
+function describeCallResult(tc: AgentToolCall): string {
+  const outcome =
+    tc.status === "rejected"
+      ? (tc.feedback ?? "Rejected by the user. Do not retry it unless the user asks.")
+      : (tc.feedback ?? tc.resultSummary ?? "");
+  const shown =
+    outcome.length > MAX_RESULT_CHARS ? `${outcome.slice(0, MAX_RESULT_CHARS)}… (truncated; re-run the tool for the rest)` : outcome;
+  return `Tool \`${tc.name}\` (call ${tc.id}, ${tc.status})\nArguments: ${JSON.stringify(tc.arguments)}\nResult: ${shown}`;
+}
+
+/**
+ * Rebuilds the transcript the model should see: every assistant tool call is
+ * followed by its stored result under the same call ID, so evidence survives
+ * across turns and reloads. A message whose calls are not all finished ends the
+ * history (nothing to send yet). The backend renders this natively or as text.
+ */
+export function buildHistory(thread: AgentThread): AgentWireMessage[] {
+  const out: AgentWireMessage[] = [];
+  for (const m of thread.messages) {
+    const calls = m.toolCalls ?? [];
+    out.push({
+      role: m.role,
+      content: m.content,
+      ...(calls.length > 0
+        ? { tool_calls: calls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })) }
+        : {}),
+    });
+    if (calls.length === 0) continue;
+    if (!calls.every((c) => TERMINAL_STATUSES.has(c.status))) break;
+    out.push({
+      role: "user",
+      content: "",
+      tool_results: calls.map((c) => ({ id: c.id, content: describeCallResult(c) })),
+    });
+  }
+  return fitToBudget(out);
+}
+
+const wireSize = (m: AgentWireMessage): number =>
+  m.content.length +
+  (m.tool_results ?? []).reduce((n, r) => n + r.content.length, 0) +
+  (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
+
+/**
+ * Keeps the newest part of the transcript that fits the budget, starting on a plain user
+ * turn so no tool call is separated from its result. Dropped turns are acknowledged so the
+ * model knows evidence was omitted and can re-read it.
+ */
+export function fitToBudget(messages: AgentWireMessage[], budget = MAX_HISTORY_CHARS): AgentWireMessage[] {
+  let total = 0;
+  let start = messages.length;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    total += wireSize(messages[i]);
+    if (total > budget && start < messages.length) break;
+    start = i;
+  }
+  const isPlainUser = (m: AgentWireMessage) => m.role === "user" && !m.tool_results;
+  while (start < messages.length && !isPlainUser(messages[start])) start++;
+  if (start >= messages.length) {
+    start = messages.map(isPlainUser).lastIndexOf(true);
+    if (start < 0) return messages;
+  }
+  if (start === 0) return messages;
+  const [first, ...rest] = messages.slice(start);
+  return [
+    { ...first, content: `[${start} earlier message(s) omitted to fit the context budget; re-read data if you need it]\n${first.content}` },
+    ...rest,
+  ];
+}
+
+function patchThread(
+  host: AgentRunHost,
+  threadId: string,
+  fn: (t: AgentThread) => AgentThread
+): void {
+  host.set((s) => ({
+    threads: s.threads.map((t) => (t.id === threadId ? fn({ ...t, updatedAt: Date.now() }) : t)),
+  }));
+}
+
+function setRun(host: AgentRunHost, threadId: string, patch: Partial<AgentRunState>): void {
+  patchThread(host, threadId, (t) => (t.run ? { ...t, run: { ...t.run, ...patch } } : t));
+}
+
+function finish(
+  host: AgentRunHost,
+  threadId: string,
+  patch: Partial<AgentRunState>,
+  error: string | null = null
+): void {
+  // A Stop that arrived too late to matter must not cancel the next run.
+  cancelRequests.delete(threadId);
+  setRun(host, threadId, patch);
+  host.set(() => ({ sending: false, error }));
+}
+
+function patchCall(
+  host: AgentRunHost,
+  threadId: string,
+  messageId: string,
+  callId: string,
+  patch: Partial<AgentToolCall>
+): void {
+  patchThread(host, threadId, (t) => ({
+    ...t,
+    messages: t.messages.map((m) =>
+      m.id !== messageId || !m.toolCalls
+        ? m
+        : { ...m, toolCalls: m.toolCalls.map((c) => (c.id === callId ? { ...c, ...patch } : c)) }
+    ),
+  }));
+}
+
+/**
+ * Runs a tool call, but refuses a write when something the user shared with the
+ * agent has changed since: the agent would be editing from stale information.
+ */
+export async function executeGuarded(
+  call: AgentToolCall,
+  ctx: AgentRunContext | undefined,
+  options: { runId: string; policy: TracePolicyDecision }
+): ReturnType<typeof executeAgentToolCall> {
+  const started = Date.now();
+  const outcome = await runGuarded(call, ctx);
+  useAgentTraceStore.getState().record({
+    at: started,
+    runId: options.runId,
+    kind: "tool",
+    name: call.name,
+    callId: call.id,
+    connId: call.target?.connId ?? null,
+    policy: outcome.status === "error" && outcome.error?.includes("changed since it was shared") ? "blocked" : options.policy,
+    status: outcome.status === "error" ? "error" : "ok",
+    latencyMs: Date.now() - started,
+  });
+  return outcome;
+}
+
+async function runGuarded(
+  call: AgentToolCall,
+  ctx: AgentRunContext | undefined
+): ReturnType<typeof executeAgentToolCall> {
+  if ((call.name === "execute_write_query" || call.name === "apply_row_changes") && ctx?.sharedContext.length) {
+    const stale = findStaleSnapshot(ctx.sharedContext);
+    if (stale) {
+      const msg = `"${stale.title}" changed since it was shared (version ${stale.shared} → ${stale.current}). Re-read the current data and share it again before writing.`;
+      return { status: "error", resultSummary: msg, llmFeedback: `Write refused: ${msg}`, error: msg };
+    }
+  }
+  return executeAgentToolCall(call);
+}
+
+const callSignature = (calls: ReadonlyArray<{ name: string; arguments: unknown }>): string =>
+  JSON.stringify(calls.map((c) => [c.name, c.arguments]));
+
+function lastAssistantSignature(thread: AgentThread): string {
+  const last = [...thread.messages].reverse().find((m) => m.role === "assistant" && m.toolCalls?.length);
+  return last?.toolCalls ? callSignature(last.toolCalls) : "";
+}
+
+/**
+ * The single loop behind send / approve / reject: ask the model, run the calls
+ * that need no approval, stop when approval is needed or the budget is spent.
+ * Always leaves `thread.run.status` at a terminal or `awaiting_approval` value.
+ */
+export async function driveRun(host: AgentRunHost, threadId: string): Promise<void> {
+  const initial = host.get().threads.find((t) => t.id === threadId);
+  const ctx = initial?.run?.context;
+  if (!initial || !ctx) return;
+
+  host.set(() => ({ sending: true, error: null }));
+  setRun(host, threadId, { status: "running", error: null });
+  let steps = initial.run?.stepsUsed ?? 0;
+
+  try {
+    while (steps < MAX_TOOL_STEPS) {
+      const thread = host.get().threads.find((t) => t.id === threadId);
+      if (!thread) {
+        host.set(() => ({ sending: false }));
+        return;
+      }
+      if (cancelRequests.delete(threadId)) {
+        finish(host, threadId, { status: "cancelled", stepsUsed: steps });
+        return;
+      }
+      const modelStarted = Date.now();
+      const res = await sendAgentChatMessage({
+        messages: buildHistory(thread),
+        schemaContext: ctx.schemaContext,
+        activeContext: ctx.activeContext,
+        modelId: ctx.modelId,
+        agentSystemPrompt: ctx.agentSystemPrompt,
+        dbType: ctx.dbType,
+        agentMode: ctx.mode,
+        rulesContext: ctx.rulesContext,
+      });
+      steps += 1;
+      if (cancelRequests.delete(threadId)) {
+        // The answer to an abandoned step is discarded, not acted on.
+        finish(host, threadId, { status: "cancelled", stepsUsed: steps });
+        return;
+      }
+      useAgentTraceStore.getState().record({
+        at: modelStarted,
+        runId: threadId,
+        kind: "model",
+        name: res.provider_label,
+        status: "ok",
+        latencyMs: Date.now() - modelStarted,
+        toolMode: res.tool_mode,
+      });
+      setRun(host, threadId, { stepsUsed: steps, toolMode: res.tool_mode });
+
+      const wireCalls = extractToolCallsFromResponse(res);
+      if (wireCalls.length > 0 && callSignature(wireCalls.map((w) => ({ name: w.name, arguments: w.arguments ?? {} }))) === lastAssistantSignature(thread)) {
+        finish(host, threadId, { status: "failed", error: "The agent repeated the same tool call." }, "The agent repeated the same tool call.");
+        return;
+      }
+
+      const messageId = `msg-${Date.now()}-${steps}-${Math.random().toString(36).slice(2, 6)}-a`;
+      const toolCalls: AgentToolCall[] = wireCalls.map((wc, idx) => {
+        const args = wc.arguments ?? {};
+        return {
+          id: wc.id || `tc-${Date.now()}-${steps}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          name: wc.name,
+          arguments: args,
+          target: ctx.target,
+          digest: computeActionDigest(wc.name, args, ctx.target),
+          // A call that failed schema validation is never executed; the model is told why.
+          ...(wc.error
+            ? { status: "error" as const, resultSummary: wc.error, error: wc.error, feedback: wc.error }
+            : {
+                status: doesToolRequireApproval(wc.name, ctx.mode, args)
+                  ? ("pending_approval" as const)
+                  : ("running" as const),
+              }),
+        };
+      });
+      const assistantMsg: AgentChatMessage = {
+        id: messageId,
+        role: "assistant",
+        content: res.content,
+        reasoning: res.reasoning ?? null,
+        providerLabel: res.provider_label,
+        modelId: res.model_id,
+        timestamp: Date.now(),
+        toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+      };
+      patchThread(host, threadId, (t) => ({ ...t, messages: [...t.messages, assistantMsg] }));
+
+      if (toolCalls.length === 0) {
+        finish(host, threadId, { status: "completed" });
+        return;
+      }
+
+      for (const tc of toolCalls) {
+        if (tc.status !== "running") continue;
+        if (cancelRequests.has(threadId)) {
+          patchCall(host, threadId, messageId, tc.id, {
+            status: "rejected",
+            resultSummary: CANCELLED_MESSAGE,
+            feedback: CANCELLED_MESSAGE,
+          });
+          continue;
+        }
+        const outcome = await executeGuarded(tc, ctx, { runId: threadId, policy: "auto" });
+        patchCall(host, threadId, messageId, tc.id, {
+          status: outcome.status,
+          resultSummary: outcome.resultSummary,
+          queryResult: outcome.queryResult,
+          error: outcome.error,
+          feedback: outcome.llmFeedback,
+          receipt: outcome.receipt,
+        });
+      }
+
+      if (toolCalls.some((c) => c.status === "pending_approval")) {
+        finish(host, threadId, { status: "awaiting_approval", stepsUsed: steps });
+        return;
+      }
+    }
+    finish(host, threadId, { status: "budget_exhausted", stepsUsed: steps });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err ?? "Unknown error");
+    finish(host, threadId, { status: "failed", error: message }, message);
+  }
+}
+
+/**
+ * Called after an approve/reject decision. Resumes the run once nothing is
+ * pending; the status flip is one synchronous `set`, so concurrent decisions
+ * resume it exactly once. Each approval round gets a fresh step budget.
+ */
+export async function resumeRunIfReady(host: AgentRunHost, threadId: string): Promise<void> {
+  let claimed = false;
+  host.set((s) => ({
+    threads: s.threads.map((t) => {
+      if (t.id !== threadId || t.run?.status !== "awaiting_approval") return t;
+      const unresolved = t.messages.some((m) =>
+        m.toolCalls?.some((c) => c.status === "pending_approval" || c.status === "running")
+      );
+      if (unresolved) return t;
+      claimed = true;
+      return { ...t, run: { ...t.run, status: "running", stepsUsed: 0 } };
+    }),
+  }));
+  if (claimed) await driveRun(host, threadId);
+}
+
+const CANCELLED_MESSAGE = "Cancelled by the user before it ran.";
+
+const INTERRUPTED_MESSAGE =
+  "Interrupted before the result was known. Check the database before retrying; do not run it again blindly.";
+
+/**
+ * Threads restored from storage can contain a run or tool call that was in
+ * flight when the app closed. Mark them so nothing resumes or retries blindly.
+ */
+export function normalizeInterruptedRuns(threads: AgentThread[]): AgentThread[] {
+  return threads.map((t) => {
+    const hasRunningCall = t.messages.some((m) => m.toolCalls?.some((c) => c.status === "running"));
+    if (t.run?.status !== "running" && !hasRunningCall) return t;
+    return {
+      ...t,
+      run: t.run ? { ...t.run, status: "failed", error: INTERRUPTED_MESSAGE } : t.run,
+      messages: t.messages.map((m) =>
+        m.toolCalls?.some((c) => c.status === "running")
+          ? {
+              ...m,
+              toolCalls: m.toolCalls.map((c) =>
+                c.status === "running"
+                  ? { ...c, status: "error" as const, resultSummary: INTERRUPTED_MESSAGE, error: INTERRUPTED_MESSAGE, feedback: INTERRUPTED_MESSAGE }
+                  : c
+              ),
+            }
+          : m
+      ),
+    };
+  });
+}
+
+/**
+ * Stops a run: a run in the middle of a step stops after it finishes (its pending model
+ * answer is dropped); a run waiting for approval is closed and its proposals are cancelled.
+ */
+export function cancelRun(host: AgentRunHost, threadId: string): void {
+  const thread = host.get().threads.find((t) => t.id === threadId);
+  if (!thread?.run) return;
+  if (thread.run.status === "running") {
+    cancelRequests.add(threadId);
+    return;
+  }
+  if (thread.run.status !== "awaiting_approval") return;
+  patchThread(host, threadId, (t) => ({
+    ...t,
+    messages: t.messages.map((m) =>
+      m.toolCalls?.some((c) => c.status === "pending_approval")
+        ? {
+            ...m,
+            toolCalls: m.toolCalls.map((c) =>
+              c.status === "pending_approval"
+                ? { ...c, status: "rejected" as const, resultSummary: CANCELLED_MESSAGE, feedback: CANCELLED_MESSAGE }
+                : c
+            ),
+          }
+        : m
+    ),
+  }));
+  finish(host, threadId, { status: "cancelled" });
+}

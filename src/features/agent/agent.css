@@ -1,0 +1,16 @@
+/* Hallmark · checked: 2026-10-25 · genre: modern-minimal (inferred) · shape: app screen
+ * built: the project · redesign: polish · v2.0.0 */
+/* Agent panel layout. Colours/spacing come from ds tokens only. */
+.ed-agent-composer {
+  display: flex; flex-direction: column; gap: var(--space-2); flex: none; position: relative;
+  padding: var(--space-3); border-top: 1px solid var(--separator); background: var(--surface);
+}
+.ed-agent-target { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ed-agent-composer-foot { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ed-agent-stream {
+  flex: 1; min-height: 96px; overflow-y: auto; display: flex; flex-direction: column;
+  gap: var(--space-3); padding: var(--space-3); background: var(--canvas);
+}
+.ed-agent-resize { width: 4px; flex: none; cursor: col-resize; background: transparent; transition: background var(--motion-fast); }
+.ed-agent-resize:hover, .ed-agent-resize:active { background: var(--accent); }
+.ed-agent-panel { display: flex; height: 100%; flex: none; overflow: hidden; position: relative; background: var(--surface); border-left: 1px solid var(--separator); user-select: text; }

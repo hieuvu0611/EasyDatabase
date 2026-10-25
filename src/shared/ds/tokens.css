@@ -1,0 +1,161 @@
+/* EasyDatabase — generated from tokens.json */
+:root, [data-theme="light"] {
+  --canvas: #f5f5f7;
+  --surface: #ffffff;
+  --surface-secondary: #f0f0f2;
+  --surface-elevated: #ffffff;
+  --text-primary: #1d1d1f;
+  --text-secondary: #636368;
+  --text-tertiary: #8e8e93;
+  --separator: #d8d8dc;
+  --accent: #0a84ff;
+  --selection: #dcebff;
+  --success: #248a3d;
+  --warning: #9a6700;
+  --destructive: #d70015;
+  --on-accent: #ffffff;
+  --accent-pressed: #0071e3;
+  --accent-fill: #0071e3;
+  --accent-fill-pressed: #0062c4;
+  --destructive-fill: #d70015;
+  --destructive-text: #d70015;
+  --accent-text: #0066cc;
+  --on-destructive: #ffffff;
+  --success-soft: #f0f9f3;
+  --warning-soft: #fdf6e8;
+  --destructive-soft: #fdebed;
+  --neutral-soft: #e9e9ec;
+  --hover: #ebebee;
+  --control-border: #8e8e93;
+  --field-bg: rgba(60, 60, 67, 0.08);
+  --field-bg-hover: rgba(60, 60, 67, 0.12);
+  --row-alt: #fafafb;
+  --glass-background: rgba(248, 248, 252, 0.72);
+  --glass-border: rgba(255, 255, 255, 0.48);
+  --overlay: rgba(0, 0, 0, 0.2);
+  --focus: var(--accent);
+  --engine-postgres: #336791;
+  --engine-mysql: #00758f;
+  --engine-mongo: #13aa52;
+  --engine-redis: #d82c20;
+  --syntax-keyword: #9b2393;
+  --syntax-string: #c41a16;
+  --syntax-number: #1c00cf;
+  --syntax-ident: #0b4f79;
+  --syntax-comment: #5d6c79;
+  --diff-add-bg: #e6f4ea;
+  --diff-del-bg: #fdebed;
+  --diff-change-bg: #fbf1dc;
+  --shadow-control: 0 0.5px 1px rgba(0, 0, 0, 0.10);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --shadow-window: 0 12px 36px rgba(0, 0, 0, 0.12);
+}
+[data-theme="dark"] {
+  --canvas: #1c1c1e;
+  --surface: #262629;
+  --surface-secondary: #303034;
+  --surface-elevated: #38383d;
+  --text-primary: #f5f5f7;
+  --text-secondary: #aeaeb2;
+  --text-tertiary: #8e8e93;
+  --separator: #414146;
+  --accent: #0a84ff;
+  --selection: #263f60;
+  --success: #30d158;
+  --warning: #ffd60a;
+  --destructive: #ff453a;
+  --on-accent: #ffffff;
+  --accent-pressed: #0071e3;
+  --accent-fill: #0071e3;
+  --accent-fill-pressed: #0062c4;
+  --destructive-fill: #d32f27;
+  --destructive-text: #ff8a80;
+  --accent-text: #74b8ff;
+  --on-destructive: #ffffff;
+  --success-soft: #1a2e20;
+  --warning-soft: #332e14;
+  --destructive-soft: #311b1c;
+  --neutral-soft: #3a3a3f;
+  --hover: #333337;
+  --control-border: #838389;
+  --field-bg: rgba(255, 255, 255, 0.09);
+  --field-bg-hover: rgba(255, 255, 255, 0.13);
+  --row-alt: #2a2a2d;
+  --glass-background: rgba(36, 36, 42, 0.78);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --overlay: rgba(0, 0, 0, 0.45);
+  --focus: var(--accent);
+  --engine-postgres: #6c9bd2;
+  --engine-mysql: #3fb3cc;
+  --engine-mongo: #3fd17c;
+  --engine-redis: #ff6a5e;
+  --syntax-keyword: #fc5fa3;
+  --syntax-string: #fc6a5d;
+  --syntax-number: #d0bf69;
+  --syntax-ident: #5dd8ff;
+  --syntax-comment: #98a4b0;
+  --diff-add-bg: #1d3324;
+  --diff-del-bg: #3d2022;
+  --diff-change-bg: #3a3417;
+  --shadow-control: 0 0.5px 1px rgba(0, 0, 0, 0.40);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-window: 0 12px 36px rgba(0, 0, 0, 0.32);
+}
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --radius-control-sm: 6px;
+  --radius-control: 9px;
+  --radius-surface-compact: 12px;
+  --radius-surface: 14px;
+  --radius-window: 16px;
+  --radius-pill: 999px;
+  --control-sm: 24px;
+  --control-md: 28px;
+  --control-lg: 32px;
+  --toolbar-height: 52px;
+  --row-compact: 24px;
+  --row-default: 28px;
+  --row-comfortable: 36px;
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 18px;
+  --icon-nav: 20px;
+  --icon-xl: 24px;
+  --bp-compact: 600px;
+  --bp-medium: 900px;
+  --bp-wide: 1200px;
+  --sidebar-width: 240px;
+  --inspector-width: 320px;
+  --glass-blur: 24px;
+  --z-content: 0;
+  --z-canvas-overlay: 10;
+  --z-navigation: 20;
+  --z-popover: 100;
+  --z-inspector: 200;
+  --z-dialog: 300;
+  --z-toast: 400;
+  --z-tooltip: 500;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+.ed-t-large-title { font-family: var(--font-sans); font-size: calc(var(--system-font-size, 12px) * 2.5); line-height: 1.27; font-weight: 600; }
+.ed-t-title1 { font-family: var(--font-sans); font-size: calc(var(--system-font-size, 12px) * 2); line-height: 1.25; font-weight: 600; }
+.ed-t-title2 { font-family: var(--font-sans); font-size: calc(var(--system-font-size, 12px) * 1.667); line-height: 1.3; font-weight: 600; }
+.ed-t-title3 { font-family: var(--font-sans); font-size: calc(var(--system-font-size, 12px) * 1.417); line-height: 1.3; font-weight: 600; }
+.ed-t-headline { font-family: var(--font-sans); font-size: calc(var(--system-font-size, 12px) * 1.25); line-height: 1.35; font-weight: 600; }
+.ed-t-body { font-family: var(--font-sans); font-size: calc(var(--system-font-size, 12px) * 1.083); line-height: 1.4; font-weight: 400; }
+.ed-t-callout { font-family: var(--font-sans); font-size: calc(var(--system-font-size, 12px) * 1.167); line-height: 1.43; font-weight: 400; }
+.ed-t-label { font-family: var(--font-sans); font-size: var(--system-font-size, 12px); line-height: 1.35; font-weight: 500; }
+.ed-t-caption { font-family: var(--font-sans); font-size: var(--desc-font-size, 11px); line-height: 1.36; font-weight: 400; }
+.ed-t-section { font-family: var(--font-sans); font-size: var(--desc-font-size, 11px); line-height: 1.36; font-weight: 600; }
+.ed-t-mono { font-family: var(--font-mono); font-size: var(--system-font-size, 12px); line-height: 1.5; font-weight: 400; }
+.ed-t-mono-caption { font-family: var(--font-mono); font-size: var(--desc-font-size, 11px); line-height: 1.36; font-weight: 500; }

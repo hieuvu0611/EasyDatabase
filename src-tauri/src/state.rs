@@ -1,0 +1,125 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::agent_actions::change_set::{StoredChangeSet, CHANGE_SET_TTL};
+use crate::drivers::Driver;
+use crate::error::AppError;
+use crate::model::ConnectionMeta;
+
+pub struct ConnectionHandle {
+    pub meta: ConnectionMeta,
+    pub driver: Arc<dyn Driver>,
+    pub read_only: bool,
+    #[allow(dead_code)]
+    pub ssh_tunnel: Option<crate::db::ssh::SshTunnelHandle>,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub connections: Arc<Mutex<HashMap<String, ConnectionHandle>>>,
+    /// Cancel flags of running export jobs, keyed by job id.
+    export_jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    /// Previewed agent change sets awaiting approval, keyed by single-use token.
+    change_sets: Arc<Mutex<HashMap<String, StoredChangeSet>>>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            connections: Arc::new(Mutex::new(HashMap::new())),
+            export_jobs: Arc::new(Mutex::new(HashMap::new())),
+            change_sets: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+    /// Lock, clone the Arc out, drop the guard — never hold the lock across .await.
+    #[allow(clippy::unwrap_used)]
+    pub fn driver(&self, conn_id: &str) -> Result<Arc<dyn Driver>, AppError> {
+        let conns = self.connections.lock().expect("mutex poisoned");
+        conns
+            .get(conn_id)
+            .map(|h| h.driver.clone())
+            .ok_or_else(|| AppError::new("Connection not found"))
+    }
+
+    pub fn is_read_only(&self, conn_id: &str) -> bool {
+        let conns = self.connections.lock().expect("mutex poisoned");
+        conns.get(conn_id).map(|h| h.read_only).unwrap_or(false)
+    }
+
+    pub fn db_type(&self, conn_id: &str) -> Result<String, AppError> {
+        let conns = self.connections.lock().expect("mutex poisoned");
+        conns
+            .get(conn_id)
+            .map(|h| h.meta.db_type.clone())
+            .ok_or_else(|| AppError::new("Connection not found"))
+    }
+
+    /// Register a running export and return its cancel flag; `None` if the id is taken.
+    pub fn register_export(&self, job_id: &str) -> Option<Arc<AtomicBool>> {
+        let mut jobs = self.export_jobs.lock().expect("mutex poisoned");
+        if jobs.contains_key(job_id) {
+            return None;
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        jobs.insert(job_id.to_string(), flag.clone());
+        Some(flag)
+    }
+
+    /// Request cancellation; `false` when the job is unknown or already finished.
+    pub fn cancel_export(&self, job_id: &str) -> bool {
+        let jobs = self.export_jobs.lock().expect("mutex poisoned");
+        jobs.get(job_id)
+            .map(|flag| flag.store(true, Ordering::Relaxed))
+            .is_some()
+    }
+
+    pub fn finish_export(&self, job_id: &str) {
+        let mut jobs = self.export_jobs.lock().expect("mutex poisoned");
+        jobs.remove(job_id);
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    /// Keep a previewed change set under `token`; expired ones are dropped on the way.
+    pub fn store_change_set(&self, token: String, set: StoredChangeSet) {
+        let mut sets = self.change_sets.lock().expect("mutex poisoned");
+        sets.retain(|_, s| s.created.elapsed() < CHANGE_SET_TTL);
+        sets.insert(token, set);
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    /// Remove and return the change set: a token can be applied at most once.
+    pub fn take_change_set(&self, token: &str) -> Option<StoredChangeSet> {
+        let mut sets = self.change_sets.lock().expect("mutex poisoned");
+        sets.remove(token)
+            .filter(|s| s.created.elapsed() < CHANGE_SET_TTL)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn stored(conn: &str) -> StoredChangeSet {
+        StoredChangeSet {
+            conn_id: conn.into(),
+            table: "t".into(),
+            pk_column: "id".into(),
+            rows: Vec::new(),
+            created: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn a_change_set_token_can_be_taken_only_once() {
+        let state = AppState::new();
+        state.store_change_set("tok".into(), stored("A"));
+        assert_eq!(
+            state.take_change_set("tok").map(|s| s.conn_id),
+            Some("A".to_string())
+        );
+        assert!(state.take_change_set("tok").is_none());
+        assert!(state.take_change_set("never-issued").is_none());
+    }
+}

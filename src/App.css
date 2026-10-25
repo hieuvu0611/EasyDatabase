@@ -1,0 +1,202 @@
+/* Hallmark · checked: 2026-10-25 · genre: modern-minimal (inferred) · shape: app screen
+ * floor: 0 FAIL · reflex: 0 open (24b, 39b waived in ds.css) · fixed: 10a, 19, 24a, 26a, 33, 34, 39a, 40, 47a, 48, 63, 64, 67, 74, 75, F16
+ * finish-review: subagent · fix · 5 findings · 4 resolved, 1 printed (375px layout is structural; main window now has minWidth 760)
+ * built: the project · redesign: polish · v2.0.0 */
+@import "tailwindcss";
+@import "./shared/ds/tokens.css";
+@import "./shared/ds/ds.css";
+@import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource-variable/fira-code";
+@import "@fontsource-variable/source-code-pro";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/roboto";
+
+/* Default monospace = bundled JetBrains Mono; Settings overrides --font-mono on <html>. */
+@theme {
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ── Legacy names aliased to the reference tokens (shared/ds/tokens.css) ──
+   Light/dark switch comes from tokens.css; only non-ref extras live here. */
+:root {
+  --bg:            var(--surface);
+  --l-surface:     var(--canvas);
+  --elevated:      var(--surface-elevated);
+  --l-hover:       var(--hover);
+  --border:        var(--separator);
+  --border-strong: var(--control-border);
+  --fg:            var(--text-primary);
+  --muted:         var(--text-secondary);
+  --faint:         var(--text-tertiary);
+  --l-accent:      var(--accent);
+  --accent-strong: var(--accent-pressed);
+  --l-on-accent:   var(--on-accent);
+  --ok:            var(--success);
+  --warn:          var(--warning);
+  --danger:        var(--destructive);
+  --l-overlay:     var(--overlay);
+  --scrollbar:     rgba(0,0,0,0.18);
+  --scrollbar-hover: rgba(0,0,0,0.30);
+  --shimmer:       rgba(0,0,0,0.05);
+
+  --radius-sm: var(--radius-control-sm);
+  --radius-md: var(--radius-control);
+  --radius-lg: var(--radius-surface-compact);
+  --shadow-sm: var(--shadow-control);
+  --shadow-md: var(--shadow-popover);
+  --shadow-lg: var(--shadow-window);
+  --dur-fast: var(--motion-fast);
+  --dur-base: var(--motion-normal);
+  --dur-slow: var(--motion-slow);
+  --ease-out: var(--ease-enter);
+}
+
+[data-theme="dark"] {
+  --scrollbar:     rgba(255,255,255,0.10);
+  --scrollbar-hover: rgba(255,255,255,0.18);
+  --shimmer:       rgba(255,255,255,0.05);
+}
+
+/* ── Map vào utilities Tailwind (inline = follow runtime var) ───────── */
+@theme inline {
+  --color-bg:            var(--bg);
+  --color-surface:       var(--l-surface);
+  --color-elevated:      var(--elevated);
+  --color-hover:         var(--l-hover);
+  --color-border:        var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg:            var(--fg);
+  --color-muted:         var(--muted);
+  --color-faint:         var(--faint);
+  --color-accent:        var(--l-accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-text:   var(--accent-text);
+  --color-on-accent:     var(--l-on-accent);
+  --color-ok:            var(--ok);
+  --color-warn:          var(--warn);
+  --color-danger:        var(--danger);
+
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+
+  /* The root font-size is the user's system size (12px by default), so Tailwind's rem steps would land at 9px and 10.5px.
+     Pin the two steps legacy components use to the design-system caption and body sizes instead. */
+  --text-xs: var(--desc-font-size, 11px);
+  --text-sm: var(--system-font-size, 12px);
+}
+
+/* Tailwind v4 draws a bare `border` in currentColor (black); default to the separator token instead. */
+@layer base {
+  *, ::before, ::after { border-color: var(--separator); }
+}
+
+html, body, #root { height: 100%; }
+html, body { overflow-x: clip; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); caret-color: var(--accent); }
+::selection { background: var(--selection); color: var(--text-primary); }
+
+/* ── Skeleton shimmer ─────────────────────────────────────────────── */
+@keyframes shimmer { 0% { background-position: -600px 0; } 100% { background-position: 600px 0; } }
+.skeleton-shimmer {
+  background: linear-gradient(90deg, transparent 0%, var(--shimmer) 50%, transparent 100%);
+  background-size: 600px 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+/* ── Motion primitives ────────────────────────────────────────────── */
+@keyframes popIn { from { opacity: 0; transform: scale(0.97) translateY(4px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+.anim-pop  { animation: popIn var(--dur-base) var(--ease-out); }
+.anim-fade { animation: fadeIn var(--dur-base) var(--ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+}
+
+/* ── Scrollbar styling ────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); border: 2px solid transparent; background-clip: content-box; }
+
+/* ── Cell text selectable, header not ───────────────────────────────── */
+td { user-select: text; }
+th { user-select: none; }
+
+/* ── React Flow ER Diagram Custom High-Contrast Edges & Theme ──────── */
+.er-react-flow {
+  background-color: var(--bg);
+}
+.er-flow-controls .react-flow__controls-button {
+  background-color: var(--elevated) !important;
+  border-bottom: 1px solid var(--border) !important;
+  color: var(--fg) !important;
+  fill: var(--fg) !important;
+  transition: background-color var(--dur-fast);
+}
+.er-flow-controls .react-flow__controls-button:hover {
+  background-color: var(--l-hover) !important;
+}
+.er-flow-controls .react-flow__controls-button svg {
+  fill: currentColor !important;
+}
+.react-flow__edge-path {
+  stroke-width: 2px !important;
+  transition: opacity 120ms ease;
+}
+.react-flow__edge.sql-edge .react-flow__edge-path {
+  stroke: var(--accent) !important;
+}
+.react-flow__edge.virtual-edge .react-flow__edge-path {
+  stroke: var(--warning) !important;
+}
+.react-flow__edge.inferred-edge .react-flow__edge-path {
+  stroke: var(--text-secondary) !important;
+}
+.react-flow__edge.edge-highlighted .react-flow__edge-path,
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--l-accent) !important;
+  stroke-width: 3px !important;
+}
+.react-flow__edge.edge-dimmed .react-flow__edge-path {
+  opacity: 0.22 !important;
+}
+.react-flow__connection-path {
+  stroke: var(--l-accent) !important;
+  stroke-width: 2px !important;
+}
+
+/* ── CodeMirror Font Settings & Layout Overrides ───────────────────── */
+.cm-theme {
+  height: 100% !important;
+  width: 100% !important;
+}
+.cm-editor {
+  height: 100% !important;
+  font-family: var(--font-mono, monospace) !important;
+  font-size: var(--editor-font-size, 14px) !important;
+}
+.cm-scroller {
+  overflow: auto !important;
+  font-family: inherit !important;
+  font-size: inherit !important;
+}
+
+/* ── Tables: all headers and cell data use the monospace font setting.
+   Unlayered, so it beats Tailwind font-* utilities inside tables. ── */
+table,
+table * {
+  font-family: var(--font-mono);
+}
+
+/* ── Dynamic Description & Table Font Size ────────────────────────── */
+.text-desc {
+  font-size: var(--desc-font-size, 11px) !important;
+}
+.text-table {
+  font-size: var(--table-font-size, 12px) !important;
+  line-height: 1.35;
+}

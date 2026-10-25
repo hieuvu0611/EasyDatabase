@@ -1,0 +1,61 @@
+[package]
+name = "easydatabase"
+version = "0.1.0"
+description = "Database GUI with AI and MCP"
+authors = ["hieuvu0611"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/hieuvu0611/EasyDatabase"
+edition = "2021"
+
+[lib]
+name = "easydatabase_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", features = ["postgres", "mysql", "runtime-tokio", "tls-rustls", "uuid", "chrono", "bigdecimal"] }
+mongodb = "3"
+async-trait = "0.1"
+uuid = { version = "1", features = ["v4"] }
+rand = "0.8"
+dirs = "6"
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+object_store = { version = "0.12", features = ["aws"] }
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "rustls", "sso", "credentials-process"] }
+aws-credential-types = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+bigdecimal = { version = "0.4", features = ["std"] }
+futures-util = "0.3"
+keyring = "4.1"
+csv = "1.3"
+redis = { version = "0.25", features = ["tokio-comp", "connection-manager"] }
+regex = "1"
+russh = "0.63.3"
+tauri-plugin-wdio-webdriver = "1.2.0"
+tauri-plugin-wdio = "1.2.0"
+
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "warn"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

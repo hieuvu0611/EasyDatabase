@@ -1,0 +1,1227 @@
+use std::sync::{Arc, RwLock};
+
+use async_trait::async_trait;
+use mongodb::bson::Document;
+use serde_json::json;
+
+use crate::drivers::export_stream::{ChunkSender, RecordBatcher};
+use crate::drivers::{Driver, ScriptOutcome};
+use crate::error::AppError;
+use crate::model::{
+    BatchEditInput, CatalogEntry, CatalogKind, ColumnInfo, DeleteDocumentInput, IndexInfo,
+    InsertDocumentInput, QueryResult, RefactorPreview, ReplaceDocumentInput, SchemaInfo, TableInfo,
+    TableSchemaInfo, UpdateDocumentInput,
+};
+
+use super::catalog::CATALOG_ENTRY_LIMIT;
+use super::mongo_utils::*;
+
+pub struct MongoDriver {
+    client: mongodb::Client,
+    db: RwLock<String>,
+}
+
+impl MongoDriver {
+    pub fn new(client: mongodb::Client, db: String) -> Self {
+        Self {
+            client,
+            db: RwLock::new(db),
+        }
+    }
+    #[allow(clippy::unwrap_used)]
+    fn current_db(&self) -> String {
+        self.db.read().unwrap().clone()
+    }
+
+    pub(crate) async fn write_logical_dump_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+        &self,
+        writer: &mut W,
+    ) -> Result<(), AppError> {
+        use futures_util::TryStreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let header = format!(
+            "// EasyDatabase MongoDB Logical Backup\n// Date: {}\n\n",
+            chrono::Utc::now()
+        );
+        writer
+            .write_all(header.as_bytes())
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        let current_db_name = self.current_db();
+        let target_dbs = if current_db_name.is_empty() || current_db_name == "*" {
+            let dbs = self.list_databases().await?;
+            if dbs.is_empty() {
+                vec!["test".to_string()]
+            } else {
+                dbs
+            }
+        } else {
+            vec![current_db_name]
+        };
+
+        for db_name in &target_dbs {
+            let db_header = format!(
+                "// -----------------------------------------------------\n\
+                 // Database: {}\n\
+                 // -----------------------------------------------------\n\n",
+                db_name
+            );
+            writer
+                .write_all(db_header.as_bytes())
+                .await
+                .map_err(|e| AppError::new(e.to_string()))?;
+            let db = self.client.database(db_name);
+            let coll_names = db
+                .list_collection_names()
+                .await
+                .map_err(|e| AppError::new(e.to_string()))?;
+
+            for coll in coll_names {
+                let coll_header = format!("// Collection: {}.{}\n", db_name, coll);
+                writer
+                    .write_all(coll_header.as_bytes())
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+
+                let collection: mongodb::Collection<Document> = db.collection(&coll);
+
+                let mut cursor = collection
+                    .find(mongodb::bson::doc! {})
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+
+                let mut chunk_buf = String::new();
+                let mut docs_in_chunk = 0;
+
+                while let Some(doc) = cursor
+                    .try_next()
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?
+                {
+                    let json = serde_json::to_string(&doc).unwrap_or_default();
+                    chunk_buf.push_str(&format!("db.{}.insert({});\n", coll, json));
+                    docs_in_chunk += 1;
+
+                    if docs_in_chunk >= 200 {
+                        writer
+                            .write_all(chunk_buf.as_bytes())
+                            .await
+                            .map_err(|e| AppError::new(e.to_string()))?;
+                        chunk_buf.clear();
+                        docs_in_chunk = 0;
+                    }
+                }
+
+                if !chunk_buf.is_empty() {
+                    writer
+                        .write_all(chunk_buf.as_bytes())
+                        .await
+                        .map_err(|e| AppError::new(e.to_string()))?;
+                }
+
+                writer
+                    .write_all(b"\n")
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+            }
+        }
+
+        writer
+            .flush()
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Execute a console MQL query (`db.<collection>.find/countDocuments/...`).
+    async fn run_mql(&self, db: &str, input: &str) -> Result<QueryResult, AppError> {
+        use futures_util::StreamExt;
+
+        let cleaned = crate::drivers::strip_leading_comments(input).trim();
+        if cleaned.is_empty() {
+            return Ok(QueryResult::default());
+        }
+
+        match parse_mql(cleaned)? {
+            MqlOp::CreateCollection { collection } => {
+                self.client
+                    .database(db)
+                    .create_collection(&collection)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single("created", json!(collection), Some(1)))
+            }
+            MqlOp::DropCollection { collection } => {
+                self.client
+                    .database(db)
+                    .collection::<Document>(&collection)
+                    .drop()
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single("dropped", json!(collection), Some(1)))
+            }
+            MqlOp::Count { collection, filter } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                let count = coll
+                    .count_documents(filter)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single("count", json!(count), None))
+            }
+            MqlOp::Find {
+                collection,
+                filter,
+                projection,
+                sort,
+                limit,
+                skip,
+            } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                let mut find = coll.find(filter).limit(limit).skip(skip);
+                if let Some(p) = projection {
+                    find = find.projection(p);
+                }
+                if let Some(s) = sort {
+                    find = find.sort(s);
+                }
+                let mut cursor = find.await.map_err(|e| AppError::new(e.to_string()))?;
+                let mut all_docs: Vec<Document> = Vec::new();
+                while let Some(doc) = cursor.next().await {
+                    all_docs.push(doc.map_err(|e| AppError::new(e.to_string()))?);
+                }
+                Ok(docs_to_result(all_docs))
+            }
+            MqlOp::Insert {
+                collection,
+                document,
+            } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                let res = coll
+                    .insert_one(document)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single(
+                    "inserted_id",
+                    json!(res.inserted_id.to_string()),
+                    Some(1),
+                ))
+            }
+            MqlOp::UpdateOne {
+                collection,
+                filter,
+                update,
+            } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                let res = coll
+                    .update_one(filter, update)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single(
+                    "modified_count",
+                    json!(res.modified_count),
+                    Some(res.modified_count),
+                ))
+            }
+            MqlOp::UpdateMany {
+                collection,
+                filter,
+                update,
+            } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                let res = coll
+                    .update_many(filter, update)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single(
+                    "modified_count",
+                    json!(res.modified_count),
+                    Some(res.modified_count),
+                ))
+            }
+            MqlOp::DeleteOne { collection, filter } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                let res = coll
+                    .delete_one(filter)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single(
+                    "deleted_count",
+                    json!(res.deleted_count),
+                    Some(res.deleted_count),
+                ))
+            }
+            MqlOp::DeleteMany { collection, filter } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                let res = coll
+                    .delete_many(filter)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single(
+                    "deleted_count",
+                    json!(res.deleted_count),
+                    Some(res.deleted_count),
+                ))
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl Driver for MongoDriver {
+    async fn ping(&self) -> Result<(), AppError> {
+        use mongodb::bson::doc;
+
+        // `ping` needs no privileges and returns immediately; listing databases
+        // requires `listDatabases` and scans catalog metadata.
+        self.client
+            .database("admin")
+            .run_command(doc! { "ping": 1 })
+            .await
+            .map(|_| ())
+            .map_err(|e| AppError::new(format!("MongoDB ping failed: {e}")))
+    }
+
+    #[allow(clippy::unwrap_used)]
+    async fn set_database(&self, db: &str) -> Result<(), AppError> {
+        *self.db.write().unwrap() = db.to_string();
+        Ok(())
+    }
+
+    async fn list_databases(&self) -> Result<Vec<String>, AppError> {
+        let system = ["admin", "config", "local"];
+        let mut names = self
+            .client
+            .list_database_names()
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+        names.retain(|n| !system.contains(&n.as_str()));
+        names.sort();
+        Ok(names)
+    }
+
+    async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, AppError> {
+        // MongoDB: schemas don't exist. Return current database as the single "schema".
+        Ok(vec![SchemaInfo {
+            name: self.current_db(),
+        }])
+    }
+
+    async fn list_tables(&self) -> Result<Vec<TableInfo>, AppError> {
+        let database = self.client.database(&self.current_db());
+        let names = database
+            .list_collection_names()
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+        let mut sorted = names;
+        sorted.sort();
+        Ok(sorted.into_iter().map(|name| TableInfo { name }).collect())
+    }
+
+    async fn list_catalog(&self) -> Result<Vec<CatalogEntry>, AppError> {
+        // Reads each database directly — never touches `current_db`.
+        let mut entries = Vec::new();
+        for db in self.list_databases().await? {
+            let mut names = self
+                .client
+                .database(&db)
+                .list_collection_names()
+                .await
+                .map_err(|e| {
+                    AppError::new(format!("failed to list collections in \"{db}\": {e}"))
+                })?;
+            names.sort();
+            entries.extend(names.into_iter().map(|name| CatalogEntry {
+                namespace: Some(db.clone()),
+                name,
+                kind: CatalogKind::Collection,
+                columns: Vec::new(),
+            }));
+            if entries.len() >= CATALOG_ENTRY_LIMIT {
+                entries.truncate(CATALOG_ENTRY_LIMIT);
+                break;
+            }
+        }
+        Ok(entries)
+    }
+
+    async fn describe_table(&self, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
+        // Sample up to 10 documents to discover field names
+        use mongodb::bson::Document;
+        let collection: mongodb::Collection<Document> =
+            self.client.database(&self.current_db()).collection(table);
+
+        let mut cursor = collection
+            .find(mongodb::bson::doc! {})
+            .limit(10)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        let mut field_set: std::collections::LinkedList<String> =
+            std::collections::LinkedList::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if seen.insert("_id".to_string()) {
+            field_set.push_back("_id".to_string());
+        }
+
+        use futures_util::StreamExt;
+        while let Some(doc) = cursor.next().await {
+            if let Ok(doc) = doc {
+                for key in doc.keys() {
+                    if seen.insert(key.to_string()) {
+                        field_set.push_back(key.to_string());
+                    }
+                }
+            }
+        }
+
+        Ok(field_set
+            .into_iter()
+            .map(|name| ColumnInfo {
+                is_pk: name == "_id",
+                data_type: if name == "_id" {
+                    "ObjectId".into()
+                } else {
+                    "mixed".into()
+                },
+                nullable: name != "_id",
+                name,
+            })
+            .collect())
+    }
+
+    async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
+        let collections = self.list_tables().await?;
+        let mut schemas = Vec::with_capacity(collections.len());
+        for t in collections {
+            let columns = self.describe_table(&t.name).await.unwrap_or_else(|_| {
+                vec![ColumnInfo {
+                    name: "_id".to_string(),
+                    data_type: "ObjectId".to_string(),
+                    nullable: false,
+                    is_pk: true,
+                }]
+            });
+            schemas.push(TableSchemaInfo {
+                table_name: t.name,
+                columns,
+            });
+        }
+        Ok(schemas)
+    }
+
+    async fn get_refactor_preview(
+        &self,
+        table: &str,
+        column: Option<&str>,
+        new_name: &str,
+    ) -> Result<RefactorPreview, AppError> {
+        let safe_table = table.replace('\\', "\\\\").replace('"', "\\\"");
+        let safe_new = new_name.replace('\\', "\\\\").replace('"', "\\\"");
+        let generated_ddl = if let Some(col) = column {
+            let safe_col = col.replace('\\', "\\\\").replace('"', "\\\"");
+            // MongoDB rename field in collection
+            format!(
+                "db.{}.updateMany(\n  {{}},\n  {{ $rename: {{ \"{}\": \"{}\" }} }}\n)",
+                safe_table, safe_col, safe_new
+            )
+        } else {
+            // MongoDB rename collection
+            format!("db.{}.renameCollection(\"{}\")", safe_table, safe_new)
+        };
+
+        Ok(RefactorPreview {
+            dependencies: vec![],
+            generated_ddl,
+        })
+    }
+
+    async fn list_indexes(&self, table: &str) -> Result<Vec<IndexInfo>, AppError> {
+        use futures_util::StreamExt;
+        use mongodb::bson::Bson;
+        use mongodb::bson::Document;
+
+        let coll: mongodb::Collection<Document> =
+            self.client.database(&self.current_db()).collection(table);
+        let mut cursor = coll
+            .list_indexes()
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        let mut indexes = Vec::new();
+        while let Some(model) = cursor.next().await {
+            let model = model.map_err(|e| AppError::new(e.to_string()))?;
+            let name = model
+                .options
+                .as_ref()
+                .and_then(|o| o.name.as_deref())
+                .unwrap_or("unknown")
+                .to_string();
+            let is_unique = model
+                .options
+                .as_ref()
+                .and_then(|o| o.unique)
+                .unwrap_or(false);
+            let columns = model
+                .keys
+                .iter()
+                .map(|(k, v)| {
+                    let dir = match v {
+                        Bson::Int32(1) | Bson::Int64(1) => "asc",
+                        _ => "desc",
+                    };
+                    format!("{}: {}", k, dir)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            indexes.push(IndexInfo {
+                name,
+                columns,
+                is_unique,
+                index_type: "compound".to_string(),
+                definition: None,
+            });
+        }
+        Ok(indexes)
+    }
+
+    async fn stream_table(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        batch_size: usize,
+        tx: &ChunkSender,
+    ) -> Result<u64, AppError> {
+        use futures_util::StreamExt;
+
+        let db = namespace.map_or_else(|| self.current_db(), str::to_string);
+        let coll: mongodb::Collection<Document> = self.client.database(&db).collection(table);
+        let cursor_batch = u32::try_from(batch_size).unwrap_or(u32::MAX);
+        let mut cursor = coll
+            .find(mongodb::bson::doc! {})
+            .batch_size(cursor_batch)
+            .await?;
+
+        let mut batcher = RecordBatcher::new(tx, batch_size);
+        while let Some(doc) = cursor.next().await {
+            let record = doc?
+                .iter()
+                .map(|(key, value)| (Arc::from(key.as_str()), bson_to_json(value)))
+                .collect();
+            batcher.push(record).await?;
+        }
+        batcher.finish().await
+    }
+
+    async fn count_rows(&self, table: &str) -> Result<u64, AppError> {
+        let coll: mongodb::Collection<Document> =
+            self.client.database(&self.current_db()).collection(table);
+        coll.estimated_document_count()
+            .await
+            .map_err(|e| AppError::new(e.to_string()))
+    }
+
+    async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError> {
+        use futures_util::StreamExt;
+        use mongodb::bson::{doc, Document};
+
+        let db = self.current_db();
+
+        let cleaned = crate::drivers::strip_leading_comments(sql).trim();
+        if cleaned.starts_with("db.") {
+            return self.run_mql(&db, cleaned).await;
+        }
+
+        let parsed = parse_mongo_select(cleaned).ok_or_else(|| {
+            AppError::new(
+                "MongoDB queries must be MQL, e.g. db.<collection>.find({\"field\": \"value\"})",
+            )
+        })?;
+
+        let collection: mongodb::Collection<Document> =
+            self.client.database(&db).collection(&parsed.collection);
+
+        // Build find options
+        let mut find = collection.find(doc! {});
+        find = find
+            .limit(clamp_find_limit(
+                i64::from(parsed.limit),
+                DEFAULT_COLLECTION_PAGE_LIMIT,
+            ))
+            .skip(u64::from(parsed.skip));
+        if let Some(field) = &parsed.sort_field {
+            let direction = if parsed.sort_asc { 1i32 } else { -1i32 };
+            find = find.sort(doc! { field: direction });
+        }
+
+        let mut cursor = find.await.map_err(|e| AppError::new(e.to_string()))?;
+
+        let mut all_docs: Vec<Document> = Vec::new();
+        while let Some(doc) = cursor.next().await {
+            all_docs.push(doc.map_err(|e| AppError::new(e.to_string()))?);
+        }
+
+        Ok(docs_to_result(all_docs))
+    }
+
+    async fn fetch_table_for_compare(
+        &self,
+        table: &str,
+        _pk_cols: &[String],
+        limit: usize,
+    ) -> Result<QueryResult, AppError> {
+        use futures_util::StreamExt;
+        use mongodb::bson::{doc, Document};
+
+        let db = self.current_db();
+        let collection: mongodb::Collection<Document> = self.client.database(&db).collection(table);
+        let safe_limit = i64::try_from(limit).unwrap_or(50_000).max(1);
+        let mut cursor = collection
+            .find(doc! {})
+            .sort(doc! { "_id": 1 })
+            .limit(safe_limit)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        let mut all_docs: Vec<Document> = Vec::new();
+        while let Some(doc) = cursor.next().await {
+            all_docs.push(doc.map_err(|e| AppError::new(e.to_string()))?);
+        }
+        Ok(docs_to_result(all_docs))
+    }
+
+    async fn insert_document(&self, input: InsertDocumentInput) -> Result<QueryResult, AppError> {
+        let collection: mongodb::Collection<Document> = self
+            .client
+            .database(&self.current_db())
+            .collection(&input.collection);
+
+        let doc = json_map_to_doc(&input.document)?;
+
+        let result = collection
+            .insert_one(doc)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        Ok(QueryResult::single(
+            "inserted_id",
+            serde_json::json!(result.inserted_id.to_string()),
+            Some(1),
+        ))
+    }
+
+    async fn update_documents(&self, input: UpdateDocumentInput) -> Result<QueryResult, AppError> {
+        let collection: mongodb::Collection<Document> = self
+            .client
+            .database(&self.current_db())
+            .collection(&input.collection);
+
+        let filter = json_map_to_doc(&input.filter)?;
+        let update = json_map_to_doc(&input.update)?;
+
+        let result = collection
+            .update_many(filter, update)
+            .upsert(input.upsert.unwrap_or(false))
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        Ok(QueryResult {
+            columns: vec![
+                "matched_count".to_string(),
+                "modified_count".to_string(),
+                "upserted_count".to_string(),
+            ],
+            rows: vec![vec![
+                serde_json::json!(result.matched_count),
+                serde_json::json!(result.modified_count),
+                serde_json::json!(result.upserted_id.as_ref().map(|_| 1u64).unwrap_or(0)),
+            ]],
+            rows_affected: Some(result.modified_count),
+            execution_log: None,
+        })
+    }
+
+    async fn delete_documents(&self, input: DeleteDocumentInput) -> Result<QueryResult, AppError> {
+        let collection: mongodb::Collection<Document> = self
+            .client
+            .database(&self.current_db())
+            .collection(&input.collection);
+
+        let filter = json_map_to_doc(&input.filter)?;
+
+        let result = collection
+            .delete_many(filter)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        Ok(QueryResult::single(
+            "deleted_count",
+            serde_json::json!(result.deleted_count),
+            Some(result.deleted_count),
+        ))
+    }
+
+    async fn replace_document(&self, input: ReplaceDocumentInput) -> Result<QueryResult, AppError> {
+        let collection: mongodb::Collection<Document> = self
+            .client
+            .database(&self.current_db())
+            .collection(&input.collection);
+
+        let filter = json_map_to_doc(&input.filter)?;
+        let replacement = json_map_to_doc(&input.replacement)?;
+
+        let result = collection
+            .replace_one(filter, replacement)
+            .upsert(input.upsert.unwrap_or(false))
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        Ok(QueryResult {
+            columns: vec![
+                "matched_count".to_string(),
+                "modified_count".to_string(),
+                "upserted_count".to_string(),
+            ],
+            rows: vec![vec![
+                serde_json::json!(result.matched_count),
+                serde_json::json!(result.modified_count),
+                serde_json::json!(result.upserted_id.as_ref().map(|_| 1u64).unwrap_or(0)),
+            ]],
+            rows_affected: Some(result.modified_count),
+            execution_log: None,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn query_collection(
+        &self,
+        collection: &str,
+        filter_json: &str,
+        project_json: Option<&str>,
+        sort_json: Option<&str>,
+        sort_field: Option<&str>,
+        sort_asc: bool,
+        limit: i64,
+        skip: u64,
+    ) -> Result<QueryResult, AppError> {
+        use futures_util::StreamExt;
+        use mongodb::bson::Document;
+
+        let db = self.current_db();
+        let coll: mongodb::Collection<Document> = self.client.database(&db).collection(collection);
+
+        let filter = parse_json_doc(filter_json)?;
+
+        let mut find_options = coll.find(filter);
+        let safe_limit = clamp_find_limit(limit, DEFAULT_COLLECTION_PAGE_LIMIT);
+        find_options = find_options.limit(safe_limit).skip(skip);
+
+        if let Some(proj_str) = project_json {
+            let proj_trimmed = proj_str.trim();
+            if !proj_trimmed.is_empty() && proj_trimmed != "{}" {
+                let projection = parse_json_doc(proj_trimmed)?;
+                find_options = find_options.projection(projection);
+            }
+        }
+
+        let mut sorted = false;
+        if let Some(sort_str) = sort_json {
+            let sort_trimmed = sort_str.trim();
+            if !sort_trimmed.is_empty() && sort_trimmed != "{}" {
+                let sort_doc = parse_json_doc(sort_trimmed)?;
+                find_options = find_options.sort(sort_doc);
+                sorted = true;
+            }
+        }
+
+        if !sorted {
+            if let Some(field) = sort_field {
+                if !field.is_empty() {
+                    let direction = if sort_asc { 1i32 } else { -1i32 };
+                    find_options = find_options.sort(mongodb::bson::doc! { field: direction });
+                }
+            }
+        }
+
+        let mut cursor = find_options
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        let mut all_docs: Vec<Document> = Vec::new();
+        while let Some(doc) = cursor.next().await {
+            all_docs.push(doc.map_err(|e| AppError::new(e.to_string()))?);
+        }
+
+        Ok(docs_to_result(all_docs))
+    }
+
+    async fn count_documents(&self, table: &str, filter_json: &str) -> Result<u64, AppError> {
+        let db = self.current_db();
+        let coll: mongodb::Collection<Document> = self.client.database(&db).collection(table);
+        let filter = parse_json_doc(filter_json)?;
+        coll.count_documents(filter)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))
+    }
+
+    async fn aggregate(
+        &self,
+        collection: &str,
+        pipeline_json: &str,
+    ) -> Result<QueryResult, AppError> {
+        use futures_util::StreamExt;
+        use mongodb::bson::Document;
+
+        let db = self.current_db();
+        let coll: mongodb::Collection<Document> = self.client.database(&db).collection(collection);
+        let pipeline = parse_json_docs_array(pipeline_json)?;
+        let mut cursor = coll
+            .aggregate(pipeline)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        let mut all_docs: Vec<Document> = Vec::new();
+        while let Some(doc) = cursor.next().await {
+            all_docs.push(doc.map_err(|e| AppError::new(e.to_string()))?);
+        }
+
+        Ok(docs_to_result(all_docs))
+    }
+
+    async fn insert_row(
+        &self,
+        input: crate::model::InsertRowInput,
+    ) -> Result<QueryResult, AppError> {
+        let collection: mongodb::Collection<Document> = self
+            .client
+            .database(&self.current_db())
+            .collection(&input.table);
+
+        let doc = json_map_to_doc(&input.values)?;
+
+        let result = collection
+            .insert_one(doc)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        Ok(QueryResult::single(
+            "inserted_id",
+            serde_json::json!(result.inserted_id.to_string()),
+            Some(1),
+        ))
+    }
+
+    async fn update_row(
+        &self,
+        input: crate::model::UpdateRowInput,
+    ) -> Result<QueryResult, AppError> {
+        let collection: mongodb::Collection<Document> = self
+            .client
+            .database(&self.current_db())
+            .collection(&input.table);
+
+        // Build filter for the primary key
+        let pk_bson = coerce_pk_bson(&input.pk_column, json_to_bson(&input.pk_value));
+        let filter = mongodb::bson::doc! { input.pk_column: pk_bson };
+
+        // Build update document from values
+        let update_doc = json_map_to_doc(&input.values)?;
+        let update = mongodb::bson::doc! { "$set": update_doc };
+
+        let result = collection
+            .update_one(filter, update)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        Ok(QueryResult {
+            columns: vec!["matched_count".to_string(), "modified_count".to_string()],
+            rows: vec![vec![
+                serde_json::json!(result.matched_count),
+                serde_json::json!(result.modified_count),
+            ]],
+            rows_affected: Some(result.modified_count),
+            execution_log: None,
+        })
+    }
+
+    async fn delete_row(
+        &self,
+        input: crate::model::DeleteRowInput,
+    ) -> Result<QueryResult, AppError> {
+        let collection: mongodb::Collection<Document> = self
+            .client
+            .database(&self.current_db())
+            .collection(&input.table);
+
+        // Build filter for the primary key
+        let pk_bson = coerce_pk_bson(&input.pk_column, json_to_bson(&input.pk_value));
+        let filter = mongodb::bson::doc! { input.pk_column: pk_bson };
+
+        let result = collection
+            .delete_one(filter)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        Ok(QueryResult::single(
+            "deleted_count",
+            serde_json::json!(result.deleted_count),
+            Some(result.deleted_count),
+        ))
+    }
+
+    async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
+        let database = self.client.database(&self.current_db());
+        let mut rows_affected = 0u64;
+
+        // 1. Updates
+        for update in input.updates {
+            let collection: mongodb::Collection<Document> = database.collection(&update.table);
+            let pk_bson = coerce_pk_bson(&update.pk_column, json_to_bson(&update.pk_value));
+            let filter = mongodb::bson::doc! { &update.pk_column: pk_bson };
+            let update_doc = json_map_to_doc(&update.values)?;
+            let update_op = mongodb::bson::doc! { "$set": update_doc };
+            let res = collection
+                .update_one(filter, update_op)
+                .await
+                .map_err(|e| AppError::new(e.to_string()))?;
+            rows_affected += res.modified_count;
+        }
+
+        // 2. Deletes
+        for delete in input.deletes {
+            let collection: mongodb::Collection<Document> = database.collection(&delete.table);
+            let pk_bson = coerce_pk_bson(&delete.pk_column, json_to_bson(&delete.pk_value));
+            let filter = mongodb::bson::doc! { &delete.pk_column: pk_bson };
+            let res = collection
+                .delete_one(filter)
+                .await
+                .map_err(|e| AppError::new(e.to_string()))?;
+            rows_affected += res.deleted_count;
+        }
+
+        // 3. Inserts
+        for insert in input.inserts {
+            let collection: mongodb::Collection<Document> = database.collection(&insert.table);
+            let doc = json_map_to_doc(&insert.values)?;
+            let _res = collection
+                .insert_one(doc)
+                .await
+                .map_err(|e| AppError::new(e.to_string()))?;
+            rows_affected += 1;
+        }
+
+        Ok(QueryResult::single(
+            "rows_affected",
+            serde_json::json!(rows_affected),
+            Some(rows_affected),
+        ))
+    }
+
+    async fn bulk_insert(
+        &self,
+        table: &str,
+        columns: &[String],
+        rows: Vec<Vec<serde_json::Value>>,
+    ) -> Result<(), AppError> {
+        if rows.is_empty() || columns.is_empty() {
+            return Ok(());
+        }
+
+        let collection: mongodb::Collection<Document> =
+            self.client.database(&self.current_db()).collection(table);
+
+        let mut docs = Vec::new();
+        for row in rows {
+            let mut doc = Document::new();
+            for (i, col) in columns.iter().enumerate() {
+                if i < row.len() {
+                    let bson_val = json_to_bson(&row[i]);
+                    doc.insert(col, bson_val);
+                }
+            }
+            docs.push(doc);
+        }
+
+        collection
+            .insert_many(docs)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        Ok(())
+    }
+
+    async fn generate_logical_dump(&self) -> Result<String, AppError> {
+        let mut buf = Vec::new();
+        self.write_logical_dump_to_writer(&mut buf).await?;
+        String::from_utf8(buf).map_err(|e| AppError::new(e.to_string()))
+    }
+
+    async fn backup_to_path(&self, output_path: &std::path::Path) -> Result<(), AppError> {
+        let file = tokio::fs::File::create(output_path)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+        let mut writer = tokio::io::BufWriter::new(file);
+        self.write_logical_dump_to_writer(&mut writer).await?;
+        tokio::io::AsyncWriteExt::flush(&mut writer)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn execute_script(
+        &self,
+        statements: &[String],
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> Result<ScriptOutcome, AppError> {
+        let total = statements.len();
+        if total == 0 {
+            return Ok(ScriptOutcome::default());
+        }
+
+        let db_name = self.current_db();
+        let db = self.client.database(&db_name);
+        let mut outcome = ScriptOutcome::default();
+
+        let mut current_coll: Option<String> = None;
+        let mut pending_docs: Vec<Document> = Vec::new();
+        let mut pending_indices: Vec<usize> = Vec::new();
+
+        for (i, stmt) in statements.iter().enumerate() {
+            let trimmed = crate::drivers::strip_leading_comments(stmt).trim();
+            if trimmed.is_empty() {
+                on_progress(i + 1);
+                continue;
+            }
+
+            if let Some((coll, json_str)) = parse_mongo_insert_statement(trimmed) {
+                if current_coll.as_deref() != Some(coll) || pending_docs.len() >= 1000 {
+                    if let Some(ref c) = current_coll {
+                        if !pending_docs.is_empty() {
+                            let collection: mongodb::Collection<Document> = db.collection(c);
+                            let docs = std::mem::take(&mut pending_docs);
+                            match collection.insert_many(docs).await {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    let msg = format!("Batch insert error in {c}: {e}");
+                                    if !continue_on_error {
+                                        return Err(AppError::new(msg));
+                                    }
+                                    outcome = outcome.with_error(msg);
+                                }
+                            }
+                            for idx in pending_indices.drain(..) {
+                                on_progress(idx + 1);
+                            }
+                        }
+                    }
+                    current_coll = Some(coll.to_string());
+                }
+
+                match parse_json_doc(json_str) {
+                    Ok(doc) => {
+                        pending_docs.push(doc);
+                        pending_indices.push(i);
+                    }
+                    Err(e) => {
+                        let msg = format!("Error at statement {}/{}: {}", i + 1, total, e);
+                        if !continue_on_error {
+                            return Err(AppError::new(msg));
+                        }
+                        outcome = outcome.with_error(msg);
+                        on_progress(i + 1);
+                    }
+                }
+            } else {
+                // Not an insert statement: flush any pending batch first
+                if let Some(ref c) = current_coll {
+                    if !pending_docs.is_empty() {
+                        let collection: mongodb::Collection<Document> = db.collection(c);
+                        let docs = std::mem::take(&mut pending_docs);
+                        match collection.insert_many(docs).await {
+                            Ok(_) => {}
+                            Err(e) => {
+                                let msg = format!("Batch insert error in {c}: {e}");
+                                if !continue_on_error {
+                                    return Err(AppError::new(msg));
+                                }
+                                outcome = outcome.with_error(msg);
+                            }
+                        }
+                        for idx in pending_indices.drain(..) {
+                            on_progress(idx + 1);
+                        }
+                    }
+                }
+                current_coll = None;
+
+                // Run MQL
+                if let Err(e) = self.run_mql(&db_name, trimmed).await {
+                    let msg = format!("Error at statement {}/{}: {}", i + 1, total, e);
+                    if !continue_on_error {
+                        return Err(AppError::new(msg));
+                    }
+                    outcome = outcome.with_error(msg);
+                }
+                on_progress(i + 1);
+            }
+        }
+
+        // Flush remainder
+        if let Some(ref c) = current_coll {
+            if !pending_docs.is_empty() {
+                let collection: mongodb::Collection<Document> = db.collection(c);
+                let docs = std::mem::take(&mut pending_docs);
+                match collection.insert_many(docs).await {
+                    Ok(_) => {}
+                    Err(e) => {
+                        let msg = format!("Batch insert error in {c}: {e}");
+                        if !continue_on_error {
+                            return Err(AppError::new(msg));
+                        }
+                        outcome = outcome.with_error(msg);
+                    }
+                }
+                for idx in pending_indices.drain(..) {
+                    on_progress(idx + 1);
+                }
+            }
+        }
+
+        Ok(outcome)
+    }
+}
+
+pub(crate) fn parse_mongo_insert_statement(stmt: &str) -> Option<(&str, &str)> {
+    let trimmed = stmt.trim();
+    let rest = trimmed.strip_prefix("db.")?;
+    let paren_idx = rest.find('(')?;
+    let before_paren = &rest[..paren_idx];
+    let coll = before_paren
+        .strip_suffix(".insert")
+        .or_else(|| before_paren.strip_suffix(".insertOne"))?;
+    if coll.is_empty() {
+        return None;
+    }
+    let method_and_args = &rest[paren_idx + 1..];
+    let inner = method_and_args.trim_end_matches(';').trim();
+    if let Some(stripped) = inner.strip_suffix(')') {
+        Some((coll, stripped.trim()))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::db;
+    use crate::drivers::Driver;
+    use crate::model::ConnectionConfig;
+
+    #[test]
+    fn test_parse_mongo_insert_statement() {
+        let stmt = "db.users.insert({\"name\": \"Alice\", \"age\": 30});";
+        let (coll, json_str) = parse_mongo_insert_statement(stmt).unwrap();
+        assert_eq!(coll, "users");
+        assert_eq!(json_str, "{\"name\": \"Alice\", \"age\": 30}");
+
+        let stmt2 = "db.orders.insertOne({ \"id\": 1 });";
+        let (coll2, json_str2) = parse_mongo_insert_statement(stmt2).unwrap();
+        assert_eq!(coll2, "orders");
+        assert_eq!(json_str2, "{ \"id\": 1 }");
+
+        let non_insert = "db.users.find({})";
+        assert!(parse_mongo_insert_statement(non_insert).is_none());
+    }
+
+    fn mongo_config() -> ConnectionConfig {
+        ConnectionConfig {
+            id: "test-mongo".into(),
+            name: "Test Mongo".into(),
+            db_type: "mongodb".into(),
+            host: "localhost".into(),
+            port: 27017,
+            database: "test".into(),
+            username: String::new(),
+            password: String::new(),
+            connection_string: "mongodb://localhost:27017".into(),
+            ssh_tunnel: None,
+            ssl: None,
+            advanced: None,
+            schema_filter: None,
+            group: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn mongo_live_connection() {
+        if std::env::var("TOOLSQL_TEST_MONGO").is_err() {
+            eprintln!("SKIP mongo_live_connection (set TOOLSQL_TEST_MONGO=1 to run)");
+            return;
+        }
+
+        let config = mongo_config();
+        let (client, _default_db) = db::connect_mongo(&config.connection_string)
+            .await
+            .expect("connect_mongo failed");
+        let driver = MongoDriver::new(client, config.database.clone());
+
+        // ping
+        driver.ping().await.expect("ping failed");
+        eprintln!("[OK] ping               -> healthy");
+
+        // list_databases
+        let dbs = driver
+            .list_databases()
+            .await
+            .expect("list_databases failed");
+        eprintln!("[OK] list_databases     -> {} entries", dbs.len());
+
+        // list_schemas
+        let schemas = driver.list_schemas().await.expect("list_schemas failed");
+        eprintln!("[OK] list_schemas      -> {} entries", schemas.len());
+
+        // set_database and list_tables
+        if !dbs.is_empty() {
+            driver
+                .set_database(&dbs[0])
+                .await
+                .expect("set_database failed");
+            eprintln!("[OK] set_database      -> switched to {}", dbs[0]);
+
+            let tables = driver.list_tables().await.expect("list_tables failed");
+            eprintln!("[OK] list_tables      -> {} collections", tables.len());
+
+            if !tables.is_empty() {
+                let first_table = &tables[0].name;
+                eprintln!("[OK] Testing collection: {}", first_table);
+
+                // describe_table
+                let columns = driver
+                    .describe_table(first_table)
+                    .await
+                    .expect("describe_table failed");
+                eprintln!("[OK] describe_table    -> {} columns", columns.len());
+
+                // list_indexes
+                let indexes = driver
+                    .list_indexes(first_table)
+                    .await
+                    .expect("list_indexes failed");
+                eprintln!("[OK] list_indexes     -> {} indexes", indexes.len());
+            }
+        }
+
+        eprintln!("[OK] All MongoDB tests passed!");
+    }
+}

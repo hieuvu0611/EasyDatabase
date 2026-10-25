@@ -1,0 +1,54 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(() => Promise.resolve(() => {})),
+}));
+
+import { capFinishedJobs, MAX_FINISHED_JOBS, useBackupStore, type BackupJob } from "./backupStore";
+
+const makeJob = (id: string, status: BackupJob["status"]): BackupJob => ({
+  id,
+  connId: "c1",
+  outputPath: `/tmp/${id}`,
+  status,
+  startTime: 0,
+});
+
+describe("capFinishedJobs", () => {
+  it("keeps every running job and only the newest finished ones", () => {
+    const jobs = [
+      makeJob("run-1", "running"),
+      ...Array.from({ length: MAX_FINISHED_JOBS + 5 }, (_, i) => makeJob(`done-${i}`, "completed")),
+      makeJob("run-2", "running"),
+    ];
+
+    const capped = capFinishedJobs(jobs);
+
+    expect(capped.filter((j) => j.status === "running").map((j) => j.id)).toEqual(["run-1", "run-2"]);
+    expect(capped.filter((j) => j.status !== "running")).toHaveLength(MAX_FINISHED_JOBS);
+    expect(capped.some((j) => j.id === "done-0")).toBe(true);
+    expect(capped.some((j) => j.id === `done-${MAX_FINISHED_JOBS}`)).toBe(false);
+  });
+
+  it("returns jobs unchanged when under the cap", () => {
+    const jobs = [makeJob("a", "failed"), makeJob("b", "running")];
+    expect(capFinishedJobs(jobs)).toEqual(jobs);
+  });
+});
+
+describe("useBackupStore", () => {
+  beforeEach(() => {
+    useBackupStore.setState({ jobs: [] });
+  });
+
+  it("trims the oldest finished job when adding beyond the cap", () => {
+    for (let i = 0; i < MAX_FINISHED_JOBS + 1; i++) {
+      useBackupStore.getState().addJob(makeJob(`j-${i}`, "completed"));
+    }
+
+    const { jobs } = useBackupStore.getState();
+    expect(jobs).toHaveLength(MAX_FINISHED_JOBS);
+    expect(jobs[0].id).toBe(`j-${MAX_FINISHED_JOBS}`);
+    expect(jobs.some((j) => j.id === "j-0")).toBe(false);
+  });
+});

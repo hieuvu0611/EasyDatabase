@@ -1,0 +1,579 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+import { Alert, Badge, Button, IconButton, Input } from "../../../shared/ds";
+import type { ColumnInfo } from "../../../shared/types";
+import { useTranslation } from "../../../hooks/useTranslation";
+import { useToast } from "../../../shared/ui/Toast";
+import { currentEgressPolicy, isTableAllowed } from "../../../lib/egressPolicy";
+import {
+  normalizeQuotes,
+  extractFilterAndSort,
+  getFilterSuggestions,
+  getOrderBySuggestions,
+  type SuggestionItem,
+} from "./filterUtils";
+import {
+  getFilterHistory,
+  saveFilterToHistory,
+  removeFilterFromHistory,
+  clearFilterHistoryStorage,
+} from "./filterHistoryStore";
+import { generateSqlFilterFromAi, fixFilterErrorWithAi } from "./aiFilterHelper";
+
+interface GridFilterBarProps {
+  connId: string;
+  table: string;
+  engine: string;
+  columns: ColumnInfo[];
+  appliedFilter: string;
+  orderBy?: string;
+  isPaused: boolean;
+  filterError?: string | null;
+  onApplyFilter: (filter: string, orderBy?: string) => void;
+  onOrderByChange?: (orderBy: string) => void;
+  onTogglePause: () => void;
+  onClearFilter: () => void;
+}
+
+export function GridFilterBar({
+  connId,
+  table,
+  engine,
+  columns,
+  appliedFilter,
+  orderBy = "",
+  isPaused,
+  filterError,
+  onApplyFilter,
+  onOrderByChange,
+  onTogglePause,
+  onClearFilter,
+}: GridFilterBarProps) {
+  const { t } = useTranslation();
+  const { toast } = useToast();
+
+  const [text, setText] = useState(appliedFilter);
+  const [orderByText, setOrderByText] = useState(orderBy);
+  const [showOptions, setShowOptions] = useState(false);
+
+  // Autocomplete state
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
+  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(0);
+
+  // Order By Autocomplete state
+  const [showOrderSuggestions, setShowOrderSuggestions] = useState(false);
+  const [orderSuggestions, setOrderSuggestions] = useState<SuggestionItem[]>([]);
+  const [selectedOrderSuggestionIdx, setSelectedOrderSuggestionIdx] = useState(0);
+  const orderInputRef = useRef<HTMLInputElement>(null);
+
+  // History state
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyItems, setHistoryItems] = useState<string[]>([]);
+
+  // Error tooltip state
+  const [showErrorTooltip, setShowErrorTooltip] = useState(false);
+
+  // AI Prompt & Fix state
+  const [showAiPrompt, setShowAiPrompt] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiFixLoading, setAiFixLoading] = useState(false);
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const isMongo = engine === "mongodb";
+
+  // Sync internal text state when appliedFilter or orderBy changes externally
+  useEffect(() => {
+    setText(appliedFilter);
+  }, [appliedFilter]);
+
+  useEffect(() => {
+    setOrderByText(orderBy);
+  }, [orderBy]);
+
+  // Load history from localStorage when connId/table changes
+  useEffect(() => {
+    if (connId && table) {
+      setHistoryItems(getFilterHistory(connId, table));
+    }
+  }, [connId, table]);
+
+  // Close popups on click outside
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setShowHistory(false);
+        setShowSuggestions(false);
+        setShowOrderSuggestions(false);
+        setShowErrorTooltip(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const updateSuggestions = useCallback(
+    (currentVal: string, cursorOffset: number) => {
+      if (isMongo) {
+        setSuggestions([]);
+        return;
+      }
+      const items = getFilterSuggestions(currentVal, cursorOffset, columns, engine);
+      setSuggestions(items);
+      setSelectedSuggestionIdx(0);
+      setShowSuggestions(items.length > 0 && currentVal.length > 0);
+    },
+    [columns, engine, isMongo]
+  );
+
+  const updateOrderSuggestions = useCallback(
+    (currentVal: string, cursorOffset: number) => {
+      if (isMongo) {
+        setOrderSuggestions([]);
+        return;
+      }
+      const items = getOrderBySuggestions(currentVal, cursorOffset, columns, engine);
+      setOrderSuggestions(items);
+      setSelectedOrderSuggestionIdx(0);
+      setShowOrderSuggestions(items.length > 0);
+    },
+    [columns, engine, isMongo]
+  );
+
+  const handleApplyOrderSuggestion = (suggestion: SuggestionItem) => {
+    if (!orderInputRef.current) return;
+    const input = orderInputRef.current;
+    const cursor = input.selectionStart ?? orderByText.length;
+    const prefix = orderByText.slice(0, cursor);
+    const suffix = orderByText.slice(cursor);
+
+    const match = prefix.match(/([a-zA-Z0-9_"]+)$/);
+    const replaceFrom = match ? prefix.length - match[0].length : cursor;
+    const newText = orderByText.slice(0, replaceFrom) + suggestion.insertText + suffix;
+
+    setOrderByText(newText);
+    onOrderByChange?.(newText);
+    setShowOrderSuggestions(false);
+
+    setTimeout(() => {
+      input.focus();
+      const newCursor = replaceFrom + suggestion.insertText.length;
+      input.setSelectionRange(newCursor, newCursor);
+    }, 0);
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    // Normalize curly quotes on typing to prevent macOS smart punctuation issues
+    const normalized = normalizeQuotes(e.target.value);
+    setText(normalized);
+    const cursor = e.target.selectionStart ?? normalized.length;
+    updateSuggestions(normalized, cursor);
+  };
+
+  const handleApply = (rawToApply?: string, customOrder?: string) => {
+    const target = rawToApply !== undefined ? rawToApply : text;
+    let finalFilter = target.trim();
+    let finalOrder = customOrder !== undefined ? customOrder : orderByText;
+
+    if (!isMongo) {
+      // Check if user typed "ORDER BY" inside the filter input
+      const extracted = extractFilterAndSort(target);
+      finalFilter = extracted.filter;
+      if (extracted.orderBy) {
+        finalOrder = extracted.orderBy;
+        setOrderByText(finalOrder);
+        onOrderByChange?.(finalOrder);
+      }
+    }
+
+    setShowSuggestions(false);
+    setShowHistory(false);
+    setShowAiPrompt(false);
+
+    if (finalFilter) {
+      const nextHistory = saveFilterToHistory(connId, table, finalFilter);
+      setHistoryItems(nextHistory);
+    }
+
+    onApplyFilter(finalFilter, finalOrder);
+  };
+
+  const handleApplySuggestion = (suggestion: SuggestionItem) => {
+    if (!inputRef.current) return;
+    const input = inputRef.current;
+    const cursor = input.selectionStart ?? text.length;
+    const prefix = text.slice(0, cursor);
+    const suffix = text.slice(cursor);
+
+    const match = prefix.match(/([a-zA-Z0-9_"]+)$/);
+    const replaceFrom = match ? prefix.length - match[0].length : cursor;
+    const newText = text.slice(0, replaceFrom) + suggestion.insertText + suffix;
+
+    setText(newText);
+    setShowSuggestions(false);
+
+    setTimeout(() => {
+      input.focus();
+      const newCursor = replaceFrom + suggestion.insertText.length;
+      input.setSelectionRange(newCursor, newCursor);
+    }, 0);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (showSuggestions && suggestions.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedSuggestionIdx((prev) => (prev + 1) % suggestions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedSuggestionIdx((prev) => (prev - 1 + suggestions.length) % suggestions.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        const selected = suggestions[selectedSuggestionIdx];
+        if (selected) {
+          handleApplySuggestion(selected);
+          return;
+        }
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setShowSuggestions(false);
+        return;
+      }
+    }
+
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleApply();
+    }
+  };
+
+  const handleRemoveHistoryItem = (e: React.MouseEvent, item: string) => {
+    e.stopPropagation();
+    const next = removeFilterFromHistory(connId, table, item);
+    setHistoryItems(next);
+  };
+
+  const handleClearAllHistory = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    clearFilterHistoryStorage(connId, table);
+    setHistoryItems([]);
+  };
+
+  // AI Filter Generation
+  const handleGenerateAi = async () => {
+    if (!aiPrompt.trim()) return;
+    if (!isTableAllowed(currentEgressPolicy(), table)) {
+      toast(t("sqlAiBlockedByPolicy").replace("{table}", table), "error");
+      return;
+    }
+    setAiLoading(true);
+    try {
+      const generated = await generateSqlFilterFromAi(aiPrompt, columns, engine);
+      if (generated) {
+        setText(generated);
+        handleApply(generated);
+        setAiPrompt("");
+        setShowAiPrompt(false);
+        toast("AI filter applied", "success");
+      }
+    } catch (e) {
+      toast(`${t("aiFilterError")}: ${e}`, "error");
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  // AI Error Fix
+  const handleAiFix = async () => {
+    if (!filterError) return;
+    if (!isTableAllowed(currentEgressPolicy(), table)) {
+      toast(t("sqlAiBlockedByPolicy").replace("{table}", table), "error");
+      return;
+    }
+    setAiFixLoading(true);
+    try {
+      const fixed = await fixFilterErrorWithAi(text, filterError, columns, engine);
+      if (fixed) {
+        setText(fixed);
+        handleApply(fixed);
+        setShowErrorTooltip(false);
+        toast("AI fixed query syntax", "success");
+      }
+    } catch (e) {
+      toast(`AI fix failed: ${e}`, "error");
+    } finally {
+      setAiFixLoading(false);
+    }
+  };
+
+  const popoverCls =
+    "absolute left-0 right-0 top-full mt-1 z-[var(--z-popover)] ed-menu !w-auto max-h-56 overflow-y-auto";
+
+  const renderSuggestions = (
+    items: SuggestionItem[],
+    selectedIdx: number,
+    onPick: (item: SuggestionItem) => void,
+    typeLabel: (item: SuggestionItem) => string,
+  ) => (
+    <div role="listbox" className={popoverCls}>
+      {items.map((item, idx) => (
+        <div
+          key={`${item.type}-${item.label}-${idx}`}
+          role="option"
+          aria-selected={idx === selectedIdx}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onPick(item);
+          }}
+          className={`ed-menu-item ${idx === selectedIdx ? "is-active" : ""}`}
+        >
+          <Badge size="xs" mono>
+            {typeLabel(item)}
+          </Badge>
+          <span className="ed-menu-label font-mono">{item.label}</span>
+          {item.detail && <span className="text-xs text-muted font-mono shrink-0">{item.detail}</span>}
+        </div>
+      ))}
+    </div>
+  );
+
+  const trailing = (
+    <>
+      {isPaused && appliedFilter && <Badge tone="warning">{t("filterPausedBadge")}</Badge>}
+      {filterError && (
+        <IconButton
+          icon="alert"
+          variant="destructive"
+          label={t("filterSyntaxError")}
+          onClick={() => setShowErrorTooltip(!showErrorTooltip)}
+        />
+      )}
+      <IconButton
+        icon="sparkles"
+        label={t("aiFilterAsk")}
+        pressed={showAiPrompt}
+        onClick={() => setShowAiPrompt(!showAiPrompt)}
+      />
+      <IconButton
+        icon="history"
+        label={t("filterHistoryTitle")}
+        pressed={showHistory}
+        onClick={() => {
+          setShowHistory(!showHistory);
+          setShowSuggestions(false);
+        }}
+      />
+      <IconButton
+        icon="sort"
+        label={t("filterOptionsToggle")}
+        pressed={showOptions || Boolean(orderByText)}
+        onClick={() => setShowOptions(!showOptions)}
+      />
+      {appliedFilter && (
+        <IconButton
+          icon={isPaused ? "eye-off" : "eye"}
+          label={isPaused ? t("filterResume") : t("filterPause")}
+          pressed={isPaused}
+          onClick={onTogglePause}
+        />
+      )}
+    </>
+  );
+
+  return (
+    <div ref={containerRef} className="relative flex flex-col gap-1.5 flex-1 max-w-2xl mx-2">
+      <Input
+        ref={inputRef}
+        size="sm"
+        mono
+        leadingIcon="filter"
+        value={text}
+        invalid={Boolean(filterError)}
+        autoComplete="off"
+        onChange={handleInputChange}
+        onFocus={() => {
+          if (text.trim() && !isMongo) {
+            const cursor = inputRef.current?.selectionStart ?? text.length;
+            updateSuggestions(text, cursor);
+          }
+        }}
+        onKeyDown={handleKeyDown}
+        placeholder={isMongo ? t("filterPlaceholderMongo") : t("filterPlaceholder")}
+        onClear={() => {
+          setText("");
+          onClearFilter();
+        }}
+        trailing={trailing}
+      />
+
+      {filterError && showErrorTooltip && (
+        <div className="absolute left-0 right-0 top-full mt-1 z-[var(--z-popover)]">
+          <Alert
+            tone="destructive"
+            title={t("filterSyntaxError")}
+            details={filterError}
+            onDismiss={() => setShowErrorTooltip(false)}
+            actions={
+              <Button size="sm" icon="sparkles" loading={aiFixLoading} onClick={handleAiFix}>
+                {aiFixLoading ? t("aiFixing") : t("aiFixFilterBtn")}
+              </Button>
+            }
+          />
+        </div>
+      )}
+
+      {showOptions && (
+        <div className="relative flex items-center gap-2">
+          <span className="text-xs font-medium text-muted shrink-0">{t("filterOrderByLabel")}</span>
+          <Input
+            ref={orderInputRef}
+            size="sm"
+            mono
+            className="flex-1"
+            value={orderByText}
+            autoComplete="off"
+            onChange={(e) => {
+              const val = normalizeQuotes(e.target.value);
+              setOrderByText(val);
+              onOrderByChange?.(val);
+              const cursor = e.target.selectionStart ?? val.length;
+              updateOrderSuggestions(val, cursor);
+            }}
+            onFocus={() => {
+              const cursor = orderInputRef.current?.selectionStart ?? orderByText.length;
+              updateOrderSuggestions(orderByText, cursor);
+            }}
+            onKeyDown={(e) => {
+              if (showOrderSuggestions && orderSuggestions.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setSelectedOrderSuggestionIdx((prev) => (prev + 1) % orderSuggestions.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSelectedOrderSuggestionIdx((prev) => (prev - 1 + orderSuggestions.length) % orderSuggestions.length);
+                  return;
+                }
+                if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  const selected = orderSuggestions[selectedOrderSuggestionIdx];
+                  if (selected) {
+                    handleApplyOrderSuggestion(selected);
+                    return;
+                  }
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setShowOrderSuggestions(false);
+                  return;
+                }
+              }
+              if (e.key === "Enter") {
+                e.preventDefault();
+                handleApply(undefined, orderByText);
+              }
+            }}
+            placeholder={t("filterOrderByPlaceholder")}
+          />
+          {orderByText && (
+            <Button
+              size="sm"
+              variant="borderless"
+              onClick={() => {
+                setOrderByText("");
+                onOrderByChange?.("");
+                handleApply(undefined, "");
+              }}
+            >
+              {t("filterClear")}
+            </Button>
+          )}
+          {showOrderSuggestions &&
+            orderSuggestions.length > 0 &&
+            renderSuggestions(orderSuggestions, selectedOrderSuggestionIdx, handleApplyOrderSuggestion, (item) =>
+              item.type === "column" ? t("filterColumnsSuggested") : t("filterOrderSuggested"),
+            )}
+        </div>
+      )}
+
+      {showAiPrompt && (
+        <div className="flex items-center gap-2">
+          <Input
+            size="sm"
+            className="flex-1"
+            leadingIcon="sparkles"
+            value={aiPrompt}
+            autoComplete="off"
+            onChange={(e) => setAiPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleGenerateAi();
+            }}
+            placeholder={t("aiFilterPromptPlaceholder")}
+          />
+          <Button
+            size="sm"
+            loading={aiLoading}
+            disabled={!aiPrompt.trim()}
+            disabledReason={t("aiFilterPromptRequired")}
+            onClick={handleGenerateAi}
+          >
+            {t("aiGenerateBtn")}
+          </Button>
+        </div>
+      )}
+
+      {showSuggestions &&
+        suggestions.length > 0 &&
+        renderSuggestions(suggestions, selectedSuggestionIdx, handleApplySuggestion, (item) =>
+          item.type === "column" ? t("filterColumnsSuggested") : t("filterOperatorsSuggested"),
+        )}
+
+      {showHistory && (
+        <div className={popoverCls}>
+          <div className="ed-menu-heading flex items-center justify-between">
+            <span className="text-xs font-semibold text-muted">{t("filterHistoryTitle")}</span>
+            {historyItems.length > 0 && (
+              <Button size="sm" variant="borderless" onMouseDown={handleClearAllHistory}>
+                {t("filterClearHistory")}
+              </Button>
+            )}
+          </div>
+          {historyItems.length === 0 ? (
+            <div className="px-3 py-3 text-center text-xs text-muted">{t("filterNoHistory")}</div>
+          ) : (
+            historyItems.map((item) => (
+              <div
+                key={item}
+                role="option"
+                aria-selected={false}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setText(item);
+                  setShowHistory(false);
+                  handleApply(item);
+                }}
+                className="ed-menu-item"
+              >
+                <span className="ed-menu-label font-mono">{item}</span>
+                <IconButton
+                  icon="x"
+                  size="sm"
+                  label={t("filterRemoveHistoryItem")}
+                  onMouseDown={(e) => handleRemoveHistoryItem(e, item)}
+                />
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

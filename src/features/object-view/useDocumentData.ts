@@ -1,0 +1,388 @@
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import type { QueryResult, ColumnInfo } from "../../shared/types";
+import { rowsToObjects, withCellUpdated, cellAt, cellByName, buildColumnIndex } from "../../shared/resultSet";
+import { useWorkspaceStore } from "../../stores/workspaceStore";
+import type { OpenObject } from "../../stores/workspaceStore";
+import { ensureMongoDb, describeTable, countRows, runQuery } from "./objectApi";
+import { insertRow, updateRow, deleteRow, insertDocument, replaceDocument, deleteDocuments } from "./editApi";
+import { useToast } from "../../shared/ui/Toast";
+import { useTranslation } from "../../hooks/useTranslation";
+import { parseMongoQuery } from "../../lib/mongoQueryParser";
+import { useProgressiveCount } from "./useProgressiveCount";
+
+/** Cards mounted per task: a 500-doc page mounted at once is one ~40k-node, ~65ms+ long task. */
+const CARD_RENDER_CHUNK = 50;
+
+/** Data, filters, paging, selection and mutations behind the Tree (document) view. */
+export function useDocumentData(object: OpenObject) {
+  const [result, setResult] = useState<QueryResult | null>(null);
+  // Objects are derived once per result; rows on the wire are positional arrays.
+  const docs = useMemo(() => (result ? rowsToObjects(result) : []), [result]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [columns, setColumns] = useState<ColumnInfo[]>([]);
+  const [totalRows, setTotalRows] = useState<number | null>(null);
+
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(100);
+  const [mongoFilter, setMongoFilter] = useState("");
+  const [appliedFilter, setAppliedFilter] = useState("");
+  const [mongoProject, setMongoProject] = useState("");
+  const [appliedProject, setAppliedProject] = useState("");
+  const [mongoSort, setMongoSort] = useState("");
+  const [appliedSort, setAppliedSort] = useState("");
+  const [mongoSkip, setMongoSkip] = useState(0);
+  const [appliedSkip, setAppliedSkip] = useState(0);
+  const [mongoLimit, setMongoLimit] = useState(0);
+  const [appliedLimit, setAppliedLimit] = useState(0);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const dataVersion = useWorkspaceStore((s) => s.dataVersions.get(object.id) ?? 0);
+  useEffect(() => {
+    if (dataVersion) setRefreshKey((k) => k + 1);
+  }, [dataVersion]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const fetchSeqRef = useRef(0);
+
+  const { toast } = useToast();
+  const { t } = useTranslation();
+  const setRowCount = useWorkspaceStore((s) => s.setRowCount);
+
+  const isMongo = object.engine === "mongodb";
+  const primaryKey = columns.find((c) => c.is_pk)?.name ?? "_id";
+  // Restart progressive mounting only for a different page/query; a refresh keeps mounted cards.
+  const renderedCount = useProgressiveCount(
+    docs.length,
+    [object.id, page, pageSize, appliedFilter, appliedProject, appliedSort, appliedSkip, appliedLimit].join("\u0000"),
+    CARD_RENDER_CHUNK
+  );
+
+  // Reset pagination/filters/selections when switching collections
+  useEffect(() => {
+    setPage(0);
+    setMongoFilter("");
+    setAppliedFilter("");
+    setMongoProject("");
+    setAppliedProject("");
+    setMongoSort("");
+    setAppliedSort("");
+    setMongoSkip(0);
+    setAppliedSkip(0);
+    setMongoLimit(0);
+    setAppliedLimit(0);
+    setResult(null);
+    setSelectedIds(new Set());
+  }, [object.id]);
+
+  const onToggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  // Fetch metadata: columns structure and count
+  useEffect(() => {
+    setColumns([]);
+    setTotalRows(null);
+    setRowCount(object.id, null);
+    
+    const fetchMeta = async () => {
+      try {
+        await ensureMongoDb(object);
+        const [cols, total] = await Promise.all([
+          describeTable(object.connId, object.table),
+          countRows(object.connId, object.table),
+        ]);
+        setColumns(cols);
+        setTotalRows(total);
+        setRowCount(object.id, total);
+      } catch (e) {
+        console.error("Failed to load metadata:", e);
+      }
+    };
+    fetchMeta();
+  }, [object.connId, object.table, refreshKey, object.id]);
+
+  // Load documents
+  useEffect(() => {
+    const seq = ++fetchSeqRef.current;
+    let isCancelled = false;
+    setLoading(true);
+    setError(null);
+    const fetchPage = async () => {
+      try {
+        await ensureMongoDb(object);
+        if (isCancelled || seq !== fetchSeqRef.current) return;
+        let queryStr = "";
+        let filterJson = "{}";
+        if (isMongo) {
+          const filterStr = appliedFilter.trim();
+          if (filterStr) {
+            try {
+              const ejsonObj = parseMongoQuery(filterStr);
+              filterJson = JSON.stringify(ejsonObj);
+            } catch (err) {
+              console.warn("Failed to parse MongoDB query on frontend, sending raw:", err);
+              filterJson = filterStr;
+            }
+          }
+
+          let projJson = "";
+          if (appliedProject.trim()) {
+            try {
+              const ejsonObj = parseMongoQuery(appliedProject.trim());
+              projJson = JSON.stringify(ejsonObj);
+            } catch (err) {
+              console.warn("Failed to parse projection JSON:", err);
+            }
+          }
+
+          let sortJson = "";
+          if (appliedSort.trim()) {
+            try {
+              const ejsonObj = parseMongoQuery(appliedSort.trim());
+              sortJson = JSON.stringify(ejsonObj);
+            } catch (err) {
+              console.warn("Failed to parse sort JSON:", err);
+            }
+          }
+
+          let chain = `find(${filterJson}${projJson ? `, ${projJson}` : ""})`;
+
+          queryStr = `db.${object.table}.${chain}`;
+
+          if (sortJson) {
+            queryStr += `.sort(${sortJson})`;
+          }
+
+          const finalLimit = appliedLimit > 0 ? appliedLimit : pageSize;
+          const finalSkip = appliedSkip > 0 ? appliedSkip : (page * pageSize);
+          queryStr += `.limit(${finalLimit}).skip(${finalSkip})`;
+        } else {
+          const quoteIdent = (ident: string) => object.engine === "mysql" ? `\`${ident.replace(/`/g, "``")}\`` : `"${ident.replace(/"/g, '""')}"`;
+          queryStr = `SELECT * FROM ${quoteIdent(object.table)}`;
+          if (appliedFilter.trim()) {
+            queryStr += ` WHERE ${appliedFilter}`;
+          }
+          queryStr += ` LIMIT ${pageSize} OFFSET ${page * pageSize}`;
+        }
+        const data = await runQuery(object.connId, queryStr);
+        if (isCancelled || seq !== fetchSeqRef.current) return;
+        setResult(data);
+        // Clear old selections when new page loads
+        setSelectedIds(new Set());
+
+        // Fetch matching count based on active filter
+        try {
+          if (isMongo) {
+            const countQuery = `db.${object.table}.countDocuments(${filterJson})`;
+            const countData = await runQuery(object.connId, countQuery);
+            if (isCancelled || seq !== fetchSeqRef.current) return;
+            const total = Number(cellAt(countData.rows[0], 0) ?? 0);
+            setTotalRows(total);
+            setRowCount(object.id, total);
+          } else {
+            const quoteIdent = (ident: string) => object.engine === "mysql" ? `\`${ident.replace(/`/g, "``")}\`` : `"${ident.replace(/"/g, '""')}"`;
+            let countQuery = `SELECT COUNT(*) as count FROM ${quoteIdent(object.table)}`;
+            if (appliedFilter.trim()) {
+              countQuery += ` WHERE ${appliedFilter}`;
+            }
+            const countData = await runQuery(object.connId, countQuery);
+            if (isCancelled || seq !== fetchSeqRef.current) return;
+            const total = Number(cellAt(countData.rows[0], 0) ?? 0);
+            setTotalRows(total);
+            setRowCount(object.id, total);
+          }
+        } catch (countErr) {
+          console.warn("Failed to fetch matching count:", countErr);
+        }
+      } catch (e) {
+        if (isCancelled || seq !== fetchSeqRef.current) return;
+        setError(String(e));
+        setResult(null);
+      } finally {
+        if (!isCancelled && seq === fetchSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    };
+    fetchPage();
+    return () => {
+      isCancelled = true;
+    };
+  }, [
+    object.connId,
+    object.table,
+    object.engine,
+    object.database,
+    isMongo,
+    page,
+    pageSize,
+    appliedFilter,
+    appliedProject,
+    appliedSort,
+    appliedSkip,
+    appliedLimit,
+    refreshKey,
+  ]);
+
+  const handleInsert = async (json: string) => {
+    const document = JSON.parse(json);
+    if (isMongo) {
+      await insertDocument(object.connId, {
+        collection: object.table,
+        document,
+      });
+    } else {
+      await insertRow(object.connId, {
+        table: object.table,
+        values: document,
+      });
+    }
+    setRefreshKey(k => k + 1);
+  };
+
+  const handleEdit = useCallback(async (idHex: string, json: string) => {
+    const replacement = JSON.parse(json);
+    if (isMongo) {
+      await replaceDocument(object.connId, {
+        collection: object.table,
+        filter: { _id: idHex },
+        replacement,
+      });
+    } else {
+      await updateRow(object.connId, {
+        table: object.table,
+        pk_column: primaryKey,
+        pk_value: idHex,
+        values: replacement,
+      });
+    }
+    setRefreshKey(k => k + 1);
+  }, [isMongo, object.connId, object.table, primaryKey]);
+
+  const handleUpdateField = useCallback(async (idHex: string, key: string, newValue: unknown) => {
+    if (isMongo) {
+      await updateRow(object.connId, {
+        table: object.table,
+        pk_column: "_id",
+        pk_value: idHex,
+        values: { [key]: newValue },
+      });
+    } else {
+      await updateRow(object.connId, {
+        table: object.table,
+        pk_column: primaryKey,
+        pk_value: idHex,
+        values: { [key]: newValue },
+      });
+    }
+    setResult((prev) => {
+      if (!prev) return prev;
+      const index = buildColumnIndex(prev.columns);
+      const rowIndex = prev.rows.findIndex((row) => {
+        const idVal =
+          cellByName(row, index, primaryKey) ?? cellByName(row, index, "_id") ?? cellByName(row, index, "id") ?? "";
+        return String(idVal) === idHex;
+      });
+      return rowIndex === -1 ? prev : withCellUpdated(prev, rowIndex, key, newValue);
+    });
+  }, [isMongo, object.connId, object.table, primaryKey]);
+
+  const handleDelete = useCallback(async (doc: Record<string, unknown>) => {
+    const idHex = doc[primaryKey] !== undefined && doc[primaryKey] !== null ? String(doc[primaryKey]) : "";
+    if (!idHex) return;
+    if (isMongo) {
+      await deleteDocuments(object.connId, {
+        collection: object.table,
+        filter: { _id: idHex },
+      });
+    } else {
+      await deleteRow(object.connId, {
+        table: object.table,
+        pk_column: primaryKey,
+        pk_value: idHex,
+      });
+    }
+    setRefreshKey(k => k + 1);
+  }, [isMongo, object.connId, object.table, primaryKey]);
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    setLoading(true);
+    try {
+      const promises = Array.from(selectedIds).map(async (idHex) => {
+        if (isMongo) {
+          await deleteDocuments(object.connId, {
+            collection: object.table,
+            filter: { _id: idHex },
+          });
+        } else {
+          await deleteRow(object.connId, {
+            table: object.table,
+            pk_column: primaryKey,
+            pk_value: idHex,
+          });
+        }
+      });
+      await Promise.all(promises);
+      setSelectedIds(new Set());
+      setRefreshKey(k => k + 1);
+      toast(t("docDeleteDone").replace("{n}", String(promises.length)), "success");
+    } catch (e) {
+      toast(t("docDeleteFailed").replace("{error}", String(e)), "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePageChange = (newPage: number) => {
+    setPage(newPage);
+  };
+
+  const handlePageSizeChange = (newSize: number) => {
+    setPageSize(newSize);
+    setPage(0);
+  };
+
+  const handleApplyFilter = () => {
+    setPage(0);
+    setAppliedFilter(mongoFilter);
+    setAppliedProject(mongoProject);
+    setAppliedSort(mongoSort);
+    setAppliedSkip(mongoSkip);
+    setAppliedLimit(mongoLimit);
+  };
+
+  const handleClearFilter = () => {
+    setPage(0);
+    setMongoFilter("");
+    setAppliedFilter("");
+    setMongoProject("");
+    setAppliedProject("");
+    setMongoSort("");
+    setAppliedSort("");
+    setMongoSkip(0);
+    setAppliedSkip(0);
+    setMongoLimit(0);
+    setAppliedLimit(0);
+  };
+  const allPageIds = docs
+    .map((r) => (r[primaryKey] !== undefined ? String(r[primaryKey]) : null))
+    .filter((id): id is string => id !== null);
+  const isAllSelected = allPageIds.length > 0 && selectedIds.size === allPageIds.length;
+
+  return {
+    result, docs, loading, error, columns, totalRows,
+    page, pageSize, isMongo, primaryKey, renderedCount,
+    mongoFilter, setMongoFilter, appliedFilter, setAppliedFilter,
+    mongoProject, setMongoProject, mongoSort, setMongoSort,
+    mongoSkip, setMongoSkip, mongoLimit, setMongoLimit,
+    setPage, setRefreshKey, selectedIds, setSelectedIds, onToggleSelect,
+    allPageIds, isAllSelected,
+    handleInsert, handleEdit, handleUpdateField, handleDelete, handleBulkDelete,
+    handlePageChange, handlePageSizeChange, handleApplyFilter, handleClearFilter,
+  };
+}
