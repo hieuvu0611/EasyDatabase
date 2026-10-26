@@ -369,4 +369,32 @@ describe("ErDiagramWorkspace UI & Features", () => {
     expect(layoutMenu.textContent).toMatch(/Clean Layout|Tự động sắp xếp/i);
     expect(layoutMenu.textContent).toMatch(/Prompt AI/i);
   });
+
+  it("renders table nodes with crisp 2D transforms and integer pixel coordinates without 3D bitmap layer promotion", async () => {
+    const { container } = render(
+      <ErDiagramWorkspace connId="conn-1" dbType="postgres" database="public" />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("users")).toBeTruthy();
+    });
+
+    const userNode = container.querySelector(
+      '[data-er-node-id="users"]'
+    ) as HTMLElement;
+    expect(userNode).toBeTruthy();
+    expect(userNode.style.transform).toBe("");
+    expect(userNode.style.left).toMatch(/^\d+px$/);
+    expect(userNode.style.top).toMatch(/^\d+px$/);
+
+    const nodesLayer = userNode.parentElement as HTMLElement;
+    expect(nodesLayer.style.transform).toMatch(/^translate\(/);
+    expect(nodesLayer.style.transform).not.toContain("translate3d");
+
+    // Zoom in with '+' key and verify layer stays on 2D translate(...) scale(...) with will-change: auto
+    fireEvent.keyDown(window, { key: "+" });
+    expect(nodesLayer.style.transform).toMatch(/^translate\([^)]+\) scale\(/);
+    expect(nodesLayer.style.transform).not.toContain("translate3d");
+    expect(nodesLayer.style.willChange).toBe("auto");
+  });
 });

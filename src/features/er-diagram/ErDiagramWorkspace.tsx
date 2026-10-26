@@ -145,6 +145,57 @@ function ErDiagramWorkspaceInner({
     currY: number;
   } | null>(null);
   const rafIdRef = useRef<number | null>(null);
+  const isViewportInteractingRef = useRef<boolean>(false);
+  const viewportSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+
+  const applyNodesLayerTransform = useCallback(
+    (vp: ViewportTransform, interacting: boolean) => {
+      const el = nodesLayerRef.current;
+      if (!el) return;
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const tx = interacting ? vp.x : Math.round(vp.x * dpr) / dpr;
+      const ty = interacting ? vp.y : Math.round(vp.y * dpr) / dpr;
+      const z = Math.round(vp.zoom * 10000) / 10000;
+      el.style.willChange = interacting ? "transform" : "auto";
+      el.style.transform = `translate(${tx}px, ${ty}px) scale(${z})`;
+    },
+    []
+  );
+
+  const settleViewportNow = useCallback(() => {
+    if (viewportSettleTimerRef.current !== null) {
+      clearTimeout(viewportSettleTimerRef.current);
+      viewportSettleTimerRef.current = null;
+    }
+    isViewportInteractingRef.current = false;
+    applyNodesLayerTransform(viewportRef.current, false);
+  }, [applyNodesLayerTransform]);
+
+  const markViewportInteracting = useCallback(() => {
+    isViewportInteractingRef.current = true;
+    if (viewportSettleTimerRef.current !== null) {
+      clearTimeout(viewportSettleTimerRef.current);
+    }
+    viewportSettleTimerRef.current = setTimeout(() => {
+      viewportSettleTimerRef.current = null;
+      isViewportInteractingRef.current = false;
+      applyNodesLayerTransform(viewportRef.current, false);
+    }, 120);
+  }, [applyNodesLayerTransform]);
+
+  useEffect(
+    () => () => {
+      if (viewportSettleTimerRef.current !== null) {
+        clearTimeout(viewportSettleTimerRef.current);
+      }
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+      }
+    },
+    []
+  );
 
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [addTableOpen, setAddTableOpen] = useState(false);
@@ -528,7 +579,7 @@ function ErDiagramWorkspaceInner({
     const height = container.clientHeight;
     if (width === 0 || height === 0) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const targetW = Math.floor(width * dpr);
     const targetH = Math.floor(height * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -827,22 +878,22 @@ function ErDiagramWorkspaceInner({
     if (rafIdRef.current !== null) return;
     rafIdRef.current = requestAnimationFrame(() => {
       rafIdRef.current = null;
-      const vp = viewportRef.current;
-      if (nodesLayerRef.current) {
-        nodesLayerRef.current.style.transform = `translate3d(${vp.x}px, ${vp.y}px, 0) scale(${vp.zoom})`;
-      }
+      applyNodesLayerTransform(
+        viewportRef.current,
+        isViewportInteractingRef.current
+      );
       renderCanvasNow();
     });
-  }, [renderCanvasNow]);
+  }, [applyNodesLayerTransform, renderCanvasNow]);
 
   // Re-draw canvas whenever React state dependencies change
   useEffect(() => {
-    const vp = viewportRef.current;
-    if (nodesLayerRef.current) {
-      nodesLayerRef.current.style.transform = `translate3d(${vp.x}px, ${vp.y}px, 0) scale(${vp.zoom})`;
-    }
+    applyNodesLayerTransform(
+      viewportRef.current,
+      isViewportInteractingRef.current
+    );
     renderCanvasNow();
-  }, [renderCanvasNow]);
+  }, [applyNodesLayerTransform, renderCanvasNow]);
 
   // Helper to compute unobstructed canvas area when right/left panels are open
   const getUnobstructedViewportBox = useCallback(() => {
@@ -1086,12 +1137,13 @@ function ErDiagramWorkspaceInner({
         };
       }
 
+      markViewportInteracting();
       scheduleRender();
     };
 
     container.addEventListener("wheel", onWheel, { passive: false });
     return () => container.removeEventListener("wheel", onWheel);
-  }, [scheduleRender]);
+  }, [markViewportInteracting, scheduleRender]);
 
   const handleZoomStep = useCallback(
     (factor: number) => {
@@ -1105,10 +1157,11 @@ function ErDiagramWorkspaceInner({
       );
       const ratio = nextZoom / vp.zoom;
       viewportRef.current = {
-        x: cx - (cx - vp.x) * ratio,
-        y: cy - (cy - vp.y) * ratio,
+        x: Math.round(cx - (cx - vp.x) * ratio),
+        y: Math.round(cy - (cy - vp.y) * ratio),
         zoom: nextZoom,
       };
+      isViewportInteractingRef.current = false;
       syncZoomState(nextZoom, nodes.length);
       scheduleRender();
     },
@@ -1127,6 +1180,7 @@ function ErDiagramWorkspaceInner({
       y: Math.round(cy - (cy - vp.y) * ratio),
       zoom: nextZoom,
     };
+    isViewportInteractingRef.current = false;
     syncZoomState(nextZoom, nodes.length);
     scheduleRender();
   }, [getUnobstructedViewportBox, nodes.length, syncZoomState, scheduleRender]);
@@ -1324,9 +1378,11 @@ function ErDiagramWorkspaceInner({
         `[data-er-node-id="${CSS.escape(nodeId)}"]`
       ) as HTMLElement | null;
 
+      const baseLeft = Math.round(origX);
+      const baseTop = Math.round(origY);
       let moved = false;
-      let latestX = origX;
-      let latestY = origY;
+      let latestX = baseLeft;
+      let latestY = baseTop;
 
       const onMove = (me: PointerEvent) => {
         const dx = (me.clientX - startClientX) / zoom;
@@ -1338,7 +1394,8 @@ function ErDiagramWorkspaceInner({
 
         livePosOverrideRef.current.set(nodeId, { x: latestX, y: latestY });
         if (domEl) {
-          domEl.style.transform = `translate3d(${latestX}px, ${latestY}px, 0)`;
+          domEl.style.willChange = "transform";
+          domEl.style.transform = `translate(${latestX - baseLeft}px, ${latestY - baseTop}px)`;
         }
         scheduleRender();
       };
@@ -1346,6 +1403,14 @@ function ErDiagramWorkspaceInner({
       const onUp = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        if (domEl) {
+          domEl.style.willChange = "auto";
+          if (moved) {
+            domEl.style.left = `${latestX}px`;
+            domEl.style.top = `${latestY}px`;
+          }
+          domEl.style.transform = "";
+        }
         if (moved) {
           updateNodePosition(nodeId, latestX, latestY);
           livePosOverrideRef.current.delete(nodeId);
@@ -1466,6 +1531,7 @@ function ErDiagramWorkspaceInner({
         const dy = me.clientY - startClientY;
         if (!didPan && Math.hypot(dx, dy) < 3) return;
         didPan = true;
+        isViewportInteractingRef.current = true;
         viewportRef.current = {
           x: startVpX + dx,
           y: startVpY + dy,
@@ -1479,6 +1545,7 @@ function ErDiagramWorkspaceInner({
         window.removeEventListener("pointerup", onUp);
 
         if (didPan) {
+          settleViewportNow();
           return;
         }
 
@@ -1505,6 +1572,7 @@ function ErDiagramWorkspaceInner({
       setSelectedEdgeId,
       staticEdgeGeometries,
       edgeStyle,
+      settleViewportNow,
       scheduleRender,
     ]
   );
@@ -1616,7 +1684,7 @@ function ErDiagramWorkspaceInner({
             ref={nodesLayerRef}
             className="absolute inset-0 origin-top-left pointer-events-none z-[2]"
             style={{
-              transform: `translate3d(${viewportRef.current.x}px, ${viewportRef.current.y}px, 0) scale(${viewportRef.current.zoom})`,
+              transform: `translate(${Math.round(viewportRef.current.x)}px, ${Math.round(viewportRef.current.y)}px) scale(${viewportRef.current.zoom})`,
             }}
           >
             {nodes.map((n) => (

@@ -201,6 +201,9 @@ export const TableNode = memo(
     const canToggleExpand =
       viewMode === "all" && totalCols > DEFAULT_VISIBLE_COLS;
 
+    const snappedX = Math.round(x);
+    const snappedY = Math.round(y);
+
     return (
       <div
         data-er-node-id={nodeId}
@@ -212,22 +215,23 @@ export const TableNode = memo(
           e.stopPropagation();
           setSelectedTableId(tableName);
         }}
-        className={`er-table-node pointer-events-auto absolute top-0 left-0 rounded-lg border bg-elevated text-fg select-none cursor-grab active:cursor-grabbing ${
+        className={`er-table-node pointer-events-auto absolute rounded-lg border bg-elevated text-fg select-none cursor-grab active:cursor-grabbing ${
           selected || hoverRole === "self"
             ? "border-accent z-20"
             : isHighlightedNeighbor
             ? "border-accent/80 z-10"
             : "border-border"
-        } ${isDimmed ? "opacity-35" : "opacity-100"}`}
+        } ${isDimmed ? "opacity-35" : ""}`}
         style={{
           width: `${NODE_MIN_WIDTH}px`,
-          transform: `translate3d(${x}px, ${y}px, 0)`,
+          left: `${snappedX}px`,
+          top: `${snappedY}px`,
           fontFamily: "var(--font-sans, system-ui, sans-serif)",
         }}
       >
         {/* Node Header */}
         <div
-          className="relative px-3 h-[42px] flex items-center justify-between gap-2 border-b border-border/80 rounded-t-lg group/header"
+          className="relative px-3 h-[42px] flex items-center justify-between gap-2 border-b border-border rounded-t-lg group/header"
           style={{
             borderTop: `4px solid ${accentColor}`,
           }}
@@ -280,7 +284,7 @@ export const TableNode = memo(
               }}
               title={t("tdDesignerTitle")}
               aria-label={t("tdDesignerTitle")}
-              className="p-1 rounded text-muted hover:text-fg hover:bg-hover opacity-75 group-hover/header:opacity-100 cursor-pointer"
+              className="p-1 rounded text-muted hover:text-fg hover:bg-hover cursor-pointer"
             >
               <Pencil size={14} style={{ color: "var(--icon-amber)" }} />
             </button>
@@ -289,7 +293,7 @@ export const TableNode = memo(
 
         {/* Compact Mode Summary Body */}
         {viewMode === "compact" ? (
-          <div className="px-3.5 py-2 flex items-center justify-between text-xs text-muted bg-surface/40 rounded-b-lg">
+          <div className="px-3.5 py-2 flex items-center justify-between text-xs text-muted bg-elevated rounded-b-lg">
             <div className="flex items-center gap-3 text-desc">
               <span className="flex items-center gap-1 text-warn">
                 <Key size={14} /> {pkCount} PK
@@ -304,7 +308,7 @@ export const TableNode = memo(
           </div>
         ) : (
           /* Columns List */
-          <div className="py-1 flex flex-col bg-surface/30 rounded-b-lg">
+          <div className="py-1 flex flex-col bg-elevated rounded-b-lg">
             {analysis.visibleColumns.map((col, idx) => {
               const hasPk = col.is_pk;
               const hasFk = analysis.fkColumns.has(col.name);
@@ -346,8 +350,8 @@ export const TableNode = memo(
                     }
                     className={`absolute -left-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full border border-elevated cursor-crosshair ${
                       isConnected
-                        ? "bg-accent opacity-80 group-hover:opacity-100"
-                        : "bg-faint opacity-0 group-hover:opacity-90 hover:!bg-accent"
+                        ? "bg-accent"
+                        : "bg-faint invisible group-hover:visible hover:!bg-accent"
                     }`}
                     title={`${tableName}.${col.name}`}
                     aria-label={`${tableName}.${col.name}`}
@@ -378,7 +382,7 @@ export const TableNode = memo(
                       </span>
                     ) : (
                       <span className="w-3.5 flex items-center justify-center shrink-0">
-                        <span className="w-1 h-1 rounded-full bg-faint/60" />
+                        <span className="w-1 h-1 rounded-full bg-faint" />
                       </span>
                     )}
 
@@ -389,8 +393,8 @@ export const TableNode = memo(
                           : hasPk
                           ? "font-semibold text-fg"
                           : hasFk
-                          ? "font-medium text-fg/95"
-                          : "text-fg/85"
+                          ? "font-medium text-fg"
+                          : "text-fg"
                       }`}
                       title={
                         fkTargets ? `${col.name} (${fkTooltip})` : col.name
@@ -441,8 +445,8 @@ export const TableNode = memo(
                     }
                     className={`absolute -right-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full border border-elevated cursor-crosshair ${
                       isConnected
-                        ? "bg-accent opacity-80 group-hover:opacity-100"
-                        : "bg-faint opacity-0 group-hover:opacity-90 hover:!bg-accent"
+                        ? "bg-accent"
+                        : "bg-faint invisible group-hover:visible hover:!bg-accent"
                     }`}
                     title={`${tableName}.${col.name}`}
                     aria-label={`${tableName}.${col.name}`}
