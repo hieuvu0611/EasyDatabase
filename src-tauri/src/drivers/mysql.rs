@@ -13,7 +13,7 @@ use crate::model::{
     QueryResult, RefactorPreview, SchemaInfo, StatementLog, TableInfo, TableSchemaInfo,
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MySqlColumnType {
     Bool,
     TinyInt,
@@ -29,6 +29,7 @@ enum MySqlColumnType {
     DateTime,
     Json,
     Text,
+    Bytes,
     Unknown,
 }
 
@@ -50,8 +51,67 @@ fn classify_mysql_type(name: &str) -> MySqlColumnType {
         "VARCHAR" | "CHAR" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "TINYTEXT" | "ENUM" | "SET" => {
             MySqlColumnType::Text
         }
+        "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB" => {
+            MySqlColumnType::Bytes
+        }
         _ => MySqlColumnType::Unknown,
     }
+}
+
+/// Converts a MySQL binary cell (`VARBINARY`/`BLOB`/`BINARY`) to a JSON `String`.
+/// Valid UTF-8 bytes become a plain string (covering MySQL 8.0+ `information_schema`,
+/// `SHOW` outputs, `GROUP_CONCAT`, and `*_bin` collated strings); arbitrary binary
+/// data is formatted as a `0x...` hex literal so it never silently degrades to `Null`.
+#[must_use]
+fn bytes_to_json_value(bytes: Vec<u8>) -> Value {
+    match String::from_utf8(bytes) {
+        Ok(s) => Value::String(s),
+        Err(err) => {
+            let raw = err.into_bytes();
+            let mut hex = String::with_capacity(2 + raw.len() * 2);
+            hex.push_str("0x");
+            for b in raw {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+            }
+            Value::String(hex)
+        }
+    }
+}
+
+/// Decodes a non-null string column at `idx`, falling back to `Vec<u8>` (UTF-8 lossy)
+/// when MySQL 8.0+ returns metadata/system columns with binary collation (`VARBINARY`/`BLOB`).
+fn row_string(row: &sqlx::mysql::MySqlRow, idx: usize) -> Result<String, sqlx::Error> {
+    row.try_get::<String, _>(idx).or_else(|_| {
+        row.try_get::<Vec<u8>, _>(idx)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    })
+}
+
+/// Decodes an optional string column at `idx`, falling back to `Option<Vec<u8>>` (UTF-8 lossy)
+/// when MySQL 8.0+ returns metadata/system columns with binary collation (`VARBINARY`/`BLOB`).
+fn row_opt_string(row: &sqlx::mysql::MySqlRow, idx: usize) -> Result<Option<String>, sqlx::Error> {
+    row.try_get::<Option<String>, _>(idx).or_else(|_| {
+        row.try_get::<Option<Vec<u8>>, _>(idx)
+            .map(|opt| opt.map(|b| String::from_utf8_lossy(&b).into_owned()))
+    })
+}
+
+/// Decodes an integer column at `idx` across signed/unsigned/decimal representations.
+fn row_i64(row: &sqlx::mysql::MySqlRow, idx: usize) -> Result<i64, sqlx::Error> {
+    row.try_get::<i64, _>(idx)
+        .or_else(|_| row.try_get::<u64, _>(idx).map(|n| n as i64))
+        .or_else(|_| row.try_get::<i32, _>(idx).map(i64::from))
+        .or_else(|_| row.try_get::<u32, _>(idx).map(i64::from))
+        .or_else(|_| row_string(row, idx).map(|s| s.trim().parse::<i64>().unwrap_or(0)))
+}
+
+/// Decodes an optional unsigned integer column at `idx` (e.g. `information_schema.TABLES.TABLE_ROWS`).
+fn row_opt_u64(row: &sqlx::mysql::MySqlRow, idx: usize) -> Result<Option<u64>, sqlx::Error> {
+    row.try_get::<Option<u64>, _>(idx).or_else(|_| {
+        row.try_get::<Option<i64>, _>(idx)
+            .map(|opt| opt.map(|n| n.max(0) as u64))
+    })
 }
 
 fn decode_mysql_cell_fallback(row: &sqlx::mysql::MySqlRow, i: usize) -> Value {
@@ -92,6 +152,10 @@ fn decode_mysql_cell_fallback(row: &sqlx::mysql::MySqlRow, i: usize) -> Value {
         .or_else(|_| {
             row.try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>(i)
                 .map(|v| v.map_or(Value::Null, |j| j.0))
+        })
+        .or_else(|_| {
+            row.try_get::<Option<Vec<u8>>, _>(i)
+                .map(|v| v.map_or(Value::Null, bytes_to_json_value))
         })
         .unwrap_or(Value::Null)
 }
@@ -160,6 +224,9 @@ fn decode_mysql_cell(row: &sqlx::mysql::MySqlRow, i: usize, col_type: MySqlColum
         MySqlColumnType::Text => row
             .try_get::<Option<String>, _>(i)
             .map(|v| v.map_or(Value::Null, Value::String)),
+        MySqlColumnType::Bytes => row
+            .try_get::<Option<Vec<u8>>, _>(i)
+            .map(|v| v.map_or(Value::Null, bytes_to_json_value)),
         MySqlColumnType::Unknown => return decode_mysql_cell_fallback(row, i),
     };
 
@@ -261,7 +328,7 @@ impl MysqlDriver {
 
             let mut create_written = false;
             if let Ok(Some(row)) = show_res {
-                if let Ok(create_sql) = row.try_get::<String, _>(1) {
+                if let Ok(create_sql) = row_string(&row, 1) {
                     writer
                         .write_all(create_sql.as_bytes())
                         .await
@@ -585,54 +652,71 @@ impl Driver for MysqlDriver {
             (table.trim_matches('`'), None)
         };
 
-        let est_res: Result<(Option<i64>,), _> = if let Some(db) = db_name {
-            sqlx::query_as(
-                "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
-            ).bind(db).bind(table_clean).fetch_one(&self.pool).await
+        let est_row = if let Some(db) = db_name {
+            sqlx::query(
+                "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+            )
+            .bind(db)
+            .bind(table_clean)
+            .fetch_one(&self.pool)
+            .await
         } else {
-            sqlx::query_as(
-                "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
-            ).bind(table_clean).fetch_one(&self.pool).await
+            sqlx::query(
+                "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+            )
+            .bind(table_clean)
+            .fetch_one(&self.pool)
+            .await
         };
 
-        if let Ok((Some(rows),)) = est_res {
-            if rows > 5000 {
-                return Ok(rows.max(0) as u64);
+        if let Ok(row) = est_row {
+            if let Ok(Some(rows)) = row_opt_u64(&row, 0) {
+                if rows > 5000 {
+                    return Ok(rows);
+                }
             }
         }
 
         let table_quoted = quote_table_ref(table);
-        let (count,): (i64,) = sqlx::query_as(&format!("SELECT COUNT(*) FROM {table_quoted}"))
+        let row = sqlx::query(&format!("SELECT COUNT(*) FROM {table_quoted}"))
             .fetch_one(&self.pool)
             .await?;
+        let count = row_i64(&row, 0)?;
         Ok(count.max(0) as u64)
     }
 
     async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, AppError> {
         // MySQL: schemas = databases. Return all databases, excluding system ones.
-        let rows = sqlx::query_as::<_, (String,)>(
+        let rows = sqlx::query(
             "SELECT schema_name FROM information_schema.schemata \
              WHERE schema_name NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') \
              ORDER BY schema_name",
         )
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(name,)| SchemaInfo { name })
-            .collect())
+        rows.into_iter()
+            .map(|row| {
+                Ok(SchemaInfo {
+                    name: row_string(&row, 0)?,
+                })
+            })
+            .collect()
     }
 
     async fn list_tables(&self) -> Result<Vec<TableInfo>, AppError> {
-        let rows = sqlx::query_as::<_, (String,)>("SHOW TABLES")
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.into_iter().map(|(name,)| TableInfo { name }).collect())
+        let rows = sqlx::query("SHOW TABLES").fetch_all(&self.pool).await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(TableInfo {
+                    name: row_string(&row, 0)?,
+                })
+            })
+            .collect()
     }
 
     async fn list_catalog(&self) -> Result<Vec<CatalogEntry>, AppError> {
         // Flat namespace: the Explorer shows MySQL tables of the connected DB only.
-        let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+        let rows = sqlx::query(
             "SELECT t.table_name, t.table_type, c.column_name \
              FROM information_schema.tables t \
              LEFT JOIN information_schema.columns c \
@@ -644,18 +728,22 @@ impl Driver for MysqlDriver {
         .bind(CATALOG_ROW_LIMIT)
         .fetch_all(&self.pool)
         .await?;
-        Ok(group_catalog_rows(rows.into_iter().map(
-            |(table, table_type, column)| CatalogRow {
-                namespace: None,
-                table,
-                table_type,
-                column,
-            },
-        )))
+        let catalog_rows: Result<Vec<CatalogRow>, AppError> = rows
+            .into_iter()
+            .map(|row| {
+                Ok(CatalogRow {
+                    namespace: None,
+                    table: row_string(&row, 0)?,
+                    table_type: row_string(&row, 1)?,
+                    column: row_opt_string(&row, 2)?,
+                })
+            })
+            .collect();
+        Ok(group_catalog_rows(catalog_rows?))
     }
 
     async fn describe_table(&self, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
-        let rows = sqlx::query_as::<_, (String, String, String, String)>(
+        let rows = sqlx::query(
             "SELECT column_name, column_type, is_nullable, column_key \
              FROM information_schema.columns \
              WHERE table_schema = DATABASE() AND table_name = ? \
@@ -664,19 +752,24 @@ impl Driver for MysqlDriver {
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(name, data_type, nullable, key)| ColumnInfo {
-                name,
-                data_type,
-                nullable: nullable.eq_ignore_ascii_case("YES"),
-                is_pk: key.eq_ignore_ascii_case("PRI"),
+        rows.into_iter()
+            .map(|row| {
+                let name = row_string(&row, 0)?;
+                let data_type = row_string(&row, 1)?;
+                let nullable = row_string(&row, 2)?;
+                let key = row_string(&row, 3)?;
+                Ok(ColumnInfo {
+                    name,
+                    data_type,
+                    nullable: nullable.eq_ignore_ascii_case("YES"),
+                    is_pk: key.eq_ignore_ascii_case("PRI"),
+                })
             })
-            .collect())
+            .collect()
     }
 
     async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
-        let rows = sqlx::query_as::<_, (String, String, String, String, String)>(
+        let rows = sqlx::query(
             "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE, c.COLUMN_KEY \
              FROM information_schema.COLUMNS c \
              JOIN information_schema.TABLES t \
@@ -690,7 +783,12 @@ impl Driver for MysqlDriver {
 
         let mut map: std::collections::BTreeMap<String, Vec<ColumnInfo>> =
             std::collections::BTreeMap::new();
-        for (table_name, col_name, data_type, nullable, key) in rows {
+        for row in rows {
+            let table_name = row_string(&row, 0)?;
+            let col_name = row_string(&row, 1)?;
+            let data_type = row_string(&row, 2)?;
+            let nullable = row_string(&row, 3)?;
+            let key = row_string(&row, 4)?;
             map.entry(table_name).or_default().push(ColumnInfo {
                 name: col_name,
                 data_type,
@@ -718,7 +816,7 @@ impl Driver for MysqlDriver {
         let search_pattern = format!("%{}%", old_target);
 
         // 1. Tìm views phụ thuộc
-        let view_rows = sqlx::query_as::<_, (String, Option<String>)>(
+        let view_rows = sqlx::query(
             "SELECT TABLE_NAME, VIEW_DEFINITION \
              FROM information_schema.VIEWS \
              WHERE TABLE_SCHEMA = DATABASE() AND VIEW_DEFINITION LIKE ?",
@@ -728,7 +826,7 @@ impl Driver for MysqlDriver {
         .await?;
 
         // 2. Tìm routines (procedures/functions) phụ thuộc
-        let routine_rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+        let routine_rows = sqlx::query(
             "SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION \
              FROM information_schema.ROUTINES \
              WHERE ROUTINE_SCHEMA = DATABASE() AND (ROUTINE_DEFINITION LIKE ? OR ROUTINE_NAME LIKE ?)",
@@ -745,7 +843,9 @@ impl Driver for MysqlDriver {
         let re = regex::Regex::new(&old_word_boundary).map_err(|e| AppError::new(e.to_string()))?;
 
         // View dependencies
-        for (view_name, old_def_opt) in view_rows {
+        for row in view_rows {
+            let view_name = row_string(&row, 0)?;
+            let old_def_opt = row_opt_string(&row, 1)?;
             if let Some(old_def) = old_def_opt {
                 let clean_def = old_def.trim_end_matches(';').trim().to_string();
                 let new_def = re.replace_all(&clean_def, new_name).to_string();
@@ -767,7 +867,10 @@ impl Driver for MysqlDriver {
         }
 
         // Routine dependencies
-        for (routine_name, routine_type, old_def_opt) in routine_rows {
+        for row in routine_rows {
+            let routine_name = row_string(&row, 0)?;
+            let routine_type = row_string(&row, 1)?;
+            let old_def_opt = row_opt_string(&row, 2)?;
             if let Some(old_def) = old_def_opt {
                 let clean_def = old_def.trim().to_string();
                 let new_def = re.replace_all(&clean_def, new_name).to_string();
@@ -833,7 +936,7 @@ impl Driver for MysqlDriver {
     }
 
     async fn list_indexes(&self, table: &str) -> Result<Vec<IndexInfo>, AppError> {
-        let rows = sqlx::query_as::<_, (String, String, i64)>(
+        let rows = sqlx::query(
             "SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ', '), \
              MIN(NON_UNIQUE) \
              FROM information_schema.STATISTICS \
@@ -843,24 +946,28 @@ impl Driver for MysqlDriver {
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(name, columns, non_unique)| IndexInfo {
-                is_unique: non_unique == 0,
-                index_type: if name == "PRIMARY" {
-                    "primary".to_string()
-                } else {
-                    "btree".to_string()
-                },
-                name,
-                columns,
-                definition: None,
+        rows.into_iter()
+            .map(|row| {
+                let name = row_string(&row, 0)?;
+                let columns = row_string(&row, 1)?;
+                let non_unique = row_i64(&row, 2)?;
+                Ok(IndexInfo {
+                    is_unique: non_unique == 0,
+                    index_type: if name == "PRIMARY" {
+                        "primary".to_string()
+                    } else {
+                        "btree".to_string()
+                    },
+                    name,
+                    columns,
+                    definition: None,
+                })
             })
-            .collect())
+            .collect()
     }
 
     async fn list_foreign_keys(&self, table: &str) -> Result<Vec<ForeignKeyInfo>, AppError> {
-        let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>)>(
+        let rows = sqlx::query(
             "SELECT
                 kcu.CONSTRAINT_NAME,
                 GROUP_CONCAT(kcu.COLUMN_NAME ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','),
@@ -879,38 +986,24 @@ impl Driver for MysqlDriver {
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(name, columns, referenced_table, referenced_columns, on_update, on_delete)| {
-                    ForeignKeyInfo {
-                        name,
-                        columns,
-                        referenced_table,
-                        referenced_columns,
-                        on_update,
-                        on_delete,
-                    }
-                },
-            )
-            .collect())
+        rows.into_iter()
+            .map(|row| {
+                Ok(ForeignKeyInfo {
+                    name: row_string(&row, 0)?,
+                    columns: row_string(&row, 1)?,
+                    referenced_table: row_string(&row, 2)?,
+                    referenced_columns: row_string(&row, 3)?,
+                    on_update: row_opt_string(&row, 4)?,
+                    on_delete: row_opt_string(&row, 5)?,
+                })
+            })
+            .collect()
     }
 
     async fn list_all_foreign_keys(
         &self,
     ) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, AppError> {
-        let rows = sqlx::query_as::<
-            _,
-            (
-                String,
-                String,
-                String,
-                String,
-                String,
-                Option<String>,
-                Option<String>,
-            ),
-        >(
+        let rows = sqlx::query(
             "SELECT
                 kcu.TABLE_NAME,
                 kcu.CONSTRAINT_NAME,
@@ -932,24 +1025,17 @@ impl Driver for MysqlDriver {
 
         let mut map: std::collections::HashMap<String, Vec<ForeignKeyInfo>> =
             std::collections::HashMap::new();
-        for (
-            table_name,
-            name,
-            columns,
-            referenced_table,
-            referenced_columns,
-            on_update,
-            on_delete,
-        ) in rows
-        {
-            map.entry(table_name).or_default().push(ForeignKeyInfo {
-                name,
-                columns,
-                referenced_table,
-                referenced_columns,
-                on_update,
-                on_delete,
-            });
+        for row in rows {
+            let table_name = row_string(&row, 0)?;
+            let fk = ForeignKeyInfo {
+                name: row_string(&row, 1)?,
+                columns: row_string(&row, 2)?,
+                referenced_table: row_string(&row, 3)?,
+                referenced_columns: row_string(&row, 4)?,
+                on_update: row_opt_string(&row, 5)?,
+                on_delete: row_opt_string(&row, 6)?,
+            };
+            map.entry(table_name).or_default().push(fk);
         }
         Ok(map)
     }
@@ -1393,5 +1479,35 @@ mod tests {
         assert_eq!(quote_table_ref("users"), "`users`");
         assert_eq!(quote_table_ref("mydb.users"), "`mydb`.`users`");
         assert_eq!(quote_table_ref("`my`db`.`us`ers`"), "`my``db`.`us``ers`");
+    }
+
+    #[test]
+    fn classify_mysql_type_recognizes_binary_and_blob_columns() {
+        for ty in [
+            "BINARY",
+            "VARBINARY",
+            "TINYBLOB",
+            "BLOB",
+            "MEDIUMBLOB",
+            "LONGBLOB",
+        ] {
+            assert_eq!(classify_mysql_type(ty), MySqlColumnType::Bytes);
+            assert_eq!(
+                classify_mysql_type(&ty.to_lowercase()),
+                MySqlColumnType::Bytes
+            );
+        }
+    }
+
+    #[test]
+    fn bytes_to_json_value_decodes_utf8_and_hex_fallback() {
+        assert_eq!(
+            bytes_to_json_value(b"users_table".to_vec()),
+            Value::String("users_table".to_string())
+        );
+        assert_eq!(
+            bytes_to_json_value(vec![0xff, 0x00, 0xab]),
+            Value::String("0xff00ab".to_string())
+        );
     }
 }
