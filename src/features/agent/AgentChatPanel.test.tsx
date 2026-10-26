@@ -292,6 +292,21 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
     expect(screen.getByTestId("agent-config-drawer")).toBeTruthy();
   });
 
+  it("shows clear-chat confirmation above the panel and clears only after confirmation", () => {
+    const id = useAgentStore.getState().activeThreadId;
+    useAgentStore.setState((state) => ({ threads: state.threads.map((thread) => ({
+      ...thread, messages: [{ id: "old-message", role: "user", content: "A message to clear", timestamp: 1 }],
+    })) }));
+    render(<AgentChatPanel onOpenSettings={vi.fn()} />);
+    chooseHeaderMenuItem("Clear current chat");
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.closest(".is-inline")).toBeNull();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear chat" }));
+    expect(useAgentStore.getState().activeThreadId).toBe(id);
+    expect(useAgentStore.getState().threads[0].messages).toEqual([]);
+  });
+
   it("supports live model discovery, connection testing, and advanced model parameters in AiModelsHubSection", async () => {
     vi.spyOn(agentApi, "fetchProviderModels").mockResolvedValue([
       "gpt-4.1-2025-04-14",

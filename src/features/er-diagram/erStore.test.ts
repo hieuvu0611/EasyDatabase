@@ -77,6 +77,16 @@ describe("erStore", () => {
     vi.mocked(erApi.saveErLayout).mockResolvedValue(undefined);
   });
 
+  it("still selects public when PostgreSQL schema discovery is unavailable", async () => {
+    vi.mocked(schemaApi.listDatabases).mockResolvedValue([]);
+    vi.mocked(erApi.loadErLayout).mockResolvedValue(null);
+    const store = createErStore();
+    await store.getState().loadSchema("conn-1", "postgres");
+    expect(store.getState().database).toBe("public");
+    expect(schemaApi.switchMongoDb).toHaveBeenCalledWith("conn-1", "public");
+    expect(erApi.loadErLayout).toHaveBeenCalledWith("conn-1", "public");
+  });
+
   it("auto-heals a legacy overlapping layout on loadSchema and routes edges to facing handles", async () => {
     // Simulate a legacy broken layout where all 4 tables were stacked at x = 50
     vi.mocked(erApi.loadErLayout).mockResolvedValue(

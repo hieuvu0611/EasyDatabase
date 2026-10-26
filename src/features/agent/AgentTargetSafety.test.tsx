@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, within, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, within, fireEvent, renderHook } from "@testing-library/react";
+import { useAgentTarget } from "./useAgentTarget";
 import { AgentChatPanel } from "./AgentChatPanel";
 import { useAgentStore } from "./agentStore";
 import { useSettingsStore, DEFAULT_SETTINGS } from "../../stores/settingsStore";
@@ -48,5 +49,20 @@ describe("agent target + production safety", () => {
     setup("development");
     render(<AgentChatPanel onOpenSettings={vi.fn()} />);
     expect(useAgentStore.getState().agentMode).toBe("full-auto");
+  });
+
+  it("defaults PostgreSQL agent scope to public instead of the connection's database name", () => {
+    setup("development");
+    useConnectionStore.setState({ savedConnections: [{
+      ...useConnectionStore.getState().savedConnections[0], database: "orders",
+    }] });
+    const { result, rerender } = renderHook(() => useAgentTarget(null));
+    expect(result.current.namespace).toBe("public");
+    useWorkspaceStore.getState().openObject({
+      id: "c1:sales:users", connId: "c1", table: "users", label: "users",
+      engine: "postgres", database: "sales",
+    });
+    rerender();
+    expect(result.current.namespace).toBe("sales");
   });
 });

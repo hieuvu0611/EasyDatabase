@@ -314,7 +314,6 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
         variant="destructive-primary"
         onConfirm={() => { clearActiveThread(); setConfirmClear(false); }}
         onCancel={() => setConfirmClear(false)}
-        inline
       />
     </AgentPanelFrame>
   );

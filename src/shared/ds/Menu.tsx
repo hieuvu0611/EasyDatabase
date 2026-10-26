@@ -63,6 +63,8 @@ export function Menu({ items, label, onClose, autoFocus, style }: MenuProps) {
   };
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Portal events still bubble through React parents (for example a ListRow).
+    e.stopPropagation();
     if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
     else if (e.key === "Home") { e.preventDefault(); setAct(selectable[0] ?? -1); }
@@ -83,7 +85,7 @@ export function Menu({ items, label, onClose, autoFocus, style }: MenuProps) {
   };
 
   return (
-    <div ref={ref} role="menu" tabIndex={-1} aria-label={label} className="ed-menu" style={{ outline: "none", ...style }} onKeyDown={onKey}>
+    <div ref={ref} role="menu" tabIndex={-1} aria-label={label} className="ed-menu" style={{ outline: "none", ...style }} onKeyDown={onKey} onClick={(e) => e.stopPropagation()}>
       {items.map((it, i) => {
         if ("separator" in it) return <div key={i} className="ed-menu-sep" role="separator" />;
         if ("heading" in it) return <div key={i} className="ed-menu-heading"><SectionLabel>{it.heading}</SectionLabel></div>;

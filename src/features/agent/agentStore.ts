@@ -149,11 +149,13 @@ export const useAgentStore = create<AgentStoreState>()(
       deleteThread: (id) => {
         set((state) => {
           const remaining = state.threads.filter((t) => t.id !== id);
+          const sending = state.sending && remaining.some((t) => t.run?.status === "running");
           if (remaining.length === 0) {
             const fresh = makeNewThread();
             return {
               threads: [fresh],
               activeThreadId: fresh.id,
+              sending,
               error: null,
             };
           }
@@ -164,6 +166,7 @@ export const useAgentStore = create<AgentStoreState>()(
           return {
             threads: remaining,
             activeThreadId: nextActiveId,
+            sending,
             error: null,
           };
         });
@@ -173,9 +176,10 @@ export const useAgentStore = create<AgentStoreState>()(
         set((state) => ({
           threads: state.threads.map((t) =>
             t.id === state.activeThreadId
-              ? { ...t, messages: [], updatedAt: Date.now() }
+              ? { ...t, messages: [], run: undefined, updatedAt: Date.now() }
               : t
           ),
+          sending: state.sending && state.threads.some((t) => t.id !== state.activeThreadId && t.run?.status === "running"),
           error: null,
         }));
       },

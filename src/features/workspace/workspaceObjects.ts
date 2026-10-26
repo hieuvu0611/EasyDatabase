@@ -106,14 +106,16 @@ export function getTabContextBadge(
 }
 
 export function erObject(conn: ConnRef, label: string, namespace?: string, fallbackDatabase?: string): OpenObject {
+  const scope = namespace?.trim() ||
+    (conn.db_type === "postgres" ? "public" : fallbackDatabase?.trim() || undefined);
   return {
-    id: namespace ? `er:${conn.id}:${namespace}` : `er:${conn.id}`,
+    id: scope ? `er:${conn.id}:${scope}` : `er:${conn.id}`,
     connId: conn.id,
     table: "",
     label,
     engine: conn.db_type,
     type: "er-diagram",
-    database: namespace ?? fallbackDatabase,
+    database: scope,
   };
 }
 

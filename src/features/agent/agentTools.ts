@@ -538,7 +538,7 @@ export async function executeAgentToolCall(
         const ws = useWorkspaceStore.getState();
         const operationId = `er-${crypto.randomUUID()}`;
         ws.openObject(obj);
-        ws.setPendingErDiagram(obj.id, { ...options, operationId, connId, database });
+        ws.setPendingErDiagram(obj.id, { ...options, operationId, connId, database: obj.database });
         const receipt = await awaitErDiagramReceipt(operationId, CONSOLE_RUN_TIMEOUT_MS);
         if (!receipt) {
           ws.clearPendingErDiagram(obj.id, operationId);

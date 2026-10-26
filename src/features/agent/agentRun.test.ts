@@ -237,6 +237,49 @@ describe("agent run state machine", () => {
     expect(useAgentStore.getState().sending).toBe(false);
   });
 
+  it("deleting an in-flight conversation drops late tool calls without affecting a newer run", async () => {
+    let resolveOld: (value: ReturnType<typeof reply>) => void = () => {};
+    let resolveNew: (value: ReturnType<typeof reply>) => void = () => {};
+    const api = vi.spyOn(agentApi, "sendAgentChatMessage")
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveNew = resolve; }));
+    const read = vi.spyOn(schemaApi, "runReadOnlyQuery");
+    const oldRun = send("auto-safe");
+    expect(api).toHaveBeenCalledTimes(1);
+    useAgentStore.getState().deleteThread("th");
+    expect(useAgentStore.getState().sending).toBe(false);
+    expect(useAgentStore.getState().threads.some((t) => t.id === "th")).toBe(false);
+
+    const nextRun = send("auto-safe");
+    expect(api).toHaveBeenCalledTimes(2);
+    resolveOld(reply("", [{ id: "late", name: "run_read_query", arguments: { sql: "SELECT 99" } }]));
+    await oldRun;
+    expect(read).not.toHaveBeenCalled();
+    expect(useAgentStore.getState().sending).toBe(true);
+    resolveNew(reply("new conversation answer"));
+    await nextRun;
+    expect(thread().messages.at(-1)?.content).toBe("new conversation answer");
+    expect(useAgentStore.getState().sending).toBe(false);
+  });
+
+  it("clearing an in-flight conversation does not let its late answer run tools", async () => {
+    let resolveOld: (value: ReturnType<typeof reply>) => void = () => {};
+    vi.spyOn(agentApi, "sendAgentChatMessage")
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValueOnce(reply("new answer"));
+    const read = vi.spyOn(schemaApi, "runReadOnlyQuery");
+    const oldRun = send("auto-safe");
+    useAgentStore.getState().clearActiveThread();
+    expect(useAgentStore.getState().sending).toBe(false);
+    expect(thread().messages).toEqual([]);
+    await send("auto-safe");
+    resolveOld(reply("", [{ id: "late", name: "run_read_query", arguments: { sql: "SELECT 99" } }]));
+    await oldRun;
+    expect(read).not.toHaveBeenCalled();
+    expect(thread().messages).toHaveLength(2);
+    expect(thread().messages[1].content).toBe("new answer");
+  });
+
   it("closes a run that is waiting for approval and cancels its proposals", async () => {
     const write = vi.spyOn(schemaApi, "runQuery");
     vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValueOnce(

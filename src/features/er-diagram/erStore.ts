@@ -444,7 +444,7 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
         availableDbs = [];
       }
 
-      let activeDb = database || null;
+      let activeDb = database?.trim() || (dbType === "postgres" ? "public" : null);
       if (!activeDb && availableDbs.length > 0) {
         if (dbType === "postgres") {
           activeDb = availableDbs.includes("public") ? "public" : availableDbs[0];

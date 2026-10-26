@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "../../hooks/useTranslation";
-import { ConfirmDialog, Drawer, ListRow } from "../../shared/ds";
+import { ConfirmDialog, Drawer, IconButton, ListRow } from "../../shared/ds";
 import type { AgentThread } from "./agentTypes";
 
 interface AgentHistoryDrawerProps {
@@ -12,7 +12,7 @@ interface AgentHistoryDrawerProps {
   onClose: () => void;
 }
 
-/** Conversation list; select/delete live in the row's context menu and `⋯`. */
+/** Conversation list with direct delete controls and keyboard/context-menu access. */
 export function AgentHistoryDrawer({
   threads, activeThreadId, onSelect, onDelete, onNew, onClose,
 }: AgentHistoryDrawerProps) {
@@ -31,6 +31,13 @@ export function AgentHistoryDrawer({
               label={th.title || t("agentUntitledThread")}
               meta={`${th.messages.length} ${t("agentThreadMessagesMeta")}`}
               selected={th.id === activeThreadId}
+              actions={
+                <IconButton
+                  icon="trash"
+                  label={`${t("agentDeleteThreadTooltip")}: ${th.title || t("agentUntitledThread")}`}
+                  onClick={() => setPendingDelete(th)}
+                />
+              }
               onClick={() => { onSelect(th.id); onClose(); }}
               contextMenu={[
                 { label: t("agentThreadNewBtn"), icon: "plus", onSelect: () => { onNew(); onClose(); } },
@@ -50,7 +57,6 @@ export function AgentHistoryDrawer({
         variant="destructive-primary"
         onConfirm={() => { if (pendingDelete) onDelete(pendingDelete.id); setPendingDelete(null); }}
         onCancel={() => setPendingDelete(null)}
-        inline
       />
     </>
   );

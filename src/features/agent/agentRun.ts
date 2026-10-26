@@ -17,7 +17,7 @@ import type {
 } from "./agentTypes";
 
 /** Runs the user asked to stop; checked between steps (an in-flight model call or write cannot be recalled). */
-const cancelRequests = new Set<string>();
+const cancelRequests = new WeakSet<AgentRunContext>();
 
 /** Model calls allowed per user message / approval round. */
 export const MAX_TOOL_STEPS = 4;
@@ -135,7 +135,11 @@ function finish(
   error: string | null = null
 ): void {
   // A Stop that arrived too late to matter must not cancel the next run.
-  cancelRequests.delete(threadId);
+  const thread = host.get().threads.find((t) => t.id === threadId);
+  // A deleted conversation no longer owns global sending/error state. A new
+  // conversation may already be running when its old request settles.
+  if (!thread) return;
+  if (thread.run) cancelRequests.delete(thread.run.context);
   setRun(host, threadId, patch);
   host.set(() => ({ sending: false, error }));
 }
@@ -213,6 +217,10 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
   const initial = host.get().threads.find((t) => t.id === threadId);
   const ctx = initial?.run?.context;
   if (!initial || !ctx) return;
+  const isCurrentRun = () => host.get().threads.find((t) => t.id === threadId)?.run?.context === ctx;
+  const finishCurrent = (patch: Partial<AgentRunState>, error: string | null = null) => {
+    if (isCurrentRun()) finish(host, threadId, patch, error);
+  };
 
   host.set(() => ({ sending: true, error: null }));
   setRun(host, threadId, { status: "running", error: null });
@@ -221,12 +229,11 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
   try {
     while (steps < MAX_TOOL_STEPS) {
       const thread = host.get().threads.find((t) => t.id === threadId);
-      if (!thread) {
-        host.set(() => ({ sending: false }));
+      if (!thread || !isCurrentRun()) {
         return;
       }
-      if (cancelRequests.delete(threadId)) {
-        finish(host, threadId, { status: "cancelled", stepsUsed: steps });
+      if (cancelRequests.delete(ctx)) {
+        finishCurrent({ status: "cancelled", stepsUsed: steps });
         return;
       }
       const modelStarted = Date.now();
@@ -241,9 +248,13 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
         rulesContext: ctx.rulesContext,
       });
       steps += 1;
-      if (cancelRequests.delete(threadId)) {
+      if (!isCurrentRun()) {
+        cancelRequests.delete(ctx);
+        return;
+      }
+      if (cancelRequests.delete(ctx)) {
         // The answer to an abandoned step is discarded, not acted on.
-        finish(host, threadId, { status: "cancelled", stepsUsed: steps });
+        finishCurrent({ status: "cancelled", stepsUsed: steps });
         return;
       }
       useAgentTraceStore.getState().record({
@@ -259,7 +270,7 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
 
       const wireCalls = extractToolCallsFromResponse(res);
       if (wireCalls.length > 0 && callSignature(wireCalls.map((w) => ({ name: w.name, arguments: w.arguments ?? {} }))) === lastAssistantSignature(thread)) {
-        finish(host, threadId, { status: "failed", error: "The agent repeated the same tool call." }, "The agent repeated the same tool call.");
+        finishCurrent({ status: "failed", error: "The agent repeated the same tool call." }, "The agent repeated the same tool call.");
         return;
       }
 
@@ -295,13 +306,14 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
       patchThread(host, threadId, (t) => ({ ...t, messages: [...t.messages, assistantMsg] }));
 
       if (toolCalls.length === 0) {
-        finish(host, threadId, { status: "completed" });
+        finishCurrent({ status: "completed" });
         return;
       }
 
       for (const tc of toolCalls) {
+        if (!isCurrentRun()) return;
         if (tc.status !== "running") continue;
-        if (cancelRequests.has(threadId)) {
+        if (cancelRequests.has(ctx)) {
           patchCall(host, threadId, messageId, tc.id, {
             status: "rejected",
             resultSummary: CANCELLED_MESSAGE,
@@ -310,6 +322,7 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
           continue;
         }
         const outcome = await executeGuarded(tc, ctx, { runId: threadId, policy: "auto" });
+        if (!isCurrentRun()) return;
         patchCall(host, threadId, messageId, tc.id, {
           status: outcome.status,
           resultSummary: outcome.resultSummary,
@@ -321,14 +334,14 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
       }
 
       if (toolCalls.some((c) => c.status === "pending_approval")) {
-        finish(host, threadId, { status: "awaiting_approval", stepsUsed: steps });
+        finishCurrent({ status: "awaiting_approval", stepsUsed: steps });
         return;
       }
     }
-    finish(host, threadId, { status: "budget_exhausted", stepsUsed: steps });
+    finishCurrent({ status: "budget_exhausted", stepsUsed: steps });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err ?? "Unknown error");
-    finish(host, threadId, { status: "failed", error: message }, message);
+    finishCurrent({ status: "failed", error: message }, message);
   }
 }
 
@@ -393,7 +406,7 @@ export function cancelRun(host: AgentRunHost, threadId: string): void {
   const thread = host.get().threads.find((t) => t.id === threadId);
   if (!thread?.run) return;
   if (thread.run.status === "running") {
-    cancelRequests.add(threadId);
+    cancelRequests.add(thread.run.context);
     return;
   }
   if (thread.run.status !== "awaiting_approval") return;

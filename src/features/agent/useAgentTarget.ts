@@ -40,7 +40,10 @@ export function useAgentTarget(pickedConnId: string | null) {
   // The active tab only counts as context when it belongs to the targeted connection.
   const targetObj = activeObj && activeObj.connId === activeConn?.id ? activeObj : null;
   const env: Env = (savedConn?.advanced?.environment_tag as Env | undefined) ?? "development";
-  const namespace = targetObj?.database || savedConn?.database || null;
+  // A PostgreSQL connection's database is not its schema. Workspace namespaces
+  // are schemas for PostgreSQL, and database names for MySQL/MongoDB.
+  const namespace = targetObj?.database ||
+    (activeConn?.db_type === "postgres" ? "public" : savedConn?.database || null);
 
   useEffect(() => {
     if (!activeConn?.id) {

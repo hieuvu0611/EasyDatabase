@@ -22,9 +22,9 @@ describe("workspaceObjects", () => {
     expect(consoleObject(pg, "x").type).toBe("sql-console");
   });
   it("builds ER ids per connection or per namespace", () => {
-    expect(erObject(pg, "ER").id).toBe("er:c1");
+    expect(erObject(pg, "ER")).toMatchObject({ id: "er:c1:public", database: "public" });
     expect(erObject(pg, "ER", "sales")).toMatchObject({ id: "er:c1:sales", database: "sales", type: "er-diagram" });
-    expect(erObject(my, "ER", undefined, "shop").database).toBe("shop");
+    expect(erObject(my, "ER", undefined, "shop")).toMatchObject({ id: "er:c2:shop", database: "shop" });
   });
   it("builds compare ids per connection", () => {
     expect(compareObject(pg, "Compare")).toMatchObject({ id: "compare:c1", type: "compare-sync" });

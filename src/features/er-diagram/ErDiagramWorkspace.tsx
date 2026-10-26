@@ -1894,13 +1894,14 @@ function ErDiagramWorkspaceInner({
 }
 
 export function ErDiagramWorkspace(props: ErDiagramWorkspaceProps) {
+  const object = erObject({ id: props.connId, db_type: props.dbType }, "", props.database);
   return (
     <ErStoreProvider>
       <ErAgentRequestSync
-        objectId={erObject({ id: props.connId, db_type: props.dbType }, "", props.database).id}
+        objectId={object.id}
         connId={props.connId}
       />
-      <ErDiagramWorkspaceInner {...props} />
+      <ErDiagramWorkspaceInner {...props} database={object.database} />
     </ErStoreProvider>
   );
 }

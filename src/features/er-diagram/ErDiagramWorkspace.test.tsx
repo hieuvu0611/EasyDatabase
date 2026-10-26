@@ -143,6 +143,23 @@ describe("ErDiagramWorkspace UI & Features", () => {
     expect(container.querySelectorAll("[data-er-node-id]")).toHaveLength(2);
   });
 
+  it("opens the PostgreSQL public diagram and applies focus when no tab namespace was selected", async () => {
+    const target = { ...AGENT_TARGET, database: null };
+    const args = { table: "users" };
+    const run = executeAgentToolCall({
+      id: "er-no-schema", name: "open_er_diagram", arguments: args,
+      status: "running", target,
+      digest: computeActionDigest("open_er_diagram", args, target),
+    });
+    const object = useWorkspaceStore.getState().openObjects[0];
+    expect(object.database).toBe("public");
+    expect(object.id).toBe("er:conn-1:public");
+    render(<ErDiagramWorkspace connId={object.connId} dbType="postgres" database={object.database} />);
+    await waitFor(() => expect(screen.getByTestId("er-relation-focus-banner")).toBeTruthy());
+    expect((await run).receipt?.status).toBe("applied");
+    expect(schemaApi.switchMongoDb).toHaveBeenCalledWith("conn-1", "public");
+  });
+
   it("reports an agent-requested missing table without claiming the focus was applied", async () => {
     const run = openAgentDiagram({ table: "missing_table" });
     render(<ErDiagramWorkspace connId="conn-1" dbType="postgres" database="public" />);
