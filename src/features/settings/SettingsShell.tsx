@@ -38,13 +38,42 @@ const FONT_LIMITS = {
   ui_zoom: [70, 200],
 } as const;
 
-function sanitize(draft: Settings): Settings {
-  const next = { ...draft };
+function clampInt(
+  val: number | undefined,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n) || Number(val) <= 0) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function sanitize(draft: Settings): Settings {
+  const next: Settings = {
+    ...draft,
+    editor: {
+      ...draft.editor,
+      tab_size: clampInt(draft.editor.tab_size, 2, 8, 4),
+    },
+    query: {
+      ...draft.query,
+      default_limit: clampInt(draft.query.default_limit, 1, 1_000_000, 500),
+      max_rows_in_memory: clampInt(
+        draft.query.max_rows_in_memory,
+        100,
+        1_000_000,
+        5000
+      ),
+    },
+    mcp_port: clampInt(draft.mcp_port, 1, 65535, 3456),
+  };
   for (const key of Object.keys(FONT_LIMITS) as (keyof typeof FONT_LIMITS)[]) {
     const [min, max] = FONT_LIMITS[key];
     const fallback = key === "ui_zoom" ? 100 : key === "table_font_size" ? 12 : min;
-    const raw = next[key] ?? fallback;
-    next[key] = Math.min(max, Math.max(min, raw));
+    const raw = Number(next[key]);
+    const valid = Number.isFinite(raw) && raw > 0 ? raw : fallback;
+    next[key] = Math.min(max, Math.max(min, valid));
   }
   return next;
 }
@@ -67,6 +96,28 @@ export function SettingsShell({ onClose, initialTab = "general" }: Props) {
   const lastSyncedRef = useRef(JSON.stringify(stored));
   const draftRef = useRef(draft);
   draftRef.current = draft;
+
+  const flushPendingSave = () => {
+    if (JSON.stringify(draftRef.current) === lastSyncedRef.current) return;
+    const pending = sanitize(draftRef.current);
+    const pendingSerialized = JSON.stringify(pending);
+    if (pendingSerialized === lastSyncedRef.current) return;
+    lastSyncedRef.current = pendingSerialized;
+    useSettingsStore.getState().setSettings(pending);
+    applyFontSettings(pending);
+    void saveSettings(pending)
+      .then((saved) => {
+        lastSyncedRef.current = JSON.stringify(saved);
+      })
+      .catch((e) => {
+        toast(`${t("settingsSavedFail")}: ${e}`, "error");
+      });
+  };
+
+  const handleClose = () => {
+    flushPendingSave();
+    onClose();
+  };
 
   useEffect(() => {
     setActiveTab(resolveTab(initialTab));
@@ -93,6 +144,9 @@ export function SettingsShell({ onClose, initialTab = "general" }: Props) {
     if (JSON.stringify(draft) === lastSyncedRef.current) return;
     const timer = setTimeout(async () => {
       const pending = sanitize(draftRef.current);
+      const pendingSerialized = JSON.stringify(pending);
+      if (pendingSerialized === lastSyncedRef.current) return;
+      lastSyncedRef.current = pendingSerialized;
       try {
         const saved = await saveSettings(pending);
         lastSyncedRef.current = JSON.stringify(saved);
@@ -118,16 +172,28 @@ export function SettingsShell({ onClose, initialTab = "general" }: Props) {
     draft.editor_font_family,
   ]);
   useEffect(
-    () => () => applyFontSettings(useSettingsStore.getState().settings),
+    () => () => {
+      flushPendingSave();
+      applyFontSettings(useSettingsStore.getState().settings);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) onClose();
+      if (e.key === "Escape" && !e.defaultPrevented) handleClose();
+    };
+    const onBeforeUnload = () => {
+      flushPendingSave();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onClose]);
 
   const set = <K extends keyof Settings>(key: K, val: Settings[K]) =>
@@ -195,7 +261,7 @@ export function SettingsShell({ onClose, initialTab = "general" }: Props) {
         <h1 className="ed-t-headline" style={{ margin: 0 }}>
           {t("settingsTitle")}
         </h1>
-        <Button variant="secondary" icon="x" onClick={onClose}>
+        <Button variant="secondary" icon="x" onClick={handleClose}>
           {t("stClose")}
         </Button>
       </header>

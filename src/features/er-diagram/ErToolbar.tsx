@@ -84,6 +84,8 @@ export function ErToolbar({
   const aiArranging = useErStore((s) => s.aiArranging);
   const aiPanelOpen = useErStore((s) => s.aiPanelOpen);
   const isFullscreen = useErStore((s) => s.isFullscreen);
+  const focusedTableId = useErStore((s) => s.focusedTableId);
+  const onlyRelatedTables = useErStore((s) => s.onlyRelatedTables);
 
   const loadSchema = useErStore((s) => s.loadSchema);
   const switchDatabase = useErStore((s) => s.switchDatabase);
@@ -97,6 +99,8 @@ export function ErToolbar({
   const addTable = useErStore((s) => s.addTable);
   const setAiPanelOpen = useErStore((s) => s.setAiPanelOpen);
   const setIsToolbarCollapsed = useErStore((s) => s.setIsToolbarCollapsed);
+  const setOnlyRelatedTables = useErStore((s) => s.setOnlyRelatedTables);
+  const clearRelationFilter = useErStore((s) => s.clearRelationFilter);
 
   const [toolbarWidth, setToolbarWidth] = useState(DEFAULT_TOOLBAR_WIDTH);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
@@ -188,6 +192,14 @@ export function ErToolbar({
       onSelect: () => setEdgeStyle(style),
     })),
     { separator: true },
+    {
+      label: t("erFilterRelatedOnlyBtn"),
+      icon: onlyRelatedTables ? "check" : "git-fork",
+      onSelect: () => {
+        setOnlyRelatedTables(!onlyRelatedTables);
+        onFitView();
+      },
+    },
     {
       label: t("erCleanLayoutBtn"),
       icon: "sparkles",
@@ -355,6 +367,18 @@ export function ErToolbar({
                   {t("erAddTableBtn")}
                 </Button>
               }
+            />
+            <IconButton
+              icon="git-fork"
+              label={t("erFilterRelatedOnlyTooltip")}
+              pressed={onlyRelatedTables || Boolean(focusedTableId)}
+              onClick={() => {
+                if (focusedTableId) {
+                  clearRelationFilter();
+                } else {
+                  setOnlyRelatedTables(!onlyRelatedTables);
+                }
+              }}
             />
             <IconButton
               icon="table"

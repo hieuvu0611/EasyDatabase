@@ -1,6 +1,7 @@
 import { useState, useMemo } from "react";
 import { useErStore, type TableSchema } from "./erStore";
 import type { ErDomainRegion } from "./erLayout";
+import { getRelatedTableNames } from "./erRelationFocus";
 import {
   Badge,
   Button,
@@ -31,20 +32,39 @@ export function ErTableQuickJump({
 }: ErTableQuickJumpProps) {
   const { t } = useTranslation();
   const nodes = useErStore((s) => s.nodes);
+  const edges = useErStore((s) => s.edges);
   const domainRegions = useErStore((s) => s.domainRegions);
   const domainGroups = useErStore((s) => s.domainGroups);
   const selectedTableId = useErStore((s) => s.selectedTableId);
+  const focusedTableId = useErStore((s) => s.focusedTableId);
+  const onlyRelatedTables = useErStore((s) => s.onlyRelatedTables);
   const setSelectedTableId = useErStore((s) => s.setSelectedTableId);
   const setHoveredTableId = useErStore((s) => s.setHoveredTableId);
+  const setFocusedTable = useErStore((s) => s.setFocusedTable);
+  const toggleFocusedTable = useErStore((s) => s.toggleFocusedTable);
+  const setOnlyRelatedTables = useErStore((s) => s.setOnlyRelatedTables);
   const expandAllTables = useErStore((s) => s.expandAllTables);
   const collapseAllTables = useErStore((s) => s.collapseAllTables);
 
   const [filter, setFilter] = useState("");
 
+  const relatedSet = useMemo(
+    () =>
+      onlyRelatedTables
+        ? getRelatedTableNames(
+            nodes.map((n) => n.id),
+            edges,
+            { onlyRelatedTables: true }
+          )
+        : null,
+    [nodes, edges, onlyRelatedTables]
+  );
+
   const filteredNodes = useMemo(() => {
+    const base = relatedSet ? nodes.filter((n) => relatedSet.has(n.id)) : nodes;
     const q = filter.trim().toLowerCase();
-    if (!q) return nodes;
-    return nodes.filter((n) => {
+    if (!q) return base;
+    return base.filter((n) => {
       if (n.id.toLowerCase().includes(q)) return true;
       const dom = (n.data?.domain as string | undefined) || "";
       if (dom.toLowerCase().includes(q)) return true;
@@ -53,7 +73,7 @@ export function ErTableQuickJump({
         c.name.toLowerCase().includes(q)
       );
     });
-  }, [nodes, filter]);
+  }, [nodes, relatedSet, filter]);
 
   if (!open) return null;
 
@@ -75,6 +95,13 @@ export function ErTableQuickJump({
         <SectionLabel
           actions={
             <>
+              <IconButton
+                size="sm"
+                icon="git-fork"
+                pressed={onlyRelatedTables}
+                label={t("erFilterRelatedOnlyTooltip")}
+                onClick={() => setOnlyRelatedTables(!onlyRelatedTables)}
+              />
               <IconButton
                 size="sm"
                 icon="chevrons-ud"
@@ -159,7 +186,7 @@ export function ErTableQuickJump({
             >
               <ListRow
                 density="comfortable"
-                selected={selectedTableId === n.id}
+                selected={selectedTableId === n.id || focusedTableId === n.id}
                 leading={
                   <span
                     style={{
@@ -176,17 +203,44 @@ export function ErTableQuickJump({
                 meta={`${colCount} ${t("erColsCount")}`}
                 contextMenu={[
                   { label: t("erQuickJumpFocusAction"), icon: "eye", onSelect: () => onFocusTable(n.id) },
+                  {
+                    label:
+                      focusedTableId === n.id
+                        ? t("erExitFocusRelationsAction")
+                        : t("erFocusRelationsAction"),
+                    icon: "git-fork",
+                    onSelect: () => toggleFocusedTable(n.id),
+                  },
                   { label: t("erQuickJumpEditAction"), icon: "pencil", onSelect: () => setSelectedTableId(n.id) },
                 ]}
                 actions={
-                  <IconButton
-                    size="sm"
-                    icon="pencil"
-                    label={t("erQuickJumpEditAction")}
-                    onClick={() => setSelectedTableId(n.id)}
-                  />
+                  <>
+                    <IconButton
+                      size="sm"
+                      icon="git-fork"
+                      pressed={focusedTableId === n.id}
+                      label={
+                        focusedTableId === n.id
+                          ? t("erExitFocusRelationsAction")
+                          : t("erFocusRelationsAction")
+                      }
+                      onClick={() => toggleFocusedTable(n.id)}
+                    />
+                    <IconButton
+                      size="sm"
+                      icon="pencil"
+                      label={t("erQuickJumpEditAction")}
+                      onClick={() => setSelectedTableId(n.id)}
+                    />
+                  </>
                 }
-                onClick={() => onFocusTable(n.id)}
+                onClick={() => {
+                  if (focusedTableId && focusedTableId !== n.id) {
+                    setFocusedTable(n.id);
+                  } else {
+                    onFocusTable(n.id);
+                  }
+                }}
               />
             </div>
           );

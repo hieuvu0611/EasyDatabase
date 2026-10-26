@@ -363,4 +363,87 @@ describe("erStore", () => {
     expect(state.viewMode).toBe("keys");
     expect(state.edgeStyle).toBe("bezier");
   });
+
+  it("focuses a table's related subgraph, preserves full positions on saveLayout, and restores positions on clearRelationFilter", async () => {
+    vi.mocked(erApi.loadErLayout).mockResolvedValue(
+      JSON.stringify({
+        nodes: [
+          { id: "users", position: { x: 100, y: 120 } },
+          { id: "orders", position: { x: 920, y: 640 } },
+          { id: "audit_logs", position: { x: 100, y: 500 } },
+          { id: "settings", position: { x: 520, y: 500 } },
+        ],
+        userArranged: true,
+      })
+    );
+
+    const store = createErStore();
+    await store.getState().loadSchema("conn-1", "postgres", "public");
+
+    const v0 = store.getState().layoutVersion;
+    store.getState().setFocusedTable("orders");
+
+    const focusedState = store.getState();
+    expect(focusedState.focusedTableId).toBe("orders");
+    expect(focusedState.focusDepth).toBe(1);
+    expect(focusedState.layoutVersion).toBe(v0 + 1);
+    expect(focusedState.unfilteredPositions).toEqual({
+      users: { x: 100, y: 120 },
+      orders: { x: 920, y: 640 },
+      audit_logs: { x: 100, y: 500 },
+      settings: { x: 520, y: 500 },
+    });
+
+    // Related nodes (users, orders) were re-arranged cleanly side-by-side
+    const usersPos = focusedState.nodes.find((n) => n.id === "users")!.position;
+    const ordersPos = focusedState.nodes.find((n) => n.id === "orders")!.position;
+    expect(usersPos.x).toBeLessThan(ordersPos.x);
+    expect(ordersPos.y).not.toBe(640);
+
+    // Switching focus depth to 'all' increments layoutVersion
+    store.getState().setFocusDepth("all");
+    expect(store.getState().focusDepth).toBe("all");
+    expect(store.getState().layoutVersion).toBe(v0 + 2);
+
+    // Saving layout while in focus mode preserves original unfiltered positions
+    vi.mocked(erApi.saveErLayout).mockClear();
+    await store.getState().saveLayout();
+    expect(erApi.saveErLayout).toHaveBeenCalledTimes(1);
+    const savedPayload = JSON.parse(vi.mocked(erApi.saveErLayout).mock.calls[0][1]);
+    const savedOrders = savedPayload.nodes.find((n: any) => n.id === "orders");
+    expect(savedOrders.position).toEqual({ x: 920, y: 640 });
+
+    // Exiting focus mode restores original positions
+    store.getState().clearRelationFilter();
+    const restoredState = store.getState();
+    expect(restoredState.focusedTableId).toBeNull();
+    expect(restoredState.onlyRelatedTables).toBe(false);
+    expect(restoredState.unfilteredPositions).toBeNull();
+    expect(restoredState.nodes.find((n) => n.id === "orders")!.position).toEqual({
+      x: 920,
+      y: 640,
+    });
+  });
+
+  it("supports onlyRelatedTables toggle and toggleFocusedTable", async () => {
+    vi.mocked(erApi.loadErLayout).mockResolvedValue(null);
+    const store = createErStore();
+    await store.getState().loadSchema("conn-1", "postgres", "public");
+
+    const v0 = store.getState().layoutVersion;
+    store.getState().setOnlyRelatedTables(true);
+    expect(store.getState().onlyRelatedTables).toBe(true);
+    expect(store.getState().layoutVersion).toBe(v0 + 1);
+    expect(store.getState().unfilteredPositions).not.toBeNull();
+
+    store.getState().toggleFocusedTable("users");
+    expect(store.getState().focusedTableId).toBe("users");
+
+    store.getState().toggleFocusedTable("users");
+    expect(store.getState().focusedTableId).toBeNull();
+
+    store.getState().setOnlyRelatedTables(false);
+    expect(store.getState().onlyRelatedTables).toBe(false);
+    expect(store.getState().unfilteredPositions).toBeNull();
+  });
 });

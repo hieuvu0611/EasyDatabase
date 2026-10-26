@@ -1,11 +1,13 @@
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 import type { Edge } from "@xyflow/react";
 import type { ErDomainRegion } from "./erLayout";
+import type { ErRelationFocusDepth } from "./erRelationFocus";
 import {
   Badge,
   Button,
   EmptyState,
   IconButton,
+  SegmentedControl,
   Spinner,
 } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
@@ -166,6 +168,88 @@ export function OverviewBanner({
         onClick={onZoomToReadable}
       >
         {t("erOverviewZoom100Action")}
+      </Button>
+    </div>
+  );
+}
+
+interface RelationFocusBannerProps {
+  focusedTableId: string | null;
+  focusDepth: ErRelationFocusDepth;
+  onlyRelatedTables: boolean;
+  visibleTableCount: number;
+  totalTableCount: number;
+  visibleRelationCount: number;
+  onChangeDepth: (depth: ErRelationFocusDepth) => void;
+  onClearFilter: () => void;
+}
+
+/** Floating top-center banner shown when viewing a table's relation subgraph or related-only filter. */
+export function RelationFocusBanner({
+  focusedTableId,
+  focusDepth,
+  onlyRelatedTables,
+  visibleTableCount,
+  totalTableCount,
+  visibleRelationCount,
+  onChangeDepth,
+  onClearFilter,
+}: RelationFocusBannerProps) {
+  const { t } = useTranslation();
+  if (!focusedTableId && !onlyRelatedTables) return null;
+
+  return (
+    <div
+      data-testid="er-relation-focus-banner"
+      onPointerDown={stop}
+      className="absolute flex flex-wrap items-center justify-center"
+      style={{
+        ...floatingStyle,
+        top: "var(--space-3)",
+        left: "50%",
+        transform: "translateX(-50%)",
+        maxWidth: "92%",
+        zIndex: "var(--z-canvas-overlay)",
+        gap: "var(--space-2)",
+        padding: "var(--space-2) var(--space-3)",
+      }}
+    >
+      <Badge tone="accent">
+        {focusedTableId
+          ? `${t("erFocusBannerBadge")}: ${focusedTableId}`
+          : t("erFilterRelatedOnlyBtn")}
+      </Badge>
+      <span className="ed-t-body" style={{ color: "var(--text-secondary)" }}>
+        {focusedTableId
+          ? visibleRelationCount > 0
+            ? t("erFocusBannerTableDesc")
+                .replace("{tables}", String(visibleTableCount))
+                .replace("{relations}", String(visibleRelationCount))
+            : t("erFocusBannerNoRelations")
+          : t("erFocusBannerRelatedOnlyDesc")
+              .replace("{visible}", String(visibleTableCount))
+              .replace("{total}", String(totalTableCount))}
+      </span>
+      {focusedTableId ? (
+        <SegmentedControl
+          size="sm"
+          label={t("erFocusBannerBadge")}
+          value={focusDepth === "all" ? "all" : "1"}
+          onChange={(v) => onChangeDepth(v === "all" ? "all" : 1)}
+          options={[
+            { value: "1", label: t("erFocusDepthDirect") },
+            { value: "all", label: t("erFocusDepthAll") },
+          ]}
+        />
+      ) : null}
+      <Button
+        size="sm"
+        icon="x"
+        title={t("erShowAllTablesBtn")}
+        aria-label={t("erShowAllTablesBtn")}
+        onClick={onClearFilter}
+      >
+        {t("erShowAllTablesBtn")}
       </Button>
     </div>
   );

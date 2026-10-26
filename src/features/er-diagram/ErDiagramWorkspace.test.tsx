@@ -370,7 +370,7 @@ describe("ErDiagramWorkspace UI & Features", () => {
     expect(layoutMenu.textContent).toMatch(/Prompt AI/i);
   });
 
-  it("renders table nodes with crisp 2D transforms and integer pixel coordinates without 3D bitmap layer promotion", async () => {
+  it("renders zoomed tables at layout resolution instead of magnifying a transformed bitmap", async () => {
     const { container } = render(
       <ErDiagramWorkspace connId="conn-1" dbType="postgres" database="public" />
     );
@@ -387,14 +387,151 @@ describe("ErDiagramWorkspace UI & Features", () => {
     expect(userNode.style.left).toMatch(/^\d+px$/);
     expect(userNode.style.top).toMatch(/^\d+px$/);
 
-    const nodesLayer = userNode.parentElement as HTMLElement;
-    expect(nodesLayer.style.transform).toMatch(/^translate\(/);
-    expect(nodesLayer.style.transform).not.toContain("translate3d");
+    const zoomLayer = userNode.parentElement as HTMLElement;
+    // Wait for the initial asynchronous fit before exercising user zoom.
+    await waitFor(() => expect(zoomLayer.style.zoom).toBe("1.15"));
 
-    // Zoom in with '+' key and verify layer stays on 2D translate(...) scale(...) with will-change: auto
-    fireEvent.keyDown(window, { key: "+" });
-    expect(nodesLayer.style.transform).toMatch(/^translate\([^)]+\) scale\(/);
-    expect(nodesLayer.style.transform).not.toContain("translate3d");
-    expect(nodesLayer.style.willChange).toBe("auto");
+    // Exercise the real zoom controls through the maximum supported zoom.
+    for (let step = 0; step < 20; step++) {
+      fireEvent.keyDown(window, { key: "+" });
+    }
+    await waitFor(() => expect(zoomLayer.style.zoom).toBe("2.2"));
+
+    // No ancestor may scale the already laid-out text into a bitmap again.
+    for (let ancestor = userNode.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      expect(ancestor.style.transform).not.toMatch(/scale|matrix/);
+      expect(ancestor.style.willChange).not.toBe("transform");
+    }
+
+    fireEvent.keyDown(window, { key: "-" });
+    await waitFor(() => expect(Number(zoomLayer.style.zoom)).toBeLessThan(2.2));
+  });
+
+  it("keeps overview text proportional below 100% without WebKit minimum font-size clamping", async () => {
+    const { container } = render(
+      <ErDiagramWorkspace connId="conn-overview" dbType="postgres" database="public" />
+    );
+    await waitFor(() => expect(screen.getByText("users")).toBeTruthy());
+    await waitFor(() => {
+      const layer = container.querySelector<HTMLElement>('[data-er-node-id="users"]')!.parentElement!;
+      expect(layer.style.zoom).toBe("1.15");
+    });
+    for (let step = 0; step < 30; step++) {
+      fireEvent.keyDown(window, { key: "-" });
+    }
+    await waitFor(() => {
+      const zoomLayer = container.querySelector<HTMLElement>('[data-er-node-id="users"]')!.parentElement!;
+      expect(zoomLayer.style.zoom).toBe("1");
+      expect(zoomLayer.style.transform).toBe("scale(0.08)");
+    });
+  });
+
+  it("isolates and re-layouts related tables when focusing a table or toggling related-only mode", async () => {
+    vi.mocked(schemaApi.describeSchema).mockResolvedValue([
+      {
+        table_name: "users",
+        columns: [{ name: "id", data_type: "integer", nullable: false, is_pk: true }],
+      },
+      {
+        table_name: "orders",
+        columns: [
+          { name: "id", data_type: "integer", nullable: false, is_pk: true },
+          { name: "user_id", data_type: "integer", nullable: false, is_pk: false },
+        ],
+      },
+      {
+        table_name: "order_items",
+        columns: [
+          { name: "id", data_type: "integer", nullable: false, is_pk: true },
+          { name: "order_id", data_type: "integer", nullable: false, is_pk: false },
+        ],
+      },
+      {
+        table_name: "audit_logs",
+        columns: [{ name: "id", data_type: "integer", nullable: false, is_pk: true }],
+      },
+    ]);
+    vi.mocked(schemaApi.listAllForeignKeys).mockResolvedValue({
+      orders: [
+        {
+          name: "fk_orders_user_id",
+          columns: "user_id",
+          referenced_table: "users",
+          referenced_columns: "id",
+          on_update: "CASCADE",
+          on_delete: "CASCADE",
+        },
+      ],
+      order_items: [
+        {
+          name: "fk_items_order_id",
+          columns: "order_id",
+          referenced_table: "orders",
+          referenced_columns: "id",
+          on_update: "CASCADE",
+          on_delete: "CASCADE",
+        },
+      ],
+    });
+
+    const { container } = render(
+      <ErDiagramWorkspace connId="conn-rel" dbType="postgres" database="public" />
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-er-node-id="users"]')).toBeTruthy();
+      expect(container.querySelector('[data-er-node-id="audit_logs"]')).toBeTruthy();
+    });
+
+    // 1. Focus relations on "users" (1-hop: users + orders, hiding order_items and audit_logs)
+    const usersCard = container.querySelector('[data-er-node-id="users"]') as HTMLElement;
+    const focusUsersBtn = within(usersCard).getByRole("button", {
+      name: /Focus related tables|Chỉ xem bảng có quan hệ/i,
+    });
+    fireEvent.click(focusUsersBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("er-relation-focus-banner")).toBeTruthy();
+    });
+    expect(container.querySelector('[data-er-node-id="users"]')).toBeTruthy();
+    expect(container.querySelector('[data-er-node-id="orders"]')).toBeTruthy();
+    expect(container.querySelector('[data-er-node-id="order_items"]')).toBeNull();
+    expect(container.querySelector('[data-er-node-id="audit_logs"]')).toBeNull();
+
+    // 2. Switch depth to "All connected" -> order_items becomes visible, audit_logs stays hidden
+    const banner = screen.getByTestId("er-relation-focus-banner");
+    const allDepthRadio = within(banner).getByRole("radio", {
+      name: /All connected|Toàn chuỗi/i,
+    });
+    fireEvent.click(allDepthRadio);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-er-node-id="order_items"]')).toBeTruthy();
+    });
+    expect(container.querySelector('[data-er-node-id="audit_logs"]')).toBeNull();
+
+    // 3. Click "Show all tables" -> all 4 tables are visible again
+    const showAllBtn = within(banner).getByRole("button", {
+      name: /Show all tables|Hiện tất cả bảng/i,
+    });
+    fireEvent.click(showAllBtn);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-er-node-id="audit_logs"]')).toBeTruthy();
+      expect(screen.queryByTestId("er-relation-focus-banner")).toBeNull();
+    });
+
+    // 4. Toggle "Show only tables that have relationships" in the toolbar -> hides isolated audit_logs
+    const relatedOnlyToolbarBtn = screen.getByRole("button", {
+      name: /Show only tables that have relationships|Chỉ hiển thị và dàn lại các bảng có liên kết/i,
+    });
+    fireEvent.click(relatedOnlyToolbarBtn);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-er-node-id="audit_logs"]')).toBeNull();
+      expect(container.querySelector('[data-er-node-id="users"]')).toBeTruthy();
+      expect(container.querySelector('[data-er-node-id="orders"]')).toBeTruthy();
+      expect(container.querySelector('[data-er-node-id="order_items"]')).toBeTruthy();
+    });
   });
 });

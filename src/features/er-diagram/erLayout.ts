@@ -140,6 +140,7 @@ export interface LayoutOptions {
   expandedTables?: Set<string>;
   virtualEdges?: VirtualEdgeSpec[];
   inferImplicitRelations?: boolean;
+  focusTableId?: string | null;
 }
 
 export const DEFAULT_VISIBLE_COLS = 10;
@@ -790,11 +791,16 @@ function layoutRadialMode(
   tables: TableSchema[],
   links: DirectedLink[],
   dims: Map<string, { width: number; height: number }>,
-  degreeMap: Map<string, number>
+  degreeMap: Map<string, number>,
+  focusTableId?: string | null
 ): Record<string, { x: number; y: number }> {
   const positions: Record<string, { x: number; y: number }> = {};
-  const connected = tables.filter((t) => (degreeMap.get(t.name) || 0) > 0);
-  const isolated = tables.filter((t) => (degreeMap.get(t.name) || 0) === 0);
+  const connected = tables.filter(
+    (t) => (degreeMap.get(t.name) || 0) > 0 || t.name === focusTableId
+  );
+  const isolated = tables.filter(
+    (t) => (degreeMap.get(t.name) || 0) === 0 && t.name !== focusTableId
+  );
 
   if (connected.length === 0) {
     return layoutMasonryGrid(
@@ -807,9 +813,16 @@ function layoutRadialMode(
   }
 
   // Sort connected tables by degree descending; place top hubs in center and satellites in rings
-  const sorted = [...connected].sort(
-    (a, b) => (degreeMap.get(b.name) || 0) - (degreeMap.get(a.name) || 0) || a.name.localeCompare(b.name)
-  );
+  const sorted = [...connected].sort((a, b) => {
+    if (focusTableId) {
+      if (a.name === focusTableId) return -1;
+      if (b.name === focusTableId) return 1;
+    }
+    return (
+      (degreeMap.get(b.name) || 0) - (degreeMap.get(a.name) || 0) ||
+      a.name.localeCompare(b.name)
+    );
+  });
 
   const hub = sorted[0];
   const satellites = sorted.slice(1);
@@ -929,7 +942,13 @@ export function computeCleanLayout(
   }
 
   if (mode === "radial") {
-    return layoutRadialMode(tables, links, dims, degreeMap);
+    return layoutRadialMode(
+      tables,
+      links,
+      dims,
+      degreeMap,
+      options?.focusTableId
+    );
   }
 
   // Mode: "hierarchical" (Connected Components DAG + Masonry Standalone Grid)

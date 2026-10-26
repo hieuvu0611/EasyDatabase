@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "../stores/settingsStore";
-import { useSettingsStore } from "../stores/settingsStore";
+import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
 import {
   applyFontSettings,
   migrateFontFamilies,
@@ -8,6 +8,46 @@ import {
   UI_ZOOM,
   uiZoomPercent,
 } from "../shared/ui/applyFontSettings";
+
+const SETTINGS_CACHE_KEY = "easydatabase:settings";
+
+function writeSettingsCache(s: Settings): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const redacted: Settings = {
+      ...s,
+      ai: {
+        ...s.ai,
+        claude_api_key: "",
+        openai_api_key: "",
+        models: s.ai.models?.map((m) => ({ ...m, api_key: "" })),
+      },
+    };
+    localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(redacted));
+  } catch {
+    // Ignore storage quota or SSR errors
+  }
+}
+
+function readSettingsCache(): Settings | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(SETTINGS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<Settings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      editor: { ...DEFAULT_SETTINGS.editor, ...(parsed.editor ?? {}) },
+      query: { ...DEFAULT_SETTINGS.query, ...(parsed.query ?? {}) },
+      security: { ...DEFAULT_SETTINGS.security, ...(parsed.security ?? {}) },
+      ai: { ...DEFAULT_SETTINGS.ai, ...(parsed.ai ?? {}) },
+      backup: { ...DEFAULT_SETTINGS.backup, ...(parsed.backup ?? {}) },
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function changeAppZoom(action: "in" | "out" | "reset" | number): number {
   const store = useSettingsStore.getState();
@@ -22,6 +62,7 @@ export function changeAppZoom(action: "in" | "out" | "reset" | number): number {
 
   const next: Settings = { ...current, ui_zoom: nextZoom };
   store.setSettings(next);
+  writeSettingsCache(next);
   applyFontSettings(next);
   void invoke<Settings>("save_settings", { settings: next }).catch(() => {
     // Keep in-memory zoom active even if backend persistence is unavailable in preview/tests
@@ -72,19 +113,32 @@ export function useSettings() {
   const loadSettings = async () => {
     try {
       const s = await invoke<Settings>("load_settings");
-      store.setSettings(migrateFontFamilies(s));
+      const migrated = migrateFontFamilies(s);
+      store.setSettings(migrated);
+      writeSettingsCache(migrated);
       store.setLoaded();
     } catch (e) {
-      // Still mark loaded so the app doesn't hang — but keep defaults
+      const cached = readSettingsCache();
+      if (cached) {
+        store.setSettings(migrateFontFamilies(cached));
+      }
+      // Still mark loaded so the app doesn't hang — but keep cached/defaults
       store.setLoaded();
-      console.warn("Settings load failed, using defaults:", e);
+      console.warn("Settings load failed, using fallback:", e);
     }
   };
 
   const saveSettings = async (s: Settings) => {
+    store.setSettings(s);
+    writeSettingsCache(s);
     const saved = await invoke<Settings>("save_settings", { settings: s });
-    store.setSettings(saved);
-    return saved;
+    const resolved =
+      saved && typeof saved === "object" && "language" in saved
+        ? migrateFontFamilies(saved)
+        : s;
+    store.setSettings(resolved);
+    writeSettingsCache(resolved);
+    return resolved;
   };
 
   const checkOllama = async (): Promise<boolean> => {

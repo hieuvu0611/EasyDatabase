@@ -14,6 +14,17 @@ export const erEn = {
   feUpToDateTitle: "Up to date",
   feCopyFailed: "Could not copy to the clipboard.",
   feConfirmTitle: "Apply migration to database",
+  erFocusRelationsAction: "Focus related tables",
+  erExitFocusRelationsAction: "Exit relation focus",
+  erFilterRelatedOnlyBtn: "Related only",
+  erFilterRelatedOnlyTooltip: "Show only tables that have relationships",
+  erFocusBannerBadge: "Relation Focus",
+  erFocusBannerTableDesc: "{tables} related tables, {relations} relations",
+  erFocusBannerNoRelations: "No related tables found for this table",
+  erFocusBannerRelatedOnlyDesc: "Showing {visible} of {total} tables with relations",
+  erFocusDepthDirect: "Direct (1-hop)",
+  erFocusDepthAll: "All connected",
+  erShowAllTablesBtn: "Show all tables",
 } as const;
 
 export const erVi = {
@@ -31,4 +42,15 @@ export const erVi = {
   feUpToDateTitle: "Đã đồng bộ",
   feCopyFailed: "Không thể sao chép vào clipboard.",
   feConfirmTitle: "Áp dụng migration vào cơ sở dữ liệu",
+  erFocusRelationsAction: "Chỉ xem bảng có quan hệ",
+  erExitFocusRelationsAction: "Thoát chế độ tập trung quan hệ",
+  erFilterRelatedOnlyBtn: "Chỉ bảng có quan hệ",
+  erFilterRelatedOnlyTooltip: "Chỉ hiển thị và dàn lại các bảng có liên kết với nhau",
+  erFocusBannerBadge: "Tập trung quan hệ",
+  erFocusBannerTableDesc: "{tables} bảng liên quan, {relations} quan hệ",
+  erFocusBannerNoRelations: "Bảng này chưa có liên kết với bảng nào khác",
+  erFocusBannerRelatedOnlyDesc: "Đang hiện {visible}/{total} bảng có quan hệ",
+  erFocusDepthDirect: "Trực tiếp (1 bậc)",
+  erFocusDepthAll: "Toàn chuỗi",
+  erShowAllTablesBtn: "Hiện tất cả bảng",
 } as const;

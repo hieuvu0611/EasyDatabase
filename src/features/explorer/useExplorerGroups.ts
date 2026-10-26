@@ -14,6 +14,7 @@ export function useExplorerGroups(savedConnections: ConnectionConfig[], filtered
   const { t } = useTranslation();
   const { toast } = useToast();
   const customGroups = useSettingsStore((s) => s.settings.custom_groups || []);
+  const settingsLoaded = useSettingsStore((s) => s.loaded);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [moveTargetConn, setMoveTargetConn] = useState<ConnectionConfig | null>(null);
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
@@ -30,7 +31,8 @@ export function useExplorerGroups(savedConnections: ConnectionConfig[], filtered
   }, []);
 
   const persistCustomGroups = useCallback(async (nextGroups: string[]) => {
-    const current = useSettingsStore.getState().settings;
+    const { settings: current, loaded } = useSettingsStore.getState();
+    if (!loaded) return;
     const updated: Settings = { ...current, custom_groups: nextGroups };
     useSettingsStore.getState().setSettings(updated);
     try {
@@ -43,12 +45,12 @@ export function useExplorerGroups(savedConnections: ConnectionConfig[], filtered
 
   // Auto-sync any groups from savedConnections into custom_groups so they are never lost
   useEffect(() => {
-    if (savedConnections.length === 0) return;
+    if (!settingsLoaded || savedConnections.length === 0) return;
     const currentCustom = useSettingsStore.getState().settings.custom_groups || [];
     const fromConns = savedConnections.map((c) => c.group?.trim()).filter((g): g is string => Boolean(g));
     const missing = fromConns.filter((g) => !currentCustom.includes(g));
     if (missing.length > 0) void persistCustomGroups(Array.from(new Set([...currentCustom, ...missing])));
-  }, [savedConnections, persistCustomGroups]);
+  }, [settingsLoaded, savedConnections, persistCustomGroups]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, ConnectionConfig[]>();

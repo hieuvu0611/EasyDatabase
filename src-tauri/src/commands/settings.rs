@@ -5,9 +5,13 @@ use std::path::PathBuf;
 use crate::error::AppError;
 
 fn settings_path() -> Result<PathBuf, AppError> {
-    let dir = dirs::config_dir()
-        .ok_or_else(|| AppError::new("Cannot determine config directory"))?
-        .join("easydatabase");
+    let dir = if let Ok(custom_dir) = std::env::var("EASYDATABASE_TEST_SETTINGS_DIR") {
+        PathBuf::from(custom_dir)
+    } else {
+        dirs::config_dir()
+            .ok_or_else(|| AppError::new("Cannot determine config directory"))?
+            .join("easydatabase")
+    };
     fs::create_dir_all(&dir).map_err(|e| AppError::new(e.to_string()))?;
     Ok(dir.join("settings.json"))
 }
@@ -139,7 +143,9 @@ pub struct S3Config {
     /// Empty = AWS; otherwise an S3-compatible endpoint (MinIO, R2, ...).
     #[serde(default)]
     pub endpoint: String,
+    #[serde(default)]
     pub region: String,
+    #[serde(default)]
     pub bucket: String,
     #[serde(default)]
     pub prefix: String,
@@ -155,7 +161,9 @@ pub struct S3Config {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct AgentKnowledgeItem {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -186,10 +194,13 @@ pub struct AgentKnowledgeItem {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct AiModelProfile {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
     #[serde(default = "default_backend")]
     pub provider: String, // "openai" | "claude-api" | "ollama"
+    #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub api_key: String,
@@ -627,6 +638,56 @@ fn synthesize_legacy_models(ai: &mut AiConfig) {
     }
 }
 
+fn parse_settings_value(parsed: &serde_json::Value) -> Settings {
+    if let Ok(s) = serde_json::from_value::<Settings>(parsed.clone()) {
+        return s;
+    }
+
+    let Ok(mut merged) = serde_json::to_value(Settings::default()) else {
+        return Settings::default();
+    };
+    let Some(src_obj) = parsed.as_object() else {
+        return Settings::default();
+    };
+
+    for (key, val) in src_obj {
+        let prev_top = merged.get(key).cloned();
+        if let Some(obj) = merged.as_object_mut() {
+            obj.insert(key.clone(), val.clone());
+        }
+        if serde_json::from_value::<Settings>(merged.clone()).is_ok() {
+            continue;
+        }
+        // Revert the failing top-level value and try field-by-field if it is a nested object
+        if let Some(obj) = merged.as_object_mut() {
+            if let Some(prev) = prev_top.clone() {
+                obj.insert(key.clone(), prev);
+            } else {
+                obj.remove(key);
+            }
+        }
+        if let Some(sub_src) = val.as_object() {
+            for (sub_key, sub_val) in sub_src {
+                let prev_sub = merged.get(key).and_then(|v| v.get(sub_key)).cloned();
+                if let Some(target_sub) = merged.get_mut(key).and_then(|v| v.as_object_mut()) {
+                    target_sub.insert(sub_key.clone(), sub_val.clone());
+                }
+                if serde_json::from_value::<Settings>(merged.clone()).is_err() {
+                    if let Some(target_sub) = merged.get_mut(key).and_then(|v| v.as_object_mut()) {
+                        if let Some(prev) = prev_sub {
+                            target_sub.insert(sub_key.clone(), prev);
+                        } else {
+                            target_sub.remove(sub_key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    serde_json::from_value::<Settings>(merged).unwrap_or_default()
+}
+
 pub async fn load_settings_internal() -> Result<Settings, AppError> {
     let path = settings_path()?;
     let mut settings = if !path.exists() {
@@ -634,7 +695,7 @@ pub async fn load_settings_internal() -> Result<Settings, AppError> {
     } else {
         let raw = fs::read_to_string(&path).map_err(|e| AppError::new(e.to_string()))?;
         let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-        let mut s: Settings = serde_json::from_value(parsed.clone()).unwrap_or_default();
+        let mut s: Settings = parse_settings_value(&parsed);
 
         // Migrate old flat config keys to nested structures
         if s.ai.claude_api_key.is_empty() {
@@ -828,7 +889,15 @@ pub async fn save_settings(mut settings: Settings) -> Result<Settings, AppError>
     }
 
     let json = serde_json::to_string_pretty(&settings).map_err(|e| AppError::new(e.to_string()))?;
-    fs::write(&path, json).map_err(|e| AppError::new(e.to_string()))?;
+    let tmp_path = path.with_extension("json.tmp");
+    if fs::write(&tmp_path, &json).is_ok() {
+        if fs::rename(&tmp_path, &path).is_err() {
+            let _ = fs::remove_file(&tmp_path);
+            fs::write(&path, &json).map_err(|e| AppError::new(e.to_string()))?;
+        }
+    } else {
+        fs::write(&path, &json).map_err(|e| AppError::new(e.to_string()))?;
+    }
 
     // Mask passwords for frontend response only if use_keyring is true
     if settings.security.use_keyring {
@@ -974,5 +1043,48 @@ mod tests {
         assert_eq!(ai.models.len(), 2);
         assert_eq!(ai.default_model_id.as_deref(), Some("legacy-claude"));
         assert_eq!(ai.agent_model_id.as_deref(), Some("legacy-claude"));
+    }
+
+    #[test]
+    fn partial_invalid_section_preserves_other_settings() {
+        let raw = r#"{
+            "language": "vi",
+            "ui_zoom": 130.0,
+            "mcp_port": 4567,
+            "editor": { "tab_size": "invalid_not_a_u8", "word_wrap": false },
+            "backup": { "default_dir": "/tmp/backups", "s3": { "endpoint": "http://localhost:9000" } }
+        }"#;
+        let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let s = parse_settings_value(&parsed);
+        assert_eq!(s.language, "vi");
+        assert_eq!(s.ui_zoom, 130.0);
+        assert_eq!(s.mcp_port, 4567);
+        assert!(!s.editor.word_wrap);
+        assert_eq!(s.editor.tab_size, 4);
+        assert_eq!(s.backup.default_dir.as_deref(), Some("/tmp/backups"));
+    }
+
+    #[tokio::test]
+    async fn save_and_load_settings_round_trip() {
+        let dir = std::env::temp_dir().join("easydatabase_test_settings_roundtrip");
+        let _ = fs::remove_dir_all(&dir);
+        std::env::set_var("EASYDATABASE_TEST_SETTINGS_DIR", &dir);
+
+        let mut custom = Settings::default();
+        custom.language = "vi".to_string();
+        custom.editor_font_size = 18.0;
+        custom.editor.format_on_save = true;
+        custom.custom_groups = vec!["Production".to_string()];
+
+        save_settings(custom).await.expect("save should succeed");
+        let loaded = load_settings().await.expect("load should succeed");
+
+        assert_eq!(loaded.language, "vi");
+        assert_eq!(loaded.editor_font_size, 18.0);
+        assert!(loaded.editor.format_on_save);
+        assert_eq!(loaded.custom_groups, vec!["Production".to_string()]);
+
+        std::env::remove_var("EASYDATABASE_TEST_SETTINGS_DIR");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

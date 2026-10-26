@@ -8,6 +8,7 @@ import {
   formatColumnType,
   NODE_MIN_WIDTH,
 } from "./erLayout";
+import { IconButton } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 
 export interface TableNodeTopology {
@@ -64,9 +65,11 @@ export const TableNode = memo(
     const isExpanded = useErStore((s) => s.expandedTables.includes(tableName));
     const searchQuery = useErStore((s) => s.searchQuery);
     const isLargeGraph = useErStore((s) => s.nodes.length > 30);
+    const isFocusedTable = useErStore((s) => s.focusedTableId === tableName);
     const setSelectedTableId = useErStore((s) => s.setSelectedTableId);
     const setHoveredTableId = useErStore((s) => s.setHoveredTableId);
     const toggleTableExpanded = useErStore((s) => s.toggleTableExpanded);
+    const toggleFocusedTable = useErStore((s) => s.toggleFocusedTable);
 
     const { extraFkCols, connectedCols, connectedTables, colsByNeighbor } =
       topology || EMPTY_TOPOLOGY;
@@ -275,6 +278,27 @@ export const TableNode = memo(
             <span className="text-[0.833rem] text-muted font-mono bg-hover px-1.5 py-0.5 rounded">
               {totalCols}
             </span>
+            <IconButton
+              size="sm"
+              icon="git-fork"
+              tooltip={false}
+              pressed={isFocusedTable}
+              label={
+                isFocusedTable
+                  ? t("erExitFocusRelationsAction")
+                  : t("erFocusRelationsAction")
+              }
+              title={
+                isFocusedTable
+                  ? t("erExitFocusRelationsAction")
+                  : t("erFocusRelationsAction")
+              }
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFocusedTable(tableName);
+              }}
+            />
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}

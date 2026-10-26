@@ -42,6 +42,11 @@ import {
   type ErViewMode,
   type VirtualEdgeSpec,
 } from "./erLayout";
+import {
+  computeFocusedSubgraphLayout,
+  getRelatedTableNames,
+  type ErRelationFocusDepth,
+} from "./erRelationFocus";
 
 export interface TableSchema {
   name: string;
@@ -201,6 +206,10 @@ export interface ErState {
   isFullscreen: boolean;
   isToolbarCollapsed: boolean;
   isMiniMapVisible: boolean;
+  focusedTableId: string | null;
+  focusDepth: ErRelationFocusDepth;
+  onlyRelatedTables: boolean;
+  unfilteredPositions: Record<string, { x: number; y: number }> | null;
 
   // Actions
   loadSchema: (connId: string, dbType: DbType, database?: string) => Promise<void>;
@@ -230,6 +239,11 @@ export interface ErState {
   setIsFullscreen: (val: boolean | ((prev: boolean) => boolean)) => void;
   setIsToolbarCollapsed: (val: boolean | ((prev: boolean) => boolean)) => void;
   setIsMiniMapVisible: (val: boolean | ((prev: boolean) => boolean)) => void;
+  setFocusedTable: (tableId: string | null, depth?: ErRelationFocusDepth) => void;
+  toggleFocusedTable: (tableId: string) => void;
+  setFocusDepth: (depth: ErRelationFocusDepth) => void;
+  setOnlyRelatedTables: (onlyRelated: boolean) => void;
+  clearRelationFilter: () => void;
 
   // Modeling Actions (Modify visual state)
   addTable: (name: string) => void;
@@ -242,6 +256,125 @@ export interface ErState {
 
 export const erStoreCreator: StateCreator<ErState> = (set, get) => {
   let savedRecentlyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const applyRelationFilter = (next: {
+    focusedTableId: string | null;
+    focusDepth: ErRelationFocusDepth;
+    onlyRelatedTables: boolean;
+  }) => {
+    const state = get();
+    const { currentSchema } = state;
+    if (!currentSchema) {
+      set({
+        focusedTableId: next.focusedTableId,
+        focusDepth: next.focusDepth,
+        onlyRelatedTables: next.onlyRelatedTables,
+      });
+      return;
+    }
+
+    const wasFiltered = Boolean(state.focusedTableId || state.onlyRelatedTables);
+    const isNowFiltered = Boolean(next.focusedTableId || next.onlyRelatedTables);
+
+    const snapshot: Record<string, { x: number; y: number }> | null = isNowFiltered
+      ? wasFiltered && state.unfilteredPositions
+        ? state.unfilteredPositions
+        : Object.fromEntries(
+            state.nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }])
+          )
+      : null;
+
+    const layoutMode = normalizeErLayoutMode(state.layoutMode);
+    const viewMode = normalizeErViewMode(state.viewMode);
+    const edgeStyle = normalizeErEdgeStyle(state.edgeStyle);
+    const expandedSet = new Set(state.expandedTables);
+
+    if (!isNowFiltered) {
+      const restoredPositions = state.unfilteredPositions || {};
+      const nextNodes = state.nodes.map((n) => ({
+        ...n,
+        position: restoredPositions[n.id] || n.position,
+      }));
+      const nextEdges = resolveOptimalEdgeHandles(
+        nextNodes,
+        state.edges,
+        viewMode,
+        expandedSet,
+        edgeStyle
+      );
+      const nextRegions =
+        state.domainGroups.length > 0
+          ? computeDomainRegionsFromNodes(
+              nextNodes,
+              state.domainGroups,
+              viewMode,
+              expandedSet
+            )
+          : [];
+      set({
+        focusedTableId: null,
+        focusDepth: next.focusDepth,
+        onlyRelatedTables: false,
+        unfilteredPositions: null,
+        nodes: nextNodes,
+        edges: nextEdges,
+        domainRegions: nextRegions,
+        layoutVersion: state.layoutVersion + 1,
+      });
+      return;
+    }
+
+    const allTableNames = Object.keys(currentSchema.tables);
+    const visibleSet = getRelatedTableNames(allTableNames, state.edges, {
+      focusedTableId: next.focusedTableId,
+      focusDepth: next.focusDepth,
+      onlyRelatedTables: next.onlyRelatedTables,
+    });
+
+    const subgraphPositions = computeFocusedSubgraphLayout({
+      tablesByName: currentSchema.tables,
+      visibleTableNames: visibleSet,
+      edges: state.edges,
+      layoutMode,
+      viewMode,
+      expandedTables: expandedSet,
+      showInferredEdges: state.showInferredEdges,
+      focusedTableId: next.focusedTableId,
+    });
+
+    const nextNodes = state.nodes.map((n) =>
+      visibleSet.has(n.id) && subgraphPositions[n.id]
+        ? { ...n, position: subgraphPositions[n.id] }
+        : n
+    );
+    const nextEdges = resolveOptimalEdgeHandles(
+      nextNodes,
+      state.edges,
+      viewMode,
+      expandedSet,
+      edgeStyle
+    );
+    const nextRegions =
+      !next.focusedTableId && state.domainGroups.length > 0
+        ? computeDomainRegionsFromNodes(
+            nextNodes.filter((n) => visibleSet.has(n.id)),
+            state.domainGroups,
+            viewMode,
+            expandedSet
+          )
+        : [];
+
+    set({
+      focusedTableId: next.focusedTableId,
+      focusDepth: next.focusDepth,
+      onlyRelatedTables: next.onlyRelatedTables,
+      unfilteredPositions: snapshot,
+      nodes: nextNodes,
+      edges: nextEdges,
+      domainRegions: nextRegions,
+      layoutVersion: state.layoutVersion + 1,
+    });
+  };
 
   return {
   nodes: [],
@@ -281,6 +414,10 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
   isFullscreen: false,
   isToolbarCollapsed: false,
   isMiniMapVisible: true,
+  focusedTableId: null,
+  focusDepth: 1,
+  onlyRelatedTables: false,
+  unfilteredPositions: null,
 
   loadSchema: async (connId, dbType, database) => {
     set({
@@ -291,6 +428,9 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
       database: database || null,
       selectedTableId: null,
       selectedEdgeId: null,
+      focusedTableId: null,
+      onlyRelatedTables: false,
+      unfilteredPositions: null,
       aiNotice: null,
       aiError: null,
     });
@@ -658,6 +798,7 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
       aiProvider,
       aiCustomPrompt,
       aiPromptHistory,
+      unfilteredPositions,
     } = get();
     if (!connectionId) return;
 
@@ -665,7 +806,7 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
     try {
       const savedNodes = nodes.map((n) => ({
         id: n.id,
-        position: n.position,
+        position: unfilteredPositions?.[n.id] ?? n.position,
         color: n.data?.color as string | undefined,
         domain: n.data?.domain as string | undefined,
       }));
@@ -792,6 +933,17 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
     const edgeStyle = normalizeErEdgeStyle(rawEdgeStyle);
     if (!currentSchema) {
       set({ viewMode });
+      return;
+    }
+
+    if (get().focusedTableId || get().onlyRelatedTables) {
+      set({ viewMode });
+      applyRelationFilter({
+        focusedTableId: get().focusedTableId,
+        focusDepth: get().focusDepth,
+        onlyRelatedTables: get().onlyRelatedTables,
+      });
+      get().saveLayout();
       return;
     }
 
@@ -1015,6 +1167,53 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
       isMiniMapVisible:
         typeof val === "function" ? val(state.isMiniMapVisible) : val,
     }));
+  },
+
+  setFocusedTable: (tableId, depth) => {
+    const state = get();
+    const nextDepth = depth ?? state.focusDepth;
+    applyRelationFilter({
+      focusedTableId: tableId,
+      focusDepth: nextDepth,
+      onlyRelatedTables: state.onlyRelatedTables,
+    });
+  },
+
+  toggleFocusedTable: (tableId) => {
+    const state = get();
+    const nextTableId = state.focusedTableId === tableId ? null : tableId;
+    applyRelationFilter({
+      focusedTableId: nextTableId,
+      focusDepth: state.focusDepth,
+      onlyRelatedTables: state.onlyRelatedTables,
+    });
+  },
+
+  setFocusDepth: (depth) => {
+    const state = get();
+    applyRelationFilter({
+      focusedTableId: state.focusedTableId,
+      focusDepth: depth,
+      onlyRelatedTables: state.onlyRelatedTables,
+    });
+  },
+
+  setOnlyRelatedTables: (onlyRelated) => {
+    const state = get();
+    applyRelationFilter({
+      focusedTableId: state.focusedTableId,
+      focusDepth: state.focusDepth,
+      onlyRelatedTables: onlyRelated,
+    });
+  },
+
+  clearRelationFilter: () => {
+    const state = get();
+    applyRelationFilter({
+      focusedTableId: null,
+      focusDepth: state.focusDepth,
+      onlyRelatedTables: false,
+    });
   },
 
   arrangeWithAi: async (customPromptOverride) => {
@@ -1307,6 +1506,7 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
       nodes: state.nodes.filter((n) => n.id !== name),
       edges: state.edges.filter((e) => e.source !== name && e.target !== name),
       selectedTableId: state.selectedTableId === name ? null : state.selectedTableId,
+      focusedTableId: state.focusedTableId === name ? null : state.focusedTableId,
     }));
     get().saveLayout();
   },
@@ -1616,6 +1816,22 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
     const activeMode = normalizeErLayoutMode(modeOverride ?? layoutMode);
     const normalizedViewMode = normalizeErViewMode(viewMode);
     const normalizedEdgeStyle = normalizeErEdgeStyle(edgeStyle);
+
+    if (get().focusedTableId || get().onlyRelatedTables) {
+      set({
+        layoutMode: activeMode,
+        viewMode: normalizedViewMode,
+        edgeStyle: normalizedEdgeStyle,
+      });
+      applyRelationFilter({
+        focusedTableId: get().focusedTableId,
+        focusDepth: get().focusDepth,
+        onlyRelatedTables: get().onlyRelatedTables,
+      });
+      get().saveLayout();
+      return;
+    }
+
     const tables = Object.values(currentSchema.tables);
 
     const virtualEdges: VirtualEdgeSpec[] = edges

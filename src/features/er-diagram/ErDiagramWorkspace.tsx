@@ -37,9 +37,11 @@ import {
   LoadingOverlay,
   MiniMapPanel,
   OverviewBanner,
+  RelationFocusBanner,
   SelectedEdgeBar,
   ZoomDock,
 } from "./ErCanvasOverlays";
+import { getRelatedTableNames } from "./erRelationFocus";
 import { useTranslation } from "../../hooks/useTranslation";
 
 interface ErDiagramWorkspaceProps {
@@ -102,6 +104,9 @@ function ErDiagramWorkspaceInner({
   const isToolbarCollapsed = useErStore((s) => s.isToolbarCollapsed);
   const isMiniMapVisible = useErStore((s) => s.isMiniMapVisible);
   const activeDatabase = useErStore((s) => s.database);
+  const focusedTableId = useErStore((s) => s.focusedTableId);
+  const focusDepth = useErStore((s) => s.focusDepth);
+  const onlyRelatedTables = useErStore((s) => s.onlyRelatedTables);
 
   const loadSchema = useErStore((s) => s.loadSchema);
   const updateNodePosition = useErStore((s) => s.updateNodePosition);
@@ -117,11 +122,14 @@ function ErDiagramWorkspaceInner({
   const setIsMiniMapVisible = useErStore((s) => s.setIsMiniMapVisible);
   const expandAllTables = useErStore((s) => s.expandAllTables);
   const collapseAllTables = useErStore((s) => s.collapseAllTables);
+  const setFocusDepth = useErStore((s) => s.setFocusDepth);
+  const clearRelationFilter = useErStore((s) => s.clearRelationFilter);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const miniMapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const nodesLayerRef = useRef<HTMLDivElement | null>(null);
+  const nodesZoomRef = useRef<HTMLDivElement | null>(null);
   const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -153,13 +161,19 @@ function ErDiagramWorkspaceInner({
   const applyNodesLayerTransform = useCallback(
     (vp: ViewportTransform, interacting: boolean) => {
       const el = nodesLayerRef.current;
-      if (!el) return;
+      const zoomEl = nodesZoomRef.current;
+      if (!el || !zoomEl) return;
       const dpr = Math.max(1, window.devicePixelRatio || 1);
       const tx = interacting ? vp.x : Math.round(vp.x * dpr) / dpr;
       const ty = interacting ? vp.y : Math.round(vp.y * dpr) / dpr;
-      const z = Math.round(vp.zoom * 10000) / 10000;
-      el.style.willChange = interacting ? "transform" : "auto";
-      el.style.transform = `translate(${tx}px, ${ty}px) scale(${z})`;
+      // Layout zoom paints text/SVG at the target resolution. Transform scaling
+      // can magnify a low-resolution composited bitmap in the macOS WebView.
+      el.style.left = `${tx}px`;
+      el.style.top = `${ty}px`;
+      // Below 100%, shrink the normal layout so WebKit does not clamp tiny
+      // fonts independently of their rows in the overview.
+      zoomEl.style.zoom = String(Math.max(1, vp.zoom));
+      zoomEl.style.transform = vp.zoom < 1 ? `scale(${vp.zoom})` : "";
     },
     []
   );
@@ -245,6 +259,38 @@ function ErDiagramWorkspaceInner({
   }, [aiNotice, clearAiNotice]);
 
   const expandedSet = useMemo(() => new Set(expandedTables), [expandedTables]);
+
+  const visibleTableSet = useMemo(() => {
+    if (!focusedTableId && !onlyRelatedTables) return null;
+    return getRelatedTableNames(
+      nodes.map((n) => n.id),
+      edges,
+      {
+        focusedTableId,
+        focusDepth,
+        onlyRelatedTables,
+      }
+    );
+  }, [nodes, edges, focusedTableId, focusDepth, onlyRelatedTables]);
+
+  const visibleNodes = useMemo(
+    () =>
+      visibleTableSet
+        ? nodes.filter((n) => visibleTableSet.has(n.id))
+        : nodes,
+    [nodes, visibleTableSet]
+  );
+
+  const visibleEdges = useMemo(
+    () =>
+      visibleTableSet
+        ? edges.filter(
+            (e) =>
+              visibleTableSet.has(e.source) && visibleTableSet.has(e.target)
+          )
+        : edges,
+    [edges, visibleTableSet]
+  );
 
   // Connectivity-only signature (ignores handle -left/-right flips when dragging a table)
   const edgeConnectivitySig = useMemo(() => {
@@ -415,7 +461,7 @@ function ErDiagramWorkspaceInner({
   const computeEdgeGeometries = useCallback(
     (useOverrides: boolean): ComputedEdgeGeometry[] => {
       const posMap = new Map<string, { x: number; y: number }>();
-      for (const n of nodes) {
+      for (const n of visibleNodes) {
         const override = useOverrides
           ? livePosOverrideRef.current.get(n.id)
           : undefined;
@@ -423,7 +469,7 @@ function ErDiagramWorkspaceInner({
       }
 
       const list: ComputedEdgeGeometry[] = [];
-      for (const e of edges) {
+      for (const e of visibleEdges) {
         const srcPos = posMap.get(e.source);
         const tgtPos = posMap.get(e.target);
         if (!srcPos || !tgtPos) continue;
@@ -486,7 +532,7 @@ function ErDiagramWorkspaceInner({
       }
       return list;
     },
-    [nodes, edges, anchorOffsetCache]
+    [visibleNodes, visibleEdges, anchorOffsetCache]
   );
 
   // Memoized static edge geometries (0 allocations during pan/zoom!)
@@ -548,7 +594,7 @@ function ErDiagramWorkspaceInner({
       if (r.x + r.width > maxX) maxX = r.x + r.width;
       if (r.y + r.height > maxY) maxY = r.y + r.height;
     }
-    for (const n of nodes) {
+    for (const n of visibleNodes) {
       const meta = nodeMetaMap.get(n.id);
       const w = meta?.width || NODE_MIN_WIDTH;
       const h = meta?.height || 200;
@@ -567,7 +613,7 @@ function ErDiagramWorkspaceInner({
       maxX: maxX + pad,
       maxY: maxY + pad,
     };
-  }, [nodes, domainRegions, nodeMetaMap]);
+  }, [visibleNodes, domainRegions, nodeMetaMap]);
 
   // Main viewport-sized <canvas> render pass (< 0.2ms per frame)
   const renderCanvasNow = useCallback(() => {
@@ -840,7 +886,7 @@ function ErDiagramWorkspaceInner({
           mctx.fillRect(rx, ry, rw, rh);
         }
 
-        for (const n of nodes) {
+        for (const n of visibleNodes) {
           const p = livePosOverrideRef.current.get(n.id) || n.position;
           const meta = nodeMetaMap.get(n.id);
           const rx = offX + (p.x - minX) * scale;
@@ -862,7 +908,7 @@ function ErDiagramWorkspaceInner({
       }
     }
   }, [
-    nodes,
+    visibleNodes,
     domainRegions,
     nodeMetaMap,
     selectedEdgeId,
@@ -918,7 +964,7 @@ function ErDiagramWorkspaceInner({
   // Fit entire diagram into unobstructed viewport
   const handleFitView = useCallback(() => {
     const container = containerRef.current;
-    if (!container || nodes.length === 0) return;
+    if (!container || visibleNodes.length === 0) return;
 
     const { leftInset, availW, availH } = getUnobstructedViewportBox();
 
@@ -934,7 +980,7 @@ function ErDiagramWorkspaceInner({
       if (r.y + r.height > maxY) maxY = r.y + r.height;
     }
 
-    for (const n of nodes) {
+    for (const n of visibleNodes) {
       const meta = nodeMetaMap.get(n.id);
       const w = meta?.width || NODE_MIN_WIDTH;
       const h = meta?.height || 200;
@@ -961,17 +1007,17 @@ function ErDiagramWorkspaceInner({
     const y = Math.round((availH - contentH * zoom) / 2 - minY * zoom);
 
     viewportRef.current = { x, y, zoom };
-    syncZoomState(zoom, nodes.length);
+    syncZoomState(zoom, visibleNodes.length);
     if (
       zoom < OVERVIEW_READABILITY_ZOOM_THRESHOLD &&
-      nodes.length >= 16 &&
+      visibleNodes.length >= 16 &&
       !userToggledNavigatorRef.current
     ) {
       setQuickJumpOpen(true);
     }
     scheduleRender();
   }, [
-    nodes,
+    visibleNodes,
     domainRegions,
     nodeMetaMap,
     getUnobstructedViewportBox,
@@ -1245,6 +1291,10 @@ function ErDiagramWorkspaceInner({
           setSelectedEdgeId(null);
           return;
         }
+        if (focusedTableId || onlyRelatedTables) {
+          clearRelationFilter();
+          return;
+        }
         if (isFullscreen) {
           setIsFullscreen(false);
           void setNativeWindowFullscreen(false);
@@ -1297,10 +1347,13 @@ function ErDiagramWorkspaceInner({
     aiPanelOpen,
     quickJumpOpen,
     selectedEdgeId,
+    focusedTableId,
+    onlyRelatedTables,
     isFullscreen,
     setSelectedTableId,
     setAiPanelOpen,
     setSelectedEdgeId,
+    clearRelationFilter,
     setIsFullscreen,
     deleteEdgeConnection,
     handleFitView,
@@ -1679,27 +1732,39 @@ function ErDiagramWorkspaceInner({
             className="absolute inset-0 w-full h-full pointer-events-none z-[1]"
           />
 
-          {/* Direct-DOM Transform Layer for All Interactive Table Cards */}
+          {/* Pan in screen pixels; zoom the nested layout in world coordinates. */}
           <div
             ref={nodesLayerRef}
-            className="absolute inset-0 origin-top-left pointer-events-none z-[2]"
+            className="absolute w-0 h-0 pointer-events-none z-[2]"
             style={{
-              transform: `translate(${Math.round(viewportRef.current.x)}px, ${Math.round(viewportRef.current.y)}px) scale(${viewportRef.current.zoom})`,
+              left: viewportRef.current.x,
+              top: viewportRef.current.y,
             }}
           >
-            {nodes.map((n) => (
-              <TableNode
-                key={n.id}
-                nodeId={n.id}
-                x={n.position.x}
-                y={n.position.y}
-                data={n.data as any}
-                topology={topologyByTable.get(n.id)}
-                selected={selectedTableId === n.id}
-                onStartDrag={handleStartNodeDrag}
-                onStartConnect={handleStartConnect}
-              />
-            ))}
+            <div
+              ref={nodesZoomRef}
+              className="absolute left-0 top-0 w-0 h-0 origin-top-left"
+              style={{
+                zoom: Math.max(1, viewportRef.current.zoom),
+                transform: viewportRef.current.zoom < 1
+                  ? `scale(${viewportRef.current.zoom})`
+                  : undefined,
+              }}
+            >
+              {visibleNodes.map((n) => (
+                <TableNode
+                  key={n.id}
+                  nodeId={n.id}
+                  x={n.position.x}
+                  y={n.position.y}
+                  data={n.data as any}
+                  topology={topologyByTable.get(n.id)}
+                  selected={selectedTableId === n.id}
+                  onStartDrag={handleStartNodeDrag}
+                  onStartConnect={handleStartConnect}
+                />
+              ))}
+            </div>
           </div>
 
                 {isToolbarCollapsed && (
@@ -1714,11 +1779,28 @@ function ErDiagramWorkspaceInner({
                   />
                 )}
 
-                {isOverviewZoom && nodes.length > 0 && !selectedTableId && (
+                {(focusedTableId || onlyRelatedTables) && (
+                  <RelationFocusBanner
+                    focusedTableId={focusedTableId}
+                    focusDepth={focusDepth}
+                    onlyRelatedTables={onlyRelatedTables}
+                    visibleTableCount={visibleNodes.length}
+                    totalTableCount={nodes.length}
+                    visibleRelationCount={visibleEdges.length}
+                    onChangeDepth={setFocusDepth}
+                    onClearFilter={clearRelationFilter}
+                  />
+                )}
+
+                {isOverviewZoom &&
+                  visibleNodes.length > 0 &&
+                  !selectedTableId &&
+                  !focusedTableId &&
+                  !onlyRelatedTables && (
                   <OverviewBanner
                     zoomPercent={zoomPercent}
                     domainRegions={domainRegions}
-                    tableCount={nodes.length}
+                    tableCount={visibleNodes.length}
                     onFocusDomainRegion={handleFocusDomainRegion}
                     onToggleQuickJump={handleUserToggleQuickJump}
                     onFocusSearch={handleFocusSearchInput}
@@ -1778,8 +1860,8 @@ function ErDiagramWorkspaceInner({
 
             {nodes.length > 0 && (
               <CanvasStatusLine
-                tableCount={nodes.length}
-                relationCount={edges.length}
+                tableCount={visibleNodes.length}
+                relationCount={visibleEdges.length}
                 domainCount={domainRegions.length}
                 inferredCount={inferredCount}
                 zoomLabelRef={zoomLabelRef}
