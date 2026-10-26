@@ -644,7 +644,8 @@ export function DataGrid({
         askAgent={askAgent}
       />
 
-      <div ref={tableContainerRef} className="flex-1 overflow-auto flex flex-col">
+      {/* Keep sticky headers/cells below the toolbar's autocomplete and history. */}
+      <div ref={tableContainerRef} className="isolate flex-1 overflow-auto flex flex-col">
         <table ref={tableRef} className="shrink-0 text-left border-collapse table-fixed" style={{ width: tableWidth }}>
           <colgroup>
             <col style={{ width: CHECKBOX_COL_WIDTH }} />

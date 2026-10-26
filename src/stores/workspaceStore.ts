@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { DbType } from "../shared/types";
 import { moveTab, togglePin, nextActiveId } from "../shared/ui/tabs/tabOps";
 import { useDataGridStore } from "../features/object-view/dataGridStore";
+import type { ErDiagramRequest, ErDiagramReceipt } from "../features/er-diagram/erDiagramRequests";
 
 /** What an open table shows: a data view (table/tree/text) or a schema view. */
 export type ObjectViewKind = "table" | "tree" | "text" | "structure" | "indexes" | "ddl";
@@ -44,6 +45,11 @@ interface WorkspaceState {
   objectViews: Map<string, ObjectViewKind>; // objectId -> current view
   dataVersions: Map<string, number>; // objectId -> bumped when data changes outside the view
   consoleRunReceipts: Map<string, ConsoleRunReceipt>; // operationId -> outcome reported by the console
+  pendingErDiagrams: Map<string, ErDiagramRequest>;
+  erDiagramReceipts: Map<string, ErDiagramReceipt>;
+  setPendingErDiagram: (objectId: string, request: ErDiagramRequest) => void;
+  finishErDiagram: (objectId: string, operationId: string, receipt: ErDiagramReceipt) => void;
+  clearPendingErDiagram: (objectId: string, operationId: string) => void;
   postConsoleRunReceipt: (operationId: string, receipt: ConsoleRunReceipt) => void;
   openObject: (obj: OpenObject) => void;
   closeObject: (id: string) => void;
@@ -70,6 +76,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   objectViews: new Map(),
   dataVersions: new Map(),
   consoleRunReceipts: new Map(),
+  pendingErDiagrams: new Map(),
+  erDiagramReceipts: new Map(),
+  setPendingErDiagram: (objectId, request) => set((state) => {
+    const previous = state.pendingErDiagrams.get(objectId);
+    const receipts = new Map(state.erDiagramReceipts);
+    if (previous) receipts.set(previous.operationId, {
+      status: "error", tables: [], relationCount: 0,
+      error: "A newer request replaced this ER diagram action.",
+    });
+    return { pendingErDiagrams: new Map(state.pendingErDiagrams).set(objectId, request), erDiagramReceipts: receipts };
+  }),
+  finishErDiagram: (objectId, operationId, receipt) => set((state) => {
+    if (state.pendingErDiagrams.get(objectId)?.operationId !== operationId) return state;
+    const pending = new Map(state.pendingErDiagrams);
+    pending.delete(objectId);
+    return { pendingErDiagrams: pending, erDiagramReceipts: new Map(state.erDiagramReceipts).set(operationId, receipt) };
+  }),
+  clearPendingErDiagram: (objectId, operationId) => set((state) => {
+    if (state.pendingErDiagrams.get(objectId)?.operationId !== operationId) return state;
+    const pending = new Map(state.pendingErDiagrams);
+    pending.delete(objectId);
+    return { pendingErDiagrams: pending };
+  }),
   postConsoleRunReceipt: (operationId, receipt) =>
     set((state) => ({ consoleRunReceipts: new Map(state.consoleRunReceipts).set(operationId, receipt) })),
   rowCounts: new Map(),
@@ -91,11 +120,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         ids.forEach((id) => next.delete(id));
         return next;
       };
+      const erReceipts = new Map(state.erDiagramReceipts);
+      for (const id of ids) {
+        const request = state.pendingErDiagrams.get(id);
+        if (request) erReceipts.set(request.operationId, {
+          status: "error", tables: [], relationCount: 0,
+          error: "The ER diagram tab was closed before the action completed.",
+        });
+      }
       return {
         openObjects: state.openObjects.filter((o) => !ids.includes(o.id)),
         activeObjectId: nextActiveId(state.openObjects, state.activeObjectId, ids),
         pendingFilters: drop(state.pendingFilters),
         pendingConsoleSql: drop(state.pendingConsoleSql),
+        pendingErDiagrams: drop(state.pendingErDiagrams),
+        erDiagramReceipts: erReceipts,
         objectViews: drop(state.objectViews),
         dataVersions: drop(state.dataVersions),
         rowCounts: drop(state.rowCounts),

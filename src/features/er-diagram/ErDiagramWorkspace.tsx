@@ -42,6 +42,8 @@ import {
   ZoomDock,
 } from "./ErCanvasOverlays";
 import { getRelatedTableNames } from "./erRelationFocus";
+import { ErAgentRequestSync } from "./ErAgentRequestSync";
+import { erObject } from "../workspace/workspaceObjects";
 import { useTranslation } from "../../hooks/useTranslation";
 
 interface ErDiagramWorkspaceProps {
@@ -1894,6 +1896,10 @@ function ErDiagramWorkspaceInner({
 export function ErDiagramWorkspace(props: ErDiagramWorkspaceProps) {
   return (
     <ErStoreProvider>
+      <ErAgentRequestSync
+        objectId={erObject({ id: props.connId, db_type: props.dbType }, "", props.database).id}
+        connId={props.connId}
+      />
       <ErDiagramWorkspaceInner {...props} />
     </ErStoreProvider>
   );

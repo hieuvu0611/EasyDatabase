@@ -119,10 +119,15 @@ const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "open_er_diagram",
-        description: "Open the ER diagram tab.",
+        description: "Open or update the interactive ER diagram. To review tables related to one table, pass table and focus_depth. Use this instead of opening separate data tabs. Omit table and only_related to show the full diagram.",
         params: &[
             opt("database", ParamKind::Str, "Optional database/schema."),
             opt("title", ParamKind::Str, "Tab title."),
+            opt("table", ParamKind::Str, "Focus this table and its related tables."),
+            opt("focus_depth", ParamKind::Enum(&["direct", "all"]), "Direct neighbours or the entire connected component. Requires table; defaults to direct."),
+            opt("only_related", ParamKind::Bool, "Without table, hide all isolated tables."),
+            opt("view_mode", ParamKind::Enum(&["all", "keys", "compact"]), "Column detail level."),
+            opt("layout", ParamKind::Enum(&["hierarchical", "grid", "radial"]), "Diagram layout."),
         ],
     },
     ToolSpec {
@@ -468,6 +473,21 @@ mod tests {
             &json!({"sql": "SELECT 1", "auto_run": true})
         )
         .is_ok());
+    }
+
+    #[test]
+    fn er_diagram_accepts_focus_and_view_controls() {
+        assert!(validate_tool_call(
+            "open_er_diagram",
+            &json!({"table": "bots", "focus_depth": "all", "only_related": true,
+                "view_mode": "keys", "layout": "radial"})
+        )
+        .is_ok());
+        assert!(
+            validate_tool_call("open_er_diagram", &json!({"focus_depth": "recursive"})).is_err()
+        );
+        assert!(validate_tool_call("open_er_diagram", &json!({"only_related": "yes"})).is_err());
+        assert!(validate_tool_call("open_er_diagram", &json!({"layout": "unknown"})).is_err());
     }
 
     #[test]

@@ -50,4 +50,24 @@ describe("tab management", () => {
 
     expect(useWorkspaceStore.getState().openObjects.map((o) => o.id)).toEqual([c.id, other.id, pg.id]);
   });
+
+  it("reports a pending ER action as failed when its tab is closed", () => {
+    const ws = useWorkspaceStore.getState();
+    ws.setPendingErDiagram(other.id, { operationId: "closed-er", connId: "c1", focusDepth: 1, onlyRelated: false });
+    ws.closeObject(other.id);
+    expect(useWorkspaceStore.getState().pendingErDiagrams.has(other.id)).toBe(false);
+    expect(useWorkspaceStore.getState().erDiagramReceipts.get("closed-er")?.status).toBe("error");
+  });
+
+  it("does not let an older ER action consume a newer request", () => {
+    const ws = useWorkspaceStore.getState();
+    ws.setPendingErDiagram(other.id, { operationId: "older-er", connId: "c1", focusDepth: 1, onlyRelated: false });
+    ws.setPendingErDiagram(other.id, { operationId: "newer-er", connId: "c1", focusDepth: "all", onlyRelated: false });
+    ws.finishErDiagram(other.id, "older-er", { status: "applied", tables: [], relationCount: 0 });
+    ws.clearPendingErDiagram(other.id, "older-er");
+    expect(useWorkspaceStore.getState().pendingErDiagrams.get(other.id)?.operationId).toBe("newer-er");
+    expect(useWorkspaceStore.getState().erDiagramReceipts.get("older-er")?.status).toBe("error");
+    ws.finishErDiagram(other.id, "newer-er", { status: "applied", tables: ["users"], relationCount: 0 });
+    expect(useWorkspaceStore.getState().pendingErDiagrams.has(other.id)).toBe(false);
+  });
 });

@@ -25,7 +25,8 @@ import {
 import type { DbType } from "../../shared/types";
 import { saveAgentSqlSnippet } from "./agentApi";
 import { computeActionDigest } from "./agentActionTarget";
-import { awaitConsoleRunReceipt, awaitFilterApplied } from "../workspace/receipts";
+import { awaitConsoleRunReceipt, awaitFilterApplied, awaitErDiagramReceipt } from "../workspace/receipts";
+import { parseErDiagramOptions } from "../er-diagram/erDiagramRequests";
 import { applyPreviewedChanges, proposeRowChanges } from "./agentChangeSets";
 import { useConnectionStore } from "../connection/connectionStore";
 import type {
@@ -521,6 +522,10 @@ export async function executeAgentToolCall(
         if (!connId) {
           throw new Error("No active database connection.");
         }
+        const options = parseErDiagramOptions(args);
+        if (options.table && !isTableAllowed(currentEgressPolicy(), options.table)) {
+          throw new Error("The requested table is hidden from the agent by the AI privacy settings.");
+        }
         const label =
           typeof args.title === "string" && args.title.trim()
             ? args.title.trim()
@@ -530,11 +535,32 @@ export async function executeAgentToolCall(
           label,
           database
         );
-        useWorkspaceStore.getState().openObject(obj);
+        const ws = useWorkspaceStore.getState();
+        const operationId = `er-${crypto.randomUUID()}`;
+        ws.openObject(obj);
+        ws.setPendingErDiagram(obj.id, { ...options, operationId, connId, database });
+        const receipt = await awaitErDiagramReceipt(operationId, CONSOLE_RUN_TIMEOUT_MS);
+        if (!receipt) {
+          ws.clearPendingErDiagram(obj.id, operationId);
+          return {
+            status: "completed", resultSummary: "ER diagram action was not confirmed",
+            llmFeedback: "The ER diagram action was NOT confirmed by the UI. Do not claim the diagram loaded or the requested focus was applied.",
+            receipt: { objectId: obj.id, operationId, status: "unconfirmed" },
+          };
+        }
+        if (receipt.status === "error") {
+          const error = redactBlockedReferences(currentEgressPolicy(), receipt.error ?? "ER diagram action failed.");
+          return { status: "error", resultSummary: error, llmFeedback: error, error,
+            receipt: { objectId: obj.id, operationId, status: "error" } };
+        }
+        const tables = filterAllowedTables(currentEgressPolicy(), receipt.tables, (name) => name);
         return {
           status: "completed",
-          resultSummary: `Opened ER Diagram`,
-          llmFeedback: `Opened ER Diagram tab in workspace.`,
+          resultSummary: options.table ? `ER Diagram: ${options.table} (${options.focusDepth === "all" ? "all connected" : "direct relations"})` : "Opened ER Diagram",
+          llmFeedback: JSON.stringify({ diagram: obj.id, applied: true, table: options.table,
+            focusDepth: options.focusDepth, onlyRelated: options.onlyRelated,
+            tables, viewMode: options.viewMode, layout: options.layout }),
+          receipt: { objectId: obj.id, operationId, status: "applied" },
         };
       }
 

@@ -1,5 +1,7 @@
 /** i18n strings for the ER redesign. Add keys here, not in mapping.ts. */
 export const erEn = {
+  erAgentTargetMismatch: "The diagram is showing a different database than the agent requested.",
+  erAgentTableNotFound: 'Table "{table}" was not found in this diagram.',
   erTableNameExists: "A table named \"{name}\" already exists.",
   erTableNameRequired: "Enter a table name first.",
   erCreateTableBtn: "Create table",
@@ -28,6 +30,8 @@ export const erEn = {
 } as const;
 
 export const erVi = {
+  erAgentTargetMismatch: "Sơ đồ đang hiển thị cơ sở dữ liệu khác với yêu cầu của agent.",
+  erAgentTableNotFound: 'Không tìm thấy bảng "{table}" trong sơ đồ này.',
   erTableNameExists: "Đã có bảng tên \"{name}\".",
   erTableNameRequired: "Hãy nhập tên bảng trước.",
   erCreateTableBtn: "Tạo bảng",

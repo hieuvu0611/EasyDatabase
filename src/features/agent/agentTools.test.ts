@@ -6,6 +6,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { consoleConnectionMismatch } from "../workspace/receipts";
 import { computeActionDigest } from "./agentActionTarget";
 import type { AgentActionTarget, AgentToolCall } from "./agentTypes";
+import { useSettingsStore, DEFAULT_SETTINGS } from "../../stores/settingsStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -22,6 +23,8 @@ const RESULT = { columns: ["n"], rows: [[1]], rows_affected: null };
 describe("agent read tool uses the backend read-only path", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    useWorkspaceStore.setState({ pendingErDiagrams: new Map(), erDiagramReceipts: new Map() });
+    useSettingsStore.setState({ settings: structuredClone(DEFAULT_SETTINGS), loaded: true });
     useConnectionStore.setState({
       activeConnections: [{ id: "conn-a", name: "Conn A", db_type: "postgres" }],
     } as never);
@@ -110,6 +113,43 @@ describe("agent read tool uses the backend read-only path", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("does not claim ER focus succeeded when no diagram acknowledges it", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = executeAgentToolCall(
+        call({ id: "er-timeout", name: "open_er_diagram", arguments: { table: "users" } })
+      );
+      await vi.advanceTimersByTimeAsync(21_000);
+      const out = await pending;
+      expect(out.receipt?.status).toBe("unconfirmed");
+      expect(out.llmFeedback).toContain("NOT confirmed");
+      expect(useWorkspaceStore.getState().pendingErDiagrams.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects invalid ER controls before opening a tab", async () => {
+    useWorkspaceStore.setState({ openObjects: [], activeObjectId: null });
+    const out = await executeAgentToolCall(call({
+      id: "er-invalid", name: "open_er_diagram", arguments: { table: "users", focus_depth: "recursive" },
+    }));
+    expect(out.status).toBe("error");
+    expect(useWorkspaceStore.getState().openObjects).toEqual([]);
+  });
+
+  it("refuses ER focus on tables hidden from the agent", async () => {
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    settings.ai.context_blacklist_tables = ["secret_tokens"];
+    useSettingsStore.setState({ settings });
+    useWorkspaceStore.setState({ openObjects: [], activeObjectId: null });
+    const out = await executeAgentToolCall(call({
+      id: "er-blocked", name: "open_er_diagram", arguments: { table: "secret_tokens" },
+    }));
+    expect(out.status).toBe("error");
+    expect(useWorkspaceStore.getState().openObjects).toEqual([]);
   });
 
   it("returns a console failure to the model as an error", async () => {

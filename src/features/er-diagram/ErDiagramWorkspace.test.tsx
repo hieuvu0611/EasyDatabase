@@ -1,8 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import { ErDiagramWorkspace } from "./ErDiagramWorkspace";
 import * as schemaApi from "../explorer/schemaApi";
 import * as erApi from "./erApi";
+import { executeAgentToolCall } from "../agent/agentTools";
+import { computeActionDigest } from "../agent/agentActionTarget";
+import { useConnectionStore } from "../connection/connectionStore";
+import { useWorkspaceStore } from "../../stores/workspaceStore";
+import type { AgentActionTarget } from "../agent/agentTypes";
+
+const AGENT_TARGET: AgentActionTarget = {
+  connId: "conn-1", dbType: "postgres", database: "public", schema: null,
+  environment: "development", connName: "Test connection",
+};
+
+function openAgentDiagram(args: Record<string, unknown>) {
+  return executeAgentToolCall({
+    id: "er-action", name: "open_er_diagram", arguments: args,
+    status: "running", target: AGENT_TARGET,
+    digest: computeActionDigest("open_er_diagram", args, AGENT_TARGET),
+  });
+}
 
 vi.mock("../explorer/schemaApi", () => ({
   listDatabases: vi.fn(),
@@ -36,6 +54,11 @@ const MORE_BTN = /More toolbar actions|Thêm thao tác/i;
 describe("ErDiagramWorkspace UI & Features", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useConnectionStore.setState({ activeConnections: [
+      { id: "conn-1", name: "Test connection", db_type: "postgres" },
+    ] });
+    useWorkspaceStore.setState({ openObjects: [], activeObjectId: null,
+      pendingErDiagrams: new Map(), erDiagramReceipts: new Map() });
 
     if (typeof ResizeObserver === "undefined") {
       (globalThis as any).ResizeObserver = class {
@@ -94,6 +117,82 @@ describe("ErDiagramWorkspace UI & Features", () => {
         ],
       })
     );
+  });
+
+  it("applies an agent's relation focus after schema load and updates an already-open diagram", async () => {
+    const run = openAgentDiagram({ table: "users", focus_depth: "all", view_mode: "keys", layout: "radial" });
+    const { container } = render(
+      <ErDiagramWorkspace connId="conn-1" dbType="postgres" database="public" />
+    );
+    await waitFor(() => expect(screen.getByTestId("er-relation-focus-banner")).toBeTruthy());
+    expect(screen.getByRole("radio", { name: /All connected|Toàn chuỗi/i }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: /^Keys$|^Khóa$/i }).getAttribute("aria-checked")).toBe("true");
+    const outcome = await run;
+    expect(outcome.receipt?.status).toBe("applied");
+    expect(outcome.llmFeedback).toContain("users");
+
+    let nextRun: ReturnType<typeof openAgentDiagram>;
+    act(() => { nextRun = openAgentDiagram({ table: "orders", focus_depth: "direct" }); });
+    await waitFor(() => expect(screen.getByTestId("er-relation-focus-banner").textContent).toContain("orders"));
+    expect((await nextRun!).receipt?.status).toBe("applied");
+
+    let clearRun: ReturnType<typeof openAgentDiagram>;
+    act(() => { clearRun = openAgentDiagram({}); });
+    await waitFor(() => expect(screen.queryByTestId("er-relation-focus-banner")).toBeNull());
+    expect((await clearRun!).receipt?.status).toBe("applied");
+    expect(container.querySelectorAll("[data-er-node-id]")).toHaveLength(2);
+  });
+
+  it("reports an agent-requested missing table without claiming the focus was applied", async () => {
+    const run = openAgentDiagram({ table: "missing_table" });
+    render(<ErDiagramWorkspace connId="conn-1" dbType="postgres" database="public" />);
+    await waitFor(() => expect(screen.getByText("users")).toBeTruthy());
+    const outcome = await run;
+    expect(outcome.status).toBe("error");
+    expect(outcome.error).toContain("missing_table");
+    expect(screen.queryByTestId("er-relation-focus-banner")).toBeNull();
+  });
+
+  it.each([
+    { depth: "direct", expected: ["orders", "users"] },
+    { depth: "all", expected: ["line_items", "orders", "users"] },
+  ])("shows the correct related subgraph for agent focus depth $depth", async ({ depth, expected }) => {
+    vi.mocked(schemaApi.describeSchema).mockResolvedValue(
+      ["users", "orders", "line_items", "isolated"].map((name) => ({
+        table_name: name,
+        columns: [{ name: "id", data_type: "integer", nullable: false, is_pk: true }],
+      }))
+    );
+    vi.mocked(schemaApi.listAllForeignKeys).mockResolvedValue({
+      orders: [{ name: "orders_users", columns: "id", referenced_table: "users", referenced_columns: "id" }],
+      line_items: [{ name: "items_orders", columns: "id", referenced_table: "orders", referenced_columns: "id" }],
+    });
+    const run = openAgentDiagram({ table: "users", focus_depth: depth });
+    const { container } = render(<ErDiagramWorkspace connId="conn-1" dbType="postgres" database="public" />);
+    await waitFor(() => expect(screen.getByTestId("er-relation-focus-banner")).toBeTruthy());
+    const names = [...container.querySelectorAll<HTMLElement>("[data-er-node-id]")]
+      .map((node) => node.dataset.erNodeId).sort();
+    expect(names).toEqual(expected);
+    expect((await run).receipt?.status).toBe("applied");
+
+    let relatedRun: ReturnType<typeof openAgentDiagram>;
+    act(() => { relatedRun = openAgentDiagram({ only_related: true }); });
+    await waitFor(() => expect(container.querySelectorAll("[data-er-node-id]")).toHaveLength(3));
+    expect((await relatedRun!).receipt?.status).toBe("applied");
+    expect(container.querySelector('[data-er-node-id="isolated"]')).toBeNull();
+  });
+
+  it("applies agent focus only to the targeted diagram when multiple diagrams are mounted", async () => {
+    render(<div>
+      <div data-testid="target-diagram"><ErDiagramWorkspace connId="conn-1" dbType="postgres" database="public" /></div>
+      <div data-testid="other-diagram"><ErDiagramWorkspace connId="conn-2" dbType="postgres" database="public" /></div>
+    </div>);
+    await waitFor(() => expect(screen.getAllByText("users")).toHaveLength(2));
+    let run: ReturnType<typeof openAgentDiagram>;
+    act(() => { run = openAgentDiagram({ table: "users" }); });
+    await waitFor(() => expect(within(screen.getByTestId("target-diagram")).getByTestId("er-relation-focus-banner")).toBeTruthy());
+    expect(within(screen.getByTestId("other-diagram")).queryByTestId("er-relation-focus-banner")).toBeNull();
+    expect((await run!).receipt?.status).toBe("applied");
   });
 
   it("opens AI Prompt panel, submits a custom prompt to AI, and updates domains", async () => {
