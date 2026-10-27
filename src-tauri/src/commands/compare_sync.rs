@@ -18,6 +18,15 @@ fn ensure_supported_engine(engine: &str) -> Result<(), AppError> {
     }
 }
 
+fn ensure_complete_data(source: &QueryResult, target: &QueryResult) -> Result<(), AppError> {
+    if source.rows.len() >= DATA_COMPARE_ROW_CAP || target.rows.len() >= DATA_COMPARE_ROW_CAP {
+        return Err(AppError::new(format!(
+            "Data comparison reached the {DATA_COMPARE_ROW_CAP} row limit; synchronization is unsafe with incomplete results"
+        )));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn compare_db_schemas(
     source_id: String,
@@ -84,30 +93,18 @@ pub async fn compare_db_table_data(
     ensure_supported_engine(&target_db_type)?;
 
     let query_limit = DATA_COMPARE_ROW_CAP;
-    let source_res = source
+    let source_data = source
         .fetch_table_for_compare(&table_name, &effective_pks, query_limit)
-        .await;
-    let target_res = target
+        .await
+        .map_err(|e| AppError::new(format!("Failed to read source table '{table_name}': {e}")))?;
+    let target_data = target
         .fetch_table_for_compare(&table_name, &effective_pks, query_limit)
-        .await;
+        .await
+        .map_err(|e| AppError::new(format!("Failed to read target table '{table_name}': {e}")))?;
 
-    let (source_data, target_data) = match (source_res, target_res) {
-        (Ok(s), Ok(t)) => (s, t),
-        (Ok(s), Err(_)) => (s, QueryResult::default()),
-        (Err(_), Ok(t)) => (QueryResult::default(), t),
-        (Err(e), Err(_)) => return Err(e),
-    };
+    ensure_complete_data(&source_data, &target_data)?;
 
-    let truncated = source_data.rows.len() >= DATA_COMPARE_ROW_CAP
-        || target_data.rows.len() >= DATA_COMPARE_ROW_CAP;
-
-    compare_table_data(
-        &table_name,
-        &effective_pks,
-        source_data,
-        target_data,
-        truncated,
-    )
+    compare_table_data(&table_name, &effective_pks, source_data, target_data, false)
 }
 
 #[tauri::command]
@@ -116,8 +113,30 @@ pub async fn generate_data_sync_script(
     target_engine: String,
     options: Option<DataSyncOptions>,
 ) -> Result<String, AppError> {
+    if diff.truncated {
+        return Err(AppError::new(
+            "Cannot generate a sync script from incomplete comparison results",
+        ));
+    }
     let opts = options.unwrap_or_default();
     Ok(generate_data_dml(&diff, &target_engine, &opts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_results_that_reach_the_comparison_limit_on_either_side() {
+        let empty = QueryResult::default();
+        let capped = QueryResult {
+            rows: vec![vec![]; DATA_COMPARE_ROW_CAP],
+            ..QueryResult::default()
+        };
+        assert!(ensure_complete_data(&empty, &empty).is_ok());
+        assert!(ensure_complete_data(&capped, &empty).is_err());
+        assert!(ensure_complete_data(&empty, &capped).is_err());
+    }
 }
 
 #[tauri::command]

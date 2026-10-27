@@ -66,17 +66,18 @@ pub trait Driver: Send + Sync {
     }
 
     /// Fetch up to `limit` rows/documents/entries of `table` ordered by `pk_cols` for
-    /// data comparison. If `table` does not exist on this connection (e.g. a `CREATE`
-    /// table not yet on Target), returns `Ok(QueryResult::default())`.
+    /// data comparison. SQL tables with missing or inaccessible metadata are rejected.
     async fn fetch_table_for_compare(
         &self,
         table: &str,
         pk_cols: &[String],
         limit: usize,
     ) -> Result<QueryResult, AppError> {
-        let cols = self.describe_table(table).await.unwrap_or_default();
+        let cols = self.describe_table(table).await?;
         if cols.is_empty() {
-            return Ok(QueryResult::default());
+            return Err(AppError::new(format!(
+                "Cannot compare table '{table}': table metadata is unavailable; the table may not exist or may be inaccessible"
+            )));
         }
         let renderer = self
             .sql_renderer()
@@ -1289,6 +1290,84 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppEr
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    struct HiddenTableDriver;
+
+    #[async_trait]
+    impl Driver for HiddenTableDriver {
+        async fn ping(&self) -> Result<(), AppError> {
+            unimplemented!()
+        }
+        async fn list_databases(&self) -> Result<Vec<String>, AppError> {
+            unimplemented!()
+        }
+        async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, AppError> {
+            unimplemented!()
+        }
+        async fn list_tables(&self) -> Result<Vec<TableInfo>, AppError> {
+            unimplemented!()
+        }
+        async fn describe_table(&self, _table: &str) -> Result<Vec<ColumnInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
+            unimplemented!()
+        }
+        async fn get_refactor_preview(
+            &self,
+            _table: &str,
+            _column: Option<&str>,
+            _new_name: &str,
+        ) -> Result<RefactorPreview, AppError> {
+            unimplemented!()
+        }
+        async fn list_indexes(&self, _table: &str) -> Result<Vec<IndexInfo>, AppError> {
+            unimplemented!()
+        }
+        async fn count_rows(&self, _table: &str) -> Result<u64, AppError> {
+            unimplemented!()
+        }
+        async fn run_query(&self, _sql: &str) -> Result<QueryResult, AppError> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn comparison_rejects_inaccessible_or_missing_table_metadata() {
+        let result = HiddenTableDriver
+            .fetch_table_for_compare("hidden", &["id".into()], 100)
+            .await;
+        assert!(
+            result.is_err(),
+            "empty metadata must not be interpreted as an empty table"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a PostgreSQL fixture with a restricted review_limited user"]
+    async fn comparison_rejects_postgres_table_hidden_by_permissions() {
+        let url = std::env::var("REVIEW_RESTRICTED_POSTGRES_URL")
+            .expect("REVIEW_RESTRICTED_POSTGRES_URL must point to the isolated fixture");
+        let driver = postgres::PostgresDriver {
+            pool: sqlx::PgPool::connect(&url)
+                .await
+                .expect("connect to fixture"),
+            schema: std::sync::RwLock::new("public".into()),
+            type_cache: std::sync::RwLock::new(std::collections::HashMap::new()),
+        };
+        assert!(driver
+            .describe_table("review_hidden")
+            .await
+            .unwrap()
+            .is_empty());
+        let result = driver
+            .fetch_table_for_compare("review_hidden", &["id".into()], 100)
+            .await;
+        assert!(
+            result.is_err(),
+            "restricted source must not become an empty result"
+        );
+    }
 
     #[tokio::test]
     async fn connect_rejects_unknown_engine() {

@@ -33,7 +33,7 @@ impl AppState {
         }
     }
     /// Lock, clone the Arc out, drop the guard — never hold the lock across .await.
-    #[allow(clippy::unwrap_used)]
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn driver(&self, conn_id: &str) -> Result<Arc<dyn Driver>, AppError> {
         let conns = self.connections.lock().expect("mutex poisoned");
         conns
@@ -42,11 +42,13 @@ impl AppState {
             .ok_or_else(|| AppError::new("Connection not found"))
     }
 
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn is_read_only(&self, conn_id: &str) -> bool {
         let conns = self.connections.lock().expect("mutex poisoned");
         conns.get(conn_id).map(|h| h.read_only).unwrap_or(false)
     }
 
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn db_type(&self, conn_id: &str) -> Result<String, AppError> {
         let conns = self.connections.lock().expect("mutex poisoned");
         conns
@@ -56,6 +58,7 @@ impl AppState {
     }
 
     /// Register a running export and return its cancel flag; `None` if the id is taken.
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn register_export(&self, job_id: &str) -> Option<Arc<AtomicBool>> {
         let mut jobs = self.export_jobs.lock().expect("mutex poisoned");
         if jobs.contains_key(job_id) {
@@ -67,6 +70,7 @@ impl AppState {
     }
 
     /// Request cancellation; `false` when the job is unknown or already finished.
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn cancel_export(&self, job_id: &str) -> bool {
         let jobs = self.export_jobs.lock().expect("mutex poisoned");
         jobs.get(job_id)
@@ -74,6 +78,7 @@ impl AppState {
             .is_some()
     }
 
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn finish_export(&self, job_id: &str) {
         let mut jobs = self.export_jobs.lock().expect("mutex poisoned");
         jobs.remove(job_id);

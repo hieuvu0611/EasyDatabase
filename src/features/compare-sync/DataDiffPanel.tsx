@@ -99,7 +99,10 @@ export function DataDiffPanel({
         </div>
       );
     }
-    if (!dataDiff || totalRowChanges === 0) {
+    if (!dataDiff) {
+      return <EmptyState icon="table" title={t("csDataComparisonUnavailable")} />;
+    }
+    if (totalRowChanges === 0) {
       return (
         <EmptyState
           tone="success"
