@@ -1344,6 +1344,32 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires a PostgreSQL fixture with a restricted review_limited user"]
+    async fn comparison_rejects_postgres_table_hidden_by_permissions() {
+        let url = std::env::var("REVIEW_RESTRICTED_POSTGRES_URL")
+            .expect("REVIEW_RESTRICTED_POSTGRES_URL must point to the isolated fixture");
+        let driver = postgres::PostgresDriver {
+            pool: sqlx::PgPool::connect(&url)
+                .await
+                .expect("connect to fixture"),
+            schema: std::sync::RwLock::new("public".into()),
+            type_cache: std::sync::RwLock::new(std::collections::HashMap::new()),
+        };
+        assert!(driver
+            .describe_table("review_hidden")
+            .await
+            .unwrap()
+            .is_empty());
+        let result = driver
+            .fetch_table_for_compare("review_hidden", &["id".into()], 100)
+            .await;
+        assert!(
+            result.is_err(),
+            "restricted source must not become an empty result"
+        );
+    }
+
+    #[tokio::test]
     async fn connect_rejects_unknown_engine() {
         let cfg = ConnectionConfig {
             id: "x".into(),
