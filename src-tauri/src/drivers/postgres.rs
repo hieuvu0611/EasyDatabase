@@ -175,6 +175,47 @@ impl PostgresDriver {
         }
     }
 
+    async fn describe_exact_table(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<ColumnInfo>, AppError> {
+        let rows = sqlx::query_as::<_, (String, String, String, bool)>(
+            "SELECT c.column_name, \
+             CASE WHEN c.data_type = 'USER-DEFINED' THEN c.udt_name ELSE c.data_type END AS data_type, \
+             c.is_nullable, \
+             (pk.column_name IS NOT NULL) AS is_pk \
+             FROM information_schema.columns c \
+             LEFT JOIN ( \
+                 SELECT kcu.column_name \
+                 FROM information_schema.table_constraints tc \
+                 JOIN information_schema.key_column_usage kcu \
+                     ON tc.constraint_name = kcu.constraint_name \
+                     AND tc.table_schema  = kcu.table_schema \
+                     AND tc.table_name    = kcu.table_name \
+                 WHERE tc.constraint_type = 'PRIMARY KEY' \
+                     AND tc.table_schema  = $1 \
+                     AND tc.table_name    = $2 \
+             ) pk ON c.column_name = pk.column_name \
+             WHERE c.table_schema = $1 AND c.table_name = $2 \
+             ORDER BY c.ordinal_position",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(name, data_type, nullable, is_pk)| ColumnInfo {
+                name,
+                data_type,
+                nullable: nullable == "YES",
+                is_pk,
+            })
+            .collect())
+    }
+
     /// `"schema"."table"` using the same schema resolution as edits, so a preview reads the
     /// table an apply will write (not whatever `search_path` happens to resolve).
     fn qualified_table_sql(&self, table: &str) -> String {
@@ -968,10 +1009,10 @@ impl Driver for PostgresDriver {
         input: crate::model::UpdateRowInput,
     ) -> Result<QueryResult, AppError> {
         let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
-        let qualified_table = format!("{schema}.{table_clean}");
+        let columns = self.describe_exact_table(&schema, table_clean).await?;
         super::row_identity::validate_single_primary_key(
             &input.table,
-            &self.describe_table(&qualified_table).await?,
+            &columns,
             [&input.pk_column],
         )?;
         let pk_column = &input.pk_column;
@@ -989,7 +1030,10 @@ impl Driver for PostgresDriver {
         );
         let pk_column_quoted = format!("\"{}\"", pk_column.replace('"', "\"\""));
 
-        let col_types = self.get_column_types(&qualified_table).await;
+        let col_types: HashMap<String, String> = columns
+            .into_iter()
+            .map(|col| (col.name, col.data_type.to_lowercase()))
+            .collect();
         let mut set_clauses = Vec::new();
         let mut param_index = 1;
         for col in values.keys() {
@@ -1045,10 +1089,10 @@ impl Driver for PostgresDriver {
         input: crate::model::DeleteRowInput,
     ) -> Result<QueryResult, AppError> {
         let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
-        let qualified_table = format!("{schema}.{table_clean}");
+        let columns = self.describe_exact_table(&schema, table_clean).await?;
         super::row_identity::validate_single_primary_key(
             &input.table,
-            &self.describe_table(&qualified_table).await?,
+            &columns,
             [&input.pk_column],
         )?;
         let pk_column = &input.pk_column;
@@ -1061,7 +1105,10 @@ impl Driver for PostgresDriver {
         );
         let pk_column_quoted = format!("\"{}\"", pk_column.replace('"', "\"\""));
 
-        let col_types = self.get_column_types(&qualified_table).await;
+        let col_types: HashMap<String, String> = columns
+            .into_iter()
+            .map(|col| (col.name, col.data_type.to_lowercase()))
+            .collect();
         let pk_type = col_types.get(pk_column).map(|s| s.as_str()).unwrap_or("");
         let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
             "$1::uuid"
@@ -1089,11 +1136,11 @@ impl Driver for PostgresDriver {
 
     async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
         let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
-        let qualified_table = format!("{schema}.{table_clean}");
+        let columns = self.describe_exact_table(&schema, table_clean).await?;
         if !input.updates.is_empty() || !input.deletes.is_empty() {
             super::row_identity::validate_single_primary_key(
                 &input.table,
-                &self.describe_table(&qualified_table).await?,
+                &columns,
                 input
                     .updates
                     .iter()
@@ -1101,7 +1148,10 @@ impl Driver for PostgresDriver {
                     .chain(input.deletes.iter().map(|row| &row.pk_column)),
             )?;
         }
-        let col_types = self.get_column_types(&qualified_table).await;
+        let col_types: HashMap<String, String> = columns
+            .into_iter()
+            .map(|col| (col.name, col.data_type.to_lowercase()))
+            .collect();
         let mut tx = self.pool.begin().await?;
         let mut total_affected = 0;
 
