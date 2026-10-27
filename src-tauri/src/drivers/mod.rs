@@ -74,7 +74,7 @@ pub trait Driver: Send + Sync {
         pk_cols: &[String],
         limit: usize,
     ) -> Result<QueryResult, AppError> {
-        let cols = self.describe_table(table).await.unwrap_or_default();
+        let cols = self.describe_table(table).await?;
         if cols.is_empty() {
             return Ok(QueryResult::default());
         }

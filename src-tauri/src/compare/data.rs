@@ -94,20 +94,17 @@ pub fn compare_table_data(
     let mut target_map: BTreeMap<String, (Value, ColumnMap, ColumnMap)> = BTreeMap::new();
     if !target_data.rows.is_empty() {
         let mut tgt_pk_indices = Vec::with_capacity(clean_pks.len());
-        let mut all_pks_present = true;
         for pk in &clean_pks {
-            if let Some(idx) = target_data.column_index(pk) {
-                tgt_pk_indices.push((pk.clone(), idx));
-            } else {
-                all_pks_present = false;
-                break;
-            }
+            let idx = target_data.column_index(pk).ok_or_else(|| {
+                AppError::new(format!(
+                    "Missing PK column '{pk}' in target table '{table_name}'"
+                ))
+            })?;
+            tgt_pk_indices.push((pk.clone(), idx));
         }
-        if all_pks_present {
-            for row in &target_data.rows {
-                let (key, pk_val, pk_map) = extract_pk_key_and_map(row, &tgt_pk_indices)?;
-                target_map.insert(key, (pk_val, pk_map, row_to_map(&target_data.columns, row)));
-            }
+        for row in &target_data.rows {
+            let (key, pk_val, pk_map) = extract_pk_key_and_map(row, &tgt_pk_indices)?;
+            target_map.insert(key, (pk_val, pk_map, row_to_map(&target_data.columns, row)));
         }
     }
 
@@ -656,5 +653,22 @@ mod tests {
         let diff = compare_table_data("t", &["id".to_string()], empty, target, false).unwrap();
         assert!(diff.inserts.is_empty() && diff.updates.is_empty());
         assert_eq!(diff.deletes, vec![json!(9)]);
+    }
+
+    #[test]
+    fn rejects_target_rows_without_the_requested_primary_key() {
+        let target = QueryResult {
+            columns: vec!["other".to_string()],
+            rows: vec![vec![json!(9)]],
+            ..QueryResult::default()
+        };
+        assert!(compare_table_data(
+            "t",
+            &["id".to_string()],
+            QueryResult::default(),
+            target,
+            false
+        )
+        .is_err());
     }
 }
