@@ -77,6 +77,25 @@ fn matches_host(patterns: &HostPatterns, host: &str) -> bool {
     }
 }
 
+fn normalize_known_hosts_line(line: &str) -> String {
+    let mut remaining = line.trim_start();
+    if remaining.starts_with('#') {
+        return remaining.to_owned();
+    }
+    let mut normalized = String::new();
+    for _ in 0..3 {
+        let Some(separator) = remaining.find([' ', '\t']) else {
+            normalized.push_str(remaining);
+            return normalized;
+        };
+        normalized.push_str(&remaining[..separator]);
+        normalized.push(' ');
+        remaining = remaining[separator..].trim_start_matches([' ', '\t']);
+    }
+    normalized.push_str(remaining);
+    normalized
+}
+
 fn verify_host_key(
     host: &str,
     port: u16,
@@ -112,7 +131,7 @@ fn verify_host_key(
     let mut known_algorithm = false;
     let normalized = contents
         .lines()
-        .map(str::trim_start)
+        .map(normalize_known_hosts_line)
         .collect::<Vec<_>>()
         .join("\n");
     for entry in KnownHosts::new(&normalized) {
@@ -416,6 +435,10 @@ mod tests {
 
     #[test]
     fn validates_known_unknown_and_changed_host_keys() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            normalize_known_hosts_line("host\tssh-ed25519\tkey\tcomment\ttext"),
+            "host ssh-ed25519 key comment\ttext"
+        );
         let path =
             std::env::temp_dir().join(format!("easydatabase-known-hosts-{}", uuid::Uuid::new_v4()));
         let key_a = "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
@@ -427,6 +450,8 @@ mod tests {
             &path,
             format!("  \n  # indented comment\n\t[localhost]:2222 ssh-ed25519 {key_a}\n"),
         )?;
+        assert!(verify_host_key("localhost", 2222, &known, &path).is_ok());
+        std::fs::write(&path, format!("unrelated\tssh-ed25519\t{key_b}\tcomment\n[localhost]:2222\tssh-ed25519\t{key_a}\tcomment\n"))?;
         assert!(verify_host_key("localhost", 2222, &known, &path).is_ok());
         let changed =
             russh::keys::PublicKeyOrCertificate::from(russh::keys::parse_public_key_base64(key_b)?);
