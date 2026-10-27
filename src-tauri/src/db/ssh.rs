@@ -110,7 +110,12 @@ fn verify_host_key(
     };
     let mut trusted = false;
     let mut known_algorithm = false;
-    for entry in KnownHosts::new(&contents) {
+    let normalized = contents
+        .lines()
+        .map(str::trim_start)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for entry in KnownHosts::new(&normalized) {
         let entry = entry.map_err(|e| {
             SshClientError(format!(
                 "Cannot parse SSH known_hosts {}: {e}",
@@ -418,6 +423,11 @@ mod tests {
         std::fs::write(&path, format!("[localhost]:2222 ssh-ed25519 {key_a}\n"))?;
         let known =
             russh::keys::PublicKeyOrCertificate::from(russh::keys::parse_public_key_base64(key_a)?);
+        std::fs::write(
+            &path,
+            format!("  \n  # indented comment\n\t[localhost]:2222 ssh-ed25519 {key_a}\n"),
+        )?;
+        assert!(verify_host_key("localhost", 2222, &known, &path).is_ok());
         let changed =
             russh::keys::PublicKeyOrCertificate::from(russh::keys::parse_public_key_base64(key_b)?);
         assert!(verify_host_key("localhost", 2222, &known, &path).is_ok());
