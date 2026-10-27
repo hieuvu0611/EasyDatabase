@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -7,16 +7,73 @@ use tokio::sync::watch;
 use crate::error::AppError;
 use crate::model::SshTunnelConfig;
 
-struct ClientHandler;
+#[derive(Debug)]
+struct SshClientError(String);
+
+impl std::fmt::Display for SshClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<russh::Error> for SshClientError {
+    fn from(error: russh::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
+fn verify_host_key(
+    host: &str,
+    port: u16,
+    key: &russh::keys::PublicKeyOrCertificate,
+    known_hosts: &Path,
+) -> Result<(), SshClientError> {
+    let contents = std::fs::read_to_string(known_hosts).map_err(|e| {
+        SshClientError(format!(
+            "Cannot read SSH known_hosts {}: {e}",
+            known_hosts.display()
+        ))
+    })?;
+    if contents
+        .lines()
+        .any(|line| line.trim_start().starts_with('@'))
+    {
+        return Err(SshClientError(
+            "SSH known_hosts contains unsupported marked entries; cannot safely verify host key"
+                .into(),
+        ));
+    }
+    let russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } = key else {
+        return Err(SshClientError(
+            "SSH host certificates are not supported for host key verification".into(),
+        ));
+    };
+    match russh::keys::check_known_hosts_path(host, port, key, known_hosts) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(SshClientError(format!(
+            "SSH host key for {host}:{port} is not trusted; verify and add it to {}",
+            known_hosts.display()
+        ))),
+        Err(e) => Err(SshClientError(format!(
+            "SSH host key verification failed for {host}:{port}: {e}"
+        ))),
+    }
+}
+
+struct ClientHandler {
+    host: String,
+    port: u16,
+    known_hosts: PathBuf,
+}
 
 impl russh::client::Handler for ClientHandler {
-    type Error = russh::Error;
+    type Error = SshClientError;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &russh::keys::PublicKeyOrCertificate,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        // Desktop database client accepting SSH host keys
+        verify_host_key(&self.host, self.port, server_public_key, &self.known_hosts)?;
         Ok(true)
     }
 }
@@ -49,7 +106,16 @@ pub async fn start_ssh_tunnel(
     let ssh_addr = (config.host.as_str(), config.port);
 
     // 1. Connect with 15s timeout to prevent hanging worker threads
-    let connect_future = russh::client::connect(client_config, ssh_addr, ClientHandler);
+    let known_hosts = dirs::home_dir()
+        .ok_or_else(|| AppError::new("Cannot locate home directory for SSH known_hosts"))?
+        .join(".ssh")
+        .join("known_hosts");
+    let handler = ClientHandler {
+        host: config.host.clone(),
+        port: config.port,
+        known_hosts,
+    };
+    let connect_future = russh::client::connect(client_config, ssh_addr, handler);
     let mut handle = tokio::time::timeout(Duration::from_secs(15), connect_future)
         .await
         .map_err(|_| {
@@ -213,4 +279,72 @@ pub async fn start_ssh_tunnel(
         local_port,
         shutdown_tx: Some(shutdown_tx),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an isolated SSH server and known_hosts fixture"]
+    async fn ssh_handshake_checks_known_host_before_authentication(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let port: u16 = std::env::var("REVIEW_SSH_PORT")?.parse()?;
+        let known_hosts = PathBuf::from(std::env::var("REVIEW_SSH_KNOWN_HOSTS")?);
+        let unknown_hosts =
+            std::env::temp_dir().join(format!("review-ssh-empty-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&unknown_hosts, "")?;
+        let handler = ClientHandler {
+            host: "127.0.0.1".into(),
+            port,
+            known_hosts: unknown_hosts.clone(),
+        };
+        let denied = russh::client::connect(
+            Arc::new(russh::client::Config::default()),
+            ("127.0.0.1", port),
+            handler,
+        )
+        .await;
+        assert!(denied.is_err(), "unknown host must be rejected");
+        std::fs::remove_file(unknown_hosts)?;
+
+        let handler = ClientHandler {
+            host: "127.0.0.1".into(),
+            port,
+            known_hosts,
+        };
+        let mut client = russh::client::connect(
+            Arc::new(russh::client::Config::default()),
+            ("127.0.0.1", port),
+            handler,
+        )
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let result = client
+            .authenticate_password("reviewtest", "reviewtest")
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        assert!(result.success(), "known host must permit authentication");
+        Ok(())
+    }
+
+    #[test]
+    fn validates_known_unknown_and_changed_host_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let path =
+            std::env::temp_dir().join(format!("easydatabase-known-hosts-{}", uuid::Uuid::new_v4()));
+        let key_a = "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+        let key_b = "AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G1sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X";
+        std::fs::write(&path, format!("[localhost]:2222 ssh-ed25519 {key_a}\n"))?;
+        let known =
+            russh::keys::PublicKeyOrCertificate::from(russh::keys::parse_public_key_base64(key_a)?);
+        let changed =
+            russh::keys::PublicKeyOrCertificate::from(russh::keys::parse_public_key_base64(key_b)?);
+        assert!(verify_host_key("localhost", 2222, &known, &path).is_ok());
+        assert!(verify_host_key("localhost", 22, &known, &path).is_err());
+        assert!(verify_host_key("localhost", 2222, &changed, &path).is_err());
+        std::fs::write(&path, format!("@revoked [localhost]:2222 ssh-ed25519 {key_a}\n[localhost]:2222 ssh-ed25519 {key_a}\n"))?;
+        assert!(verify_host_key("localhost", 2222, &known, &path).is_err());
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
 }
