@@ -967,7 +967,13 @@ impl Driver for PostgresDriver {
         &self,
         input: crate::model::UpdateRowInput,
     ) -> Result<QueryResult, AppError> {
-        let table = &input.table;
+        let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
+        let qualified_table = format!("{schema}.{table_clean}");
+        super::row_identity::validate_single_primary_key(
+            &input.table,
+            &self.describe_table(&qualified_table).await?,
+            [&input.pk_column],
+        )?;
         let pk_column = &input.pk_column;
         let pk_value = &input.pk_value;
         let values = &input.values;
@@ -976,7 +982,6 @@ impl Driver for PostgresDriver {
             return Err(AppError::new("update_row requires at least one value"));
         }
 
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),
@@ -984,7 +989,7 @@ impl Driver for PostgresDriver {
         );
         let pk_column_quoted = format!("\"{}\"", pk_column.replace('"', "\"\""));
 
-        let col_types = self.get_column_types(table).await;
+        let col_types = self.get_column_types(&qualified_table).await;
         let mut set_clauses = Vec::new();
         let mut param_index = 1;
         for col in values.keys() {
@@ -1039,11 +1044,16 @@ impl Driver for PostgresDriver {
         &self,
         input: crate::model::DeleteRowInput,
     ) -> Result<QueryResult, AppError> {
-        let table = &input.table;
+        let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
+        let qualified_table = format!("{schema}.{table_clean}");
+        super::row_identity::validate_single_primary_key(
+            &input.table,
+            &self.describe_table(&qualified_table).await?,
+            [&input.pk_column],
+        )?;
         let pk_column = &input.pk_column;
         let pk_value = &input.pk_value;
 
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),
@@ -1051,7 +1061,7 @@ impl Driver for PostgresDriver {
         );
         let pk_column_quoted = format!("\"{}\"", pk_column.replace('"', "\"\""));
 
-        let col_types = self.get_column_types(table).await;
+        let col_types = self.get_column_types(&qualified_table).await;
         let pk_type = col_types.get(pk_column).map(|s| s.as_str()).unwrap_or("");
         let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
             "$1::uuid"
@@ -1078,11 +1088,23 @@ impl Driver for PostgresDriver {
     }
 
     async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
-        let col_types = self.get_column_types(&input.table).await;
+        let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
+        let qualified_table = format!("{schema}.{table_clean}");
+        if !input.updates.is_empty() || !input.deletes.is_empty() {
+            super::row_identity::validate_single_primary_key(
+                &input.table,
+                &self.describe_table(&qualified_table).await?,
+                input
+                    .updates
+                    .iter()
+                    .map(|row| &row.pk_column)
+                    .chain(input.deletes.iter().map(|row| &row.pk_column)),
+            )?;
+        }
+        let col_types = self.get_column_types(&qualified_table).await;
         let mut tx = self.pool.begin().await?;
         let mut total_affected = 0;
 
-        let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),

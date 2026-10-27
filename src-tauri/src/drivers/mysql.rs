@@ -1102,6 +1102,11 @@ impl Driver for MysqlDriver {
         &self,
         input: crate::model::UpdateRowInput,
     ) -> Result<QueryResult, AppError> {
+        super::row_identity::validate_single_primary_key(
+            &input.table,
+            &self.describe_table(&input.table).await?,
+            [&input.pk_column],
+        )?;
         let table = &input.table;
         let pk_column = &input.pk_column;
         let pk_value = &input.pk_value;
@@ -1147,6 +1152,11 @@ impl Driver for MysqlDriver {
         &self,
         input: crate::model::DeleteRowInput,
     ) -> Result<QueryResult, AppError> {
+        super::row_identity::validate_single_primary_key(
+            &input.table,
+            &self.describe_table(&input.table).await?,
+            [&input.pk_column],
+        )?;
         let table = &input.table;
         let pk_column = &input.pk_column;
         let pk_value = &input.pk_value;
@@ -1172,6 +1182,17 @@ impl Driver for MysqlDriver {
     }
 
     async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
+        if !input.updates.is_empty() || !input.deletes.is_empty() {
+            super::row_identity::validate_single_primary_key(
+                &input.table,
+                &self.describe_table(&input.table).await?,
+                input
+                    .updates
+                    .iter()
+                    .map(|row| &row.pk_column)
+                    .chain(input.deletes.iter().map(|row| &row.pk_column)),
+            )?;
+        }
         let mut tx = self.pool.begin().await?;
         let mut total_affected = 0;
 
