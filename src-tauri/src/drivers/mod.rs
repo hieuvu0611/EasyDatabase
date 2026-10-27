@@ -6,6 +6,7 @@ pub mod mysql;
 pub mod postgres;
 pub(crate) mod postgres_backup;
 pub mod redis;
+pub(crate) mod row_identity;
 pub(crate) mod sql_render;
 
 use async_trait::async_trait;

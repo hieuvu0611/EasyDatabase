@@ -367,6 +367,10 @@ export function useDataGridData(object: OpenObject) {
 
   const handleSaveBatch = async () => {
     if (!result) return;
+    if ((dirtyCells.size > 0 || stagedDeletions.size > 0) && columns.filter((c) => c.is_pk).length > 1) {
+      toast(t("gridUpdateCompositePk"), "error");
+      return;
+    }
     if ((dirtyCells.size > 0 || stagedDeletions.size > 0) && !primaryKey) {
       toast(t("gridUpdateNoPk"), "error");
       return;

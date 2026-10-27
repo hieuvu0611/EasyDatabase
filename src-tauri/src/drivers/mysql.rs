@@ -13,6 +13,35 @@ use crate::model::{
     QueryResult, RefactorPreview, SchemaInfo, StatementLog, TableInfo, TableSchemaInfo,
 };
 
+async fn describe_table_on_connection(
+    conn: &mut sqlx::MySqlConnection,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, AppError> {
+    let rows = sqlx::query(
+        "SELECT column_name, column_type, is_nullable, column_key \
+             FROM information_schema.columns \
+             WHERE table_schema = DATABASE() AND table_name = ? \
+             ORDER BY ordinal_position",
+    )
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let name = row_string(&row, 0)?;
+            let data_type = row_string(&row, 1)?;
+            let nullable = row_string(&row, 2)?;
+            let key = row_string(&row, 3)?;
+            Ok(ColumnInfo {
+                name,
+                data_type,
+                nullable: nullable.eq_ignore_ascii_case("YES"),
+                is_pk: key.eq_ignore_ascii_case("PRI"),
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MySqlColumnType {
     Bool,
@@ -743,29 +772,8 @@ impl Driver for MysqlDriver {
     }
 
     async fn describe_table(&self, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
-        let rows = sqlx::query(
-            "SELECT column_name, column_type, is_nullable, column_key \
-             FROM information_schema.columns \
-             WHERE table_schema = DATABASE() AND table_name = ? \
-             ORDER BY ordinal_position",
-        )
-        .bind(table)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.into_iter()
-            .map(|row| {
-                let name = row_string(&row, 0)?;
-                let data_type = row_string(&row, 1)?;
-                let nullable = row_string(&row, 2)?;
-                let key = row_string(&row, 3)?;
-                Ok(ColumnInfo {
-                    name,
-                    data_type,
-                    nullable: nullable.eq_ignore_ascii_case("YES"),
-                    is_pk: key.eq_ignore_ascii_case("PRI"),
-                })
-            })
-            .collect()
+        let mut conn = self.pool.acquire().await?;
+        describe_table_on_connection(&mut conn, table).await
     }
 
     async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
@@ -1102,6 +1110,12 @@ impl Driver for MysqlDriver {
         &self,
         input: crate::model::UpdateRowInput,
     ) -> Result<QueryResult, AppError> {
+        let mut conn = self.pool.acquire().await?;
+        super::row_identity::validate_single_primary_key(
+            &input.table,
+            &describe_table_on_connection(&mut conn, &input.table).await?,
+            [&input.pk_column],
+        )?;
         let table = &input.table;
         let pk_column = &input.pk_column;
         let pk_value = &input.pk_value;
@@ -1133,7 +1147,7 @@ impl Driver for MysqlDriver {
         }
         query = bind_mysql_value(query, pk_value);
 
-        let result = query.execute(&self.pool).await?;
+        let result = query.execute(&mut *conn).await?;
 
         Ok(QueryResult {
             columns: vec![],
@@ -1147,6 +1161,12 @@ impl Driver for MysqlDriver {
         &self,
         input: crate::model::DeleteRowInput,
     ) -> Result<QueryResult, AppError> {
+        let mut conn = self.pool.acquire().await?;
+        super::row_identity::validate_single_primary_key(
+            &input.table,
+            &describe_table_on_connection(&mut conn, &input.table).await?,
+            [&input.pk_column],
+        )?;
         let table = &input.table;
         let pk_column = &input.pk_column;
         let pk_value = &input.pk_value;
@@ -1161,7 +1181,7 @@ impl Driver for MysqlDriver {
         let mut query = sqlx::query(&sql);
         query = bind_mysql_value(query, pk_value);
 
-        let result = query.execute(&self.pool).await?;
+        let result = query.execute(&mut *conn).await?;
 
         Ok(QueryResult {
             columns: vec![],
@@ -1173,6 +1193,17 @@ impl Driver for MysqlDriver {
 
     async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
         let mut tx = self.pool.begin().await?;
+        if !input.updates.is_empty() || !input.deletes.is_empty() {
+            super::row_identity::validate_single_primary_key(
+                &input.table,
+                &describe_table_on_connection(&mut tx, &input.table).await?,
+                input
+                    .updates
+                    .iter()
+                    .map(|row| &row.pk_column)
+                    .chain(input.deletes.iter().map(|row| &row.pk_column)),
+            )?;
+        }
         let mut total_affected = 0;
 
         let table_quoted = format!("`{}`", input.table.replace('`', "``"));
