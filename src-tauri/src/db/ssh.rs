@@ -1,3 +1,5 @@
+use hmac::{Hmac, Mac};
+use russh::keys::ssh_key::known_hosts::{HostPatterns, KnownHosts};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +21,59 @@ impl std::fmt::Display for SshClientError {
 impl From<russh::Error> for SshClientError {
     fn from(error: russh::Error) -> Self {
         Self(error.to_string())
+    }
+}
+
+fn matches_pattern(pattern: &str, hostname: &str) -> bool {
+    let pattern = pattern.as_bytes();
+    let hostname = hostname.as_bytes();
+    let (mut p, mut h, mut star, mut retry) = (0, 0, None, 0);
+    while h < hostname.len() {
+        if p < pattern.len()
+            && (pattern[p] == b'?' || pattern[p].eq_ignore_ascii_case(&hostname[h]))
+        {
+            p += 1;
+            h += 1;
+        } else if p < pattern.len() && pattern[p] == b'*' {
+            star = Some(p);
+            p += 1;
+            retry = h;
+        } else if let Some(star_pos) = star {
+            retry += 1;
+            h = retry;
+            p = star_pos + 1;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == b'*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+fn matches_host(patterns: &HostPatterns, host: &str) -> bool {
+    match patterns {
+        HostPatterns::Patterns(patterns) => {
+            let mut matched = false;
+            for pattern in patterns {
+                if let Some(negative) = pattern.strip_prefix('!') {
+                    if matches_pattern(negative, host) {
+                        return false;
+                    }
+                } else if matches_pattern(pattern, host) {
+                    matched = true;
+                }
+            }
+            matched
+        }
+        HostPatterns::HashedName { salt, hash } => {
+            let Ok(mut mac) = Hmac::<sha1::Sha1>::new_from_slice(salt) else {
+                return false;
+            };
+            mac.update(host.as_bytes());
+            mac.verify_slice(hash).is_ok()
+        }
     }
 }
 
@@ -48,16 +103,42 @@ fn verify_host_key(
             "SSH host certificates are not supported for host key verification".into(),
         ));
     };
-    match russh::keys::check_known_hosts_path(host, port, key, known_hosts) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(SshClientError(format!(
-            "SSH host key for {host}:{port} is not trusted; verify and add it to {}",
-            known_hosts.display()
-        ))),
-        Err(e) => Err(SshClientError(format!(
-            "SSH host key verification failed for {host}:{port}: {e}"
-        ))),
+    let host_pattern = if port == 22 {
+        host.to_owned()
+    } else {
+        format!("[{host}]:{port}")
+    };
+    let mut trusted = false;
+    let mut known_algorithm = false;
+    for entry in KnownHosts::new(&contents) {
+        let entry = entry.map_err(|e| {
+            SshClientError(format!(
+                "Cannot parse SSH known_hosts {}: {e}",
+                known_hosts.display()
+            ))
+        })?;
+        if matches_host(entry.host_patterns(), &host_pattern) {
+            if entry.public_key().key_data() == key.key_data() {
+                trusted = true;
+            }
+            if entry.public_key().algorithm() == key.algorithm() {
+                known_algorithm = true;
+            }
+        }
     }
+    if trusted {
+        return Ok(());
+    }
+    if known_algorithm {
+        return Err(SshClientError(format!(
+            "SSH host key changed for {host}:{port}; verify the server and {}",
+            known_hosts.display()
+        )));
+    }
+    Err(SshClientError(format!(
+        "SSH host key for {host}:{port} is not trusted; verify and add it to {}",
+        known_hosts.display()
+    )))
 }
 
 struct ClientHandler {
@@ -342,6 +423,21 @@ mod tests {
         assert!(verify_host_key("localhost", 2222, &known, &path).is_ok());
         assert!(verify_host_key("localhost", 22, &known, &path).is_err());
         assert!(verify_host_key("localhost", 2222, &changed, &path).is_err());
+        std::fs::write(&path, format!("[localhost]:2222 ssh-ed25519 {key_b}\n[localhost]:2222 ssh-ed25519 {key_a} comment\n"))?;
+        assert!(verify_host_key("localhost", 2222, &known, &path).is_ok());
+        std::fs::write(
+            &path,
+            format!("*.example.com,!blocked.example.com ssh-ed25519 {key_a}\n"),
+        )?;
+        assert!(verify_host_key("db.example.com", 22, &known, &path).is_ok());
+        assert!(verify_host_key("blocked.example.com", 22, &known, &path).is_err());
+        std::fs::write(&path, "|1|O33ESRMWPVkMYIwJ1Uw+n877jTo=|nuuC5vEqXlEZ/8BXQR7m619W6Ak= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILIG2T/B0l0gaqj3puu510tu9N1OkQ4znY3LYuEm5zCF\n")?;
+        let hashed =
+            russh::keys::PublicKeyOrCertificate::from(russh::keys::parse_public_key_base64(
+                "AAAAC3NzaC1lZDI1NTE5AAAAILIG2T/B0l0gaqj3puu510tu9N1OkQ4znY3LYuEm5zCF",
+            )?);
+        assert!(verify_host_key("example.com", 22, &hashed, &path).is_ok());
+        assert!(verify_host_key("other.example.com", 22, &hashed, &path).is_err());
         std::fs::write(&path, format!("@revoked [localhost]:2222 ssh-ed25519 {key_a}\n[localhost]:2222 ssh-ed25519 {key_a}\n"))?;
         assert!(verify_host_key("localhost", 2222, &known, &path).is_err());
         std::fs::remove_file(path)?;
