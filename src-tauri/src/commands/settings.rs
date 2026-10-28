@@ -595,12 +595,16 @@ fn synthesize_legacy_models(ai: &mut AiConfig) {
     }
 }
 
-fn load_settings_sync() -> Result<Settings, AppError> {
+fn load_settings_unresolved_sync() -> Result<Settings, AppError> {
     let path = settings_path()?;
-    let mut settings = if !path.exists() {
+    load_settings_unresolved_from(&path)
+}
+
+fn load_settings_unresolved_from(path: &std::path::Path) -> Result<Settings, AppError> {
+    let settings = if !path.exists() {
         Settings::default()
     } else {
-        let raw = fs::read_to_string(&path).map_err(|e| AppError::new(e.to_string()))?;
+        let raw = fs::read_to_string(path).map_err(|e| AppError::new(e.to_string()))?;
         let parsed: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|e| AppError::new(format!("Cannot parse settings: {e}")))?;
         let mut s: Settings = serde_json::from_value(parsed.clone())
@@ -651,6 +655,11 @@ fn load_settings_sync() -> Result<Settings, AppError> {
         s
     };
 
+    Ok(settings)
+}
+
+fn load_settings_sync() -> Result<Settings, AppError> {
+    let mut settings = load_settings_unresolved_sync()?;
     resolve_stored_secret(&mut settings.ai.claude_api_key, "claude_api_key")?;
     resolve_stored_secret(&mut settings.ai.openai_api_key, "openai_api_key")?;
 
@@ -667,7 +676,76 @@ fn load_settings_sync() -> Result<Settings, AppError> {
 }
 
 pub async fn load_settings_internal() -> Result<Settings, AppError> {
-    load_settings_sync()
+    let mut settings = load_settings_unresolved_sync()?;
+    if settings.ai.models.is_empty() {
+        synthesize_legacy_models(&mut settings.ai);
+    }
+    Ok(settings)
+}
+
+fn resolve_selected_ai_secret(
+    settings: &mut Settings,
+    profile_id: &str,
+    provider: &str,
+) -> Result<(), AppError> {
+    resolve_selected_ai_secret_with(settings, profile_id, provider, &|account| {
+        keyring::Entry::new("easydatabase", account)
+            .and_then(|entry| entry.get_password())
+            .map_err(|_| AppError::new("Cannot read an AI credential from the system keychain"))
+    })
+}
+
+fn resolve_selected_ai_secret_with(
+    settings: &mut Settings,
+    profile_id: &str,
+    provider: &str,
+    read: &impl Fn(&str) -> Result<String, AppError>,
+) -> Result<(), AppError> {
+    if let Some(profile) = settings.ai.models.iter_mut().find(|p| p.id == profile_id) {
+        if !profile.api_key.trim().is_empty() {
+            return resolve_stored_secret_with(
+                &mut profile.api_key,
+                &format!("ai_model_key_{}", profile.id),
+                read,
+            );
+        }
+    }
+    match provider {
+        "openai" => {
+            resolve_stored_secret_with(&mut settings.ai.openai_api_key, "openai_api_key", read)
+        }
+        "claude-api" => {
+            resolve_stored_secret_with(&mut settings.ai.claude_api_key, "claude_api_key", read)
+        }
+        _ => Ok(()),
+    }
+}
+
+pub async fn load_ai_settings(model_id: Option<&str>, agent: bool) -> Result<Settings, AppError> {
+    let _guard = crate::credentials::lock_config()?;
+    let mut settings = load_settings_unresolved_sync()?;
+    let chosen = model_id.or({
+        if agent {
+            settings.ai.agent_model_id.as_deref()
+        } else {
+            None
+        }
+    });
+    let target = crate::commands::ai::resolve_ai_target(&settings, chosen);
+    if target.provider != "ollama" && !target.api_key.is_empty() {
+        resolve_selected_ai_secret(&mut settings, &target.profile_id, &target.provider)?;
+    }
+    Ok(settings)
+}
+
+pub async fn load_ai_provider_settings(
+    profile_id: Option<&str>,
+    provider: &str,
+) -> Result<Settings, AppError> {
+    let _guard = crate::credentials::lock_config()?;
+    let mut settings = load_settings_unresolved_sync()?;
+    resolve_selected_ai_secret(&mut settings, profile_id.unwrap_or(""), provider)?;
+    Ok(settings)
 }
 
 fn store_ai_secret_with(
@@ -676,14 +754,22 @@ fn store_ai_secret_with(
     stored: &str,
     store: &impl Fn(&str) -> Result<String, AppError>,
 ) -> Result<String, AppError> {
-    if value == "KEYCHAIN_STORED" && existing.is_empty() {
-        return Err(AppError::new("Saved AI credential was not found"));
+    if value == "KEYCHAIN_STORED" {
+        if stored == "KEYCHAIN_STORED" || crate::credentials::is_reference(stored) {
+            return Ok(stored.to_string());
+        }
+        if existing.is_empty()
+            || existing == "KEYCHAIN_STORED"
+            || crate::credentials::is_reference(existing)
+        {
+            return Err(AppError::new("Saved AI credential was not found"));
+        }
+        let mut legacy = existing.to_string();
+        resolve_stored_secret_with(&mut legacy, "", |_| {
+            Err(AppError::new("Saved AI credential was not found"))
+        })?;
+        return store(&legacy);
     }
-    let value = if value == "KEYCHAIN_STORED" {
-        existing
-    } else {
-        value
-    };
     if value == existing
         && (stored == "KEYCHAIN_STORED" || crate::credentials::is_reference(stored))
     {
@@ -718,6 +804,19 @@ fn ai_references(settings: &Settings) -> Vec<String> {
     ];
     values.extend(settings.ai.models.iter().map(|model| model.api_key.clone()));
     values
+}
+
+fn uses_synthesized_legacy_key(profile: &AiModelProfile, stored: &Settings) -> bool {
+    if profile.api_key != "KEYCHAIN_STORED"
+        || stored.ai.models.iter().any(|item| item.id == profile.id)
+    {
+        return false;
+    }
+    match (profile.id.as_str(), profile.provider.as_str()) {
+        ("legacy-openai", "openai") => !stored.ai.openai_api_key.is_empty(),
+        ("legacy-claude", "claude-api") => !stored.ai.claude_api_key.is_empty(),
+        _ => false,
+    }
 }
 
 fn remove_old_legacy_ai(stored: &Settings, current: &Settings) -> Result<(), AppError> {
@@ -771,15 +870,18 @@ fn has_legacy_ai_secret(raw: &serde_json::Value) -> bool {
 #[tauri::command]
 pub async fn load_settings() -> Result<Settings, AppError> {
     let _guard = crate::credentials::lock_config()?;
-    let mut settings = load_settings_sync()?;
+    let mut settings = load_settings_unresolved_sync()?;
     let path = settings_path()?;
     if path.exists() {
         let raw = fs::read_to_string(&path).map_err(|e| AppError::new(e.to_string()))?;
         let value: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|e| AppError::new(format!("Cannot parse settings: {e}")))?;
         if has_legacy_ai_secret(&value) {
-            return save_settings_locked(settings);
+            return save_settings_locked(load_settings_sync()?);
         }
+    }
+    if settings.ai.models.is_empty() {
+        synthesize_legacy_models(&mut settings.ai);
     }
     mask_ai_secrets(&mut settings);
     Ok(settings)
@@ -793,27 +895,17 @@ pub async fn save_settings(settings: Settings) -> Result<Settings, AppError> {
 
 fn save_settings_locked(mut settings: Settings) -> Result<Settings, AppError> {
     let path = settings_path()?;
-    let existing = load_settings_sync()?;
-    let stored: Settings = if path.exists() {
-        let raw = fs::read_to_string(&path).map_err(|e| AppError::new(e.to_string()))?;
-        serde_json::from_str(&raw)
-            .map_err(|e| AppError::new(format!("Cannot parse settings: {e}")))?
-    } else {
-        Settings::default()
-    };
+    let mut existing = load_settings_unresolved_sync()?;
+    if existing.ai.models.is_empty() {
+        synthesize_legacy_models(&mut existing.ai);
+    }
+    let stored = load_settings_unresolved_from(&path)?;
 
     // Sync legacy fields from default_model_id profile if legacy fields are empty
     if let Some(ref def_id) = settings.ai.default_model_id {
         if let Some(def_profile) = settings.ai.models.iter().find(|m| &m.id == def_id) {
             let resolved_def_key = if def_profile.api_key == "KEYCHAIN_STORED" {
-                existing
-                    .ai
-                    .models
-                    .iter()
-                    .find(|m| m.id == def_profile.id)
-                    .map(|m| m.api_key.as_str())
-                    .unwrap_or("")
-                    .to_string()
+                String::new()
             } else {
                 def_profile.api_key.clone()
             };
@@ -864,6 +956,10 @@ fn save_settings_locked(mut settings: Settings) -> Result<Settings, AppError> {
         &store,
     )?;
     for profile in &mut settings.ai.models {
+        if uses_synthesized_legacy_key(profile, &stored) {
+            profile.api_key.clear();
+            continue;
+        }
         let old = existing
             .ai
             .models
@@ -900,6 +996,67 @@ pub async fn save_to_file(path: String, content: String) -> Result<(), AppError>
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrelated_settings_load_without_reading_ai_keychain() {
+        let dir = std::env::temp_dir().join(format!("ed-settings-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"mcp_read_only":true,"backup":{"s3":{"region":"test","bucket":"example"}},"ai":{"openai_api_key":"KEYCHAIN_STORED"}}"#).unwrap();
+        let settings = load_settings_unresolved_from(&path).unwrap();
+        assert!(settings.mcp_read_only);
+        assert_eq!(settings.backup.s3.unwrap().bucket, "example");
+        assert_eq!(settings.ai.openai_api_key, "KEYCHAIN_STORED");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn selected_ai_key_does_not_read_unrelated_credentials() {
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "mcp_read_only": true,
+            "backup": {"s3": {"region": "test", "bucket": "example"}},
+            "ai": {"openai_api_key": "KEYCHAIN_STORED", "claude_api_key": "KEYCHAIN_STORED"}
+        }))
+        .unwrap();
+        assert!(settings.mcp_read_only);
+        assert!(settings.backup.s3.is_some());
+        resolve_selected_ai_secret_with(&mut settings, "", "openai", &|account| {
+            if account == "openai_api_key" {
+                Ok("openai-secret".into())
+            } else {
+                Err(AppError::new("unrelated key unavailable"))
+            }
+        })
+        .unwrap();
+        assert_eq!(settings.ai.openai_api_key, "openai-secret");
+        assert_eq!(settings.ai.claude_api_key, "KEYCHAIN_STORED");
+        assert!(
+            resolve_selected_ai_secret_with(&mut settings, "", "claude-api", &|_| Err(
+                AppError::new("key unavailable")
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn synthesized_legacy_profile_can_keep_using_the_legacy_key() {
+        let mut stored = Settings::default();
+        stored.ai.openai_api_key = "KEYCHAIN_STORED".into();
+        let mut ai = stored.ai.clone();
+        synthesize_legacy_models(&mut ai);
+        let profile = ai.models.iter().find(|p| p.id == "legacy-openai").unwrap();
+        assert!(uses_synthesized_legacy_key(profile, &stored));
+        assert_eq!(
+            store_ai_secret_with(
+                "KEYCHAIN_STORED",
+                "KEYCHAIN_STORED",
+                "KEYCHAIN_STORED",
+                &|_| Err(AppError::new("unavailable"))
+            )
+            .unwrap(),
+            "KEYCHAIN_STORED"
+        );
+    }
 
     #[test]
     fn detects_legacy_ai_credentials_but_not_keychain_references() {

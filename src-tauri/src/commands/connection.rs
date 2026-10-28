@@ -58,6 +58,7 @@ fn retrieve_secret(key_id: &str, incoming: &str) -> Result<String, AppError> {
     };
 
     if incoming == "KEYCHAIN_STORED" {
+        let _guard = crate::credentials::lock_config()?;
         let path = config_path()?;
         let raw = fs::read_to_string(&path)
             .map_err(|_| AppError::new("Cannot read saved connection credentials"))?;
@@ -212,6 +213,12 @@ fn secure_connection(
     migrate: bool,
     store: &impl Fn(&str) -> Result<String, AppError>,
 ) -> Result<(), AppError> {
+    // Older PostgreSQL/MySQL forms carried this unused MongoDB default.
+    if matches!(config.db_type.as_str(), "postgres" | "mysql")
+        && config.connection_string == "mongodb://localhost:27017"
+    {
+        config.connection_string.clear();
+    }
     config.password = stage_secret_with(
         &config.password,
         existing.map(|c| c.password.as_str()),
@@ -626,6 +633,22 @@ mod tests {
     }
 
     #[test]
+    fn ignores_unused_legacy_mongodb_default_without_accessing_keychain() {
+        for engine in ["postgres", "mysql"] {
+            let mut config = test_config();
+            config.db_type = engine.into();
+            config.password.clear();
+            config.connection_string = "mongodb://localhost:27017".into();
+            let existing = config.clone();
+            secure_connection(&mut config, Some(&existing), true, &|_| {
+                Err(AppError::new("keychain unavailable"))
+            })
+            .unwrap();
+            assert!(config.connection_string.is_empty());
+        }
+    }
+
+    #[test]
     fn stages_legacy_secrets_and_preserves_original_on_failure() {
         let mut original = test_config();
         original.password = "HEX:7465737470617373".into();
@@ -721,6 +744,30 @@ mod tests {
         // Load again - should be empty
         let loaded = load_saved_connections().await.expect("load should succeed");
         assert_eq!(loaded.len(), 0);
+
+        let mut legacy = test_config();
+        legacy.password = "HEX:7465737470617373".into();
+        fs::write(
+            test_dir.join("connections.json"),
+            serde_json::to_string(&vec![legacy]).unwrap(),
+        )
+        .unwrap();
+        let guard = crate::credentials::lock_config().unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            result_tx
+                .send(retrieve_secret("test-id-1", "KEYCHAIN_STORED"))
+                .unwrap();
+        });
+        started_rx.recv().unwrap();
+        assert!(result_rx
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .is_err());
+        drop(guard);
+        assert_eq!(result_rx.recv().unwrap().unwrap(), "testpass");
+        reader.join().unwrap();
 
         // Clean up
         let _ = fs::remove_file(test_dir.join("connections.json"));

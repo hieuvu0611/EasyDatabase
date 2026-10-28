@@ -34,7 +34,7 @@ function makeNew(): ConnectionConfig {
     id: crypto.randomUUID(), name: "", db_type: "postgres",
     host: "localhost", port: DEFAULT_PORTS.postgres,
     database: "", username: "", password: "",
-    connection_string: "mongodb://localhost:27017",
+    connection_string: "",
     advanced: {
       auto_commit: true,
       read_only: false,
