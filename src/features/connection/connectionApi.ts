@@ -1,11 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnectionConfig, ConnectionMeta } from "../../shared/types";
+import { useConnectionStore } from "./connectionStore";
 
-export const loadSavedConnections = () =>
-  invoke<ConnectionConfig[]>("load_saved_connections");
+export const loadSavedConnections = async () => {
+  const result = await invoke<{ connections: ConnectionConfig[]; migration_deferred: boolean }>("load_saved_connections_with_status");
+  useConnectionStore.getState().setCredentialMigrationDeferred(result.migration_deferred);
+  return result.connections;
+};
 
-export const saveConnection = (config: ConnectionConfig) =>
-  invoke<ConnectionConfig>("save_connection", { config });
+export const saveConnection = async (config: ConnectionConfig) => {
+  const result = await invoke<{ connection: ConnectionConfig; migration_deferred: boolean }>("save_connection_with_status", { config });
+  if (result.migration_deferred) useConnectionStore.getState().setCredentialMigrationDeferred(true);
+  return result.connection;
+};
 
 export const deleteSavedConnection = (id: string) =>
   invoke<void>("delete_saved_connection", { id });

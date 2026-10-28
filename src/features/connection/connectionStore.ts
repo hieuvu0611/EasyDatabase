@@ -5,6 +5,8 @@ interface ConnectionStore {
   savedConnections: ConnectionConfig[];
   activeConnections: ConnectionMeta[];
   activeConnectionId: string | null;
+  credentialMigrationDeferred: boolean;
+  setCredentialMigrationDeferred: (deferred: boolean) => void;
 
   setSavedConnections: (configs: ConnectionConfig[]) => void;
   upsertSavedConnection: (config: ConnectionConfig) => void;
@@ -19,6 +21,8 @@ export const useConnectionStore = create<ConnectionStore>((set) => ({
   savedConnections: [],
   activeConnections: [],
   activeConnectionId: null,
+  credentialMigrationDeferred: false,
+  setCredentialMigrationDeferred: (deferred) => set({ credentialMigrationDeferred: deferred }),
 
   setSavedConnections: (configs) => set({ savedConnections: configs }),
 

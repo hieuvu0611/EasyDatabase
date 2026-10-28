@@ -146,7 +146,7 @@ export const DEFAULT_SETTINGS: Settings = {
     max_rows_in_memory: 5000,
   },
   security: {
-    use_keyring: false,
+    use_keyring: true,
   },
   ai: {
     backend: "openai",

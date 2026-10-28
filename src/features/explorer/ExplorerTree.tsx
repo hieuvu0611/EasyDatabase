@@ -18,6 +18,7 @@ import { useBackupStore } from "../../stores/backupStore";
 import { Alert, ConfirmDialog, ListRow, MenuButton, SearchField, SectionLabel, Sidebar, PanelHeader, type MenuEntry } from "../../shared/ds";
 import { ExplorerConnectionNode } from "./ExplorerConnectionNode";
 import { ExplorerEmptyState } from "./ExplorerEmptyState";
+import { CredentialMigrationAlert } from "./CredentialMigrationAlert";
 import { useExplorerGroups } from "./useExplorerGroups";
 import { buildClearQuery, buildDropQuery, hasDatabaseLevel } from "./explorerQueries";
 import type { ExplorerActions } from "./explorerTypes";
@@ -53,6 +54,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
+  const credentialMigrationDeferred = useConnectionStore((s) => s.credentialMigrationDeferred);
   const [tables, setTables] = useState<Record<string, TableInfo[]>>({});
   const [tablesBusy, setTablesBusy] = useState<string | null>(null);
   // Databases per connection (Mongo/Redis/Postgres schemas); their tables live in `tables` under "connId:db".
@@ -411,6 +413,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
       )}
 
       <div role="tree" aria-label={t("exConnectionsTitle")} className="flex-1 overflow-y-auto min-h-0">
+        <CredentialMigrationAlert deferred={credentialMigrationDeferred} />
         {loadError && <Alert tone="destructive" compact title={t("exLoadFailedTitle")} details={loadError} />}
         {!loadError && savedConnections.length === 0 && (
           <ExplorerEmptyState hasActiveConnection={Boolean(firstActive)} onNewConnection={onNewConnection} onOpenConsole={openFirstConsole} onOpenPalette={onOpenPalette} />

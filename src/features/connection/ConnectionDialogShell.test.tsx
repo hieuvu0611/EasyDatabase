@@ -8,6 +8,7 @@ vi.mock("./connectionApi", () => ({
 }));
 
 import { ConnectionDialogShell } from "./ConnectionDialogShell";
+import { testConnection } from "./connectionApi";
 
 describe("ConnectionDialogShell", () => {
   it("lists every engine and disables Save until the form is valid", () => {
@@ -36,5 +37,6 @@ describe("ConnectionDialogShell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
 
     expect(await screen.findByText(/Connected successfully in \d+ ms/)).toBeInTheDocument();
+    expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({ connection_string: "" }));
   });
 });

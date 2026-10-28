@@ -7,7 +7,9 @@ use super::ai_tools::{
     claude_native_messages, claude_tools, mark_invalid_calls, openai_native_messages, openai_tools,
     supports_native_tools, text_messages, trim_to_valid_start,
 };
-use super::settings::{load_settings_internal, AiModelProfile, Settings};
+use super::settings::{
+    load_ai_provider_settings, load_ai_settings, load_settings_internal, AiModelProfile, Settings,
+};
 use crate::error::AppError;
 
 // ── Multi-turn Agent Chat DTOs ────────────────────────────────────────────────
@@ -820,7 +822,7 @@ fn sql_explain_prompt(schema_context: &str) -> String {
 /// schema_context: compact string of table/column metadata. Never include row data.
 #[tauri::command]
 pub async fn generate_sql(prompt: String, schema_context: String) -> Result<String, AppError> {
-    let settings = load_settings_internal().await?;
+    let settings = load_ai_settings(None, false).await?;
     let system = sql_generation_prompt(&schema_context);
     let raw = call_ai(&settings, &system, &prompt).await?;
 
@@ -831,7 +833,7 @@ pub async fn generate_sql(prompt: String, schema_context: String) -> Result<Stri
 /// Explain a SQL query in plain language and suggest optimizations.
 #[tauri::command]
 pub async fn explain_sql(sql: String, schema_context: String) -> Result<String, AppError> {
-    let settings = load_settings_internal().await?;
+    let settings = load_ai_settings(None, false).await?;
     let system = sql_explain_prompt(&schema_context);
     let user_prompt = format!("Explain this SQL query:\n\n{sql}");
     call_ai(&settings, &system, &user_prompt).await
@@ -846,7 +848,7 @@ pub async fn generate_filters(
     columns_json: String,
     is_mongo: Option<bool>,
 ) -> Result<String, AppError> {
-    let settings = load_settings_internal().await?;
+    let settings = load_ai_settings(None, false).await?;
 
     let system = if is_mongo.unwrap_or(false) {
         format!(
@@ -895,7 +897,7 @@ pub async fn generate_filters(
 /// Returns only the completion — not a repetition of `partial_sql`.
 #[tauri::command]
 pub async fn complete_sql(partial_sql: String, schema_context: String) -> Result<String, AppError> {
-    let settings = load_settings_internal().await?;
+    let settings = load_ai_settings(None, false).await?;
     let system = format!(
         "You are a SQL autocomplete engine for PostgreSQL.\n\
          Database schema:\n{schema_context}\n\n\
@@ -930,7 +932,7 @@ pub async fn fix_sql_error(
     error: String,
     schema_context: String,
 ) -> Result<String, AppError> {
-    let settings = load_settings_internal().await?;
+    let settings = load_ai_settings(None, false).await?;
     let system = sql_fix_prompt(&schema_context);
     let user_prompt =
         format!("SQL Query:\n{sql}\n\nError Message:\n{error}\n\nPlease fix the SQL query.");
@@ -1112,7 +1114,7 @@ pub async fn ai_arrange_er_layout(
     schema_json: String,
     custom_prompt: Option<String>,
 ) -> Result<String, AppError> {
-    let settings = load_settings_internal().await?;
+    let settings = load_ai_settings(None, false).await?;
     let (system, user_prompt) =
         build_er_layout_prompts(&settings.language, &schema_json, custom_prompt.as_deref());
     let ai_res = call_ai_detailed(&settings, &system, &user_prompt).await?;
@@ -1422,7 +1424,7 @@ pub async fn agent_chat(
     let start_idx = cleaned.len().saturating_sub(MAX_AGENT_MESSAGES);
     let capped_messages = trim_to_valid_start(&cleaned[start_idx..]);
 
-    let settings = load_settings_internal().await?;
+    let settings = load_ai_settings(model_id.as_deref(), true).await?;
     let preferred_model = model_id
         .as_deref()
         .map(str::trim)
@@ -1537,7 +1539,14 @@ pub async fn fetch_provider_models(
     let mut resolved_base = base_url.trim().to_string();
 
     if resolved_key.is_empty() || resolved_key == "KEYCHAIN_STORED" || resolved_base.is_empty() {
-        if let Ok(settings) = load_settings_internal().await {
+        {
+            let settings = if provider.trim() != "ollama"
+                && (resolved_key.is_empty() || resolved_key == "KEYCHAIN_STORED")
+            {
+                load_ai_provider_settings(profile_id.as_deref(), &provider).await?
+            } else {
+                load_settings_internal().await?
+            };
             if let Some(pid) = profile_id
                 .as_deref()
                 .map(str::trim)
@@ -1733,19 +1742,29 @@ pub async fn fetch_provider_models(
 }
 
 /// Connectivity & latency check for a single `AiModelProfile`.
-#[tauri::command]
-pub async fn test_ai_model_profile(
-    mut profile: AiModelProfile,
-) -> Result<AiModelTestResult, AppError> {
-    let settings = load_settings_internal().await.unwrap_or_default();
+fn target_for_profile_test(settings: &Settings, mut profile: AiModelProfile) -> ResolvedAiTarget {
     if profile.api_key.trim().is_empty() || profile.api_key.trim() == "KEYCHAIN_STORED" {
-        if let Some(existing) = settings.ai.models.iter().find(|m| m.id == profile.id) {
-            if !existing.api_key.trim().is_empty() {
-                profile.api_key = existing.api_key.clone();
-            }
-        }
+        profile.api_key = settings
+            .ai
+            .models
+            .iter()
+            .find(|existing| existing.id == profile.id)
+            .map(|existing| existing.api_key.clone())
+            .filter(|key| key.trim() != "KEYCHAIN_STORED")
+            .unwrap_or_default();
     }
-    let target = target_from_profile(&settings, &profile);
+    target_from_profile(settings, &profile)
+}
+
+#[tauri::command]
+pub async fn test_ai_model_profile(profile: AiModelProfile) -> Result<AiModelTestResult, AppError> {
+    let settings =
+        if profile.api_key.trim().is_empty() || profile.api_key.trim() == "KEYCHAIN_STORED" {
+            load_ai_provider_settings(Some(&profile.id), &profile.provider).await?
+        } else {
+            load_settings_internal().await?
+        };
+    let target = target_for_profile_test(&settings, profile);
     let started = std::time::Instant::now();
     let messages = [AgentChatMessage {
         role: "user".to_string(),
@@ -1955,6 +1974,55 @@ mod tests {
         let dbg = format!("{override_target:?}");
         assert!(dbg.contains("<redacted>"));
         assert!(!dbg.contains("sk-ant-456"));
+    }
+
+    #[test]
+    fn testing_synthesized_legacy_profiles_uses_resolved_provider_key() {
+        let mut settings = Settings::default();
+        settings.ai.openai_api_key = "resolved-openai".into();
+        settings.ai.claude_api_key = "resolved-claude".into();
+        for (id, provider, expected) in [
+            ("legacy-openai", "openai", "resolved-openai"),
+            ("legacy-claude", "claude-api", "resolved-claude"),
+        ] {
+            let profile: AiModelProfile = serde_json::from_value(json!({
+                "id": id, "name": "Legacy", "provider": provider,
+                "model": "example", "api_key": "KEYCHAIN_STORED"
+            }))
+            .expect("legacy profile");
+            assert_eq!(
+                target_for_profile_test(&settings, profile).api_key,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn profile_test_respects_explicit_and_profile_keys_and_openai_endpoint_scope() {
+        let mut settings = Settings::default();
+        settings.ai.openai_api_key = "legacy-key".into();
+        let profile: AiModelProfile = serde_json::from_value(json!({
+            "id": "custom", "name": "Custom", "provider": "openai",
+            "model": "example", "base_url": "https://custom.example/v1",
+            "api_key": "KEYCHAIN_STORED"
+        }))
+        .expect("custom profile");
+        assert!(target_for_profile_test(&settings, profile.clone())
+            .api_key
+            .is_empty());
+        let mut persisted = profile.clone();
+        persisted.api_key = "profile-key".into();
+        settings.ai.models.push(persisted);
+        assert_eq!(
+            target_for_profile_test(&settings, profile.clone()).api_key,
+            "profile-key"
+        );
+        let mut explicit = profile;
+        explicit.api_key = "new-key".into();
+        assert_eq!(
+            target_for_profile_test(&settings, explicit).api_key,
+            "new-key"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@ mod checkpoint;
 mod cloud;
 mod commands;
 mod compare;
+mod credentials;
 mod db;
 mod drivers;
 mod error;
@@ -53,7 +54,9 @@ pub fn run() {
         .manage(app_state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::connection::save_connection,
+            commands::connection::save_connection_with_status,
             commands::connection::load_saved_connections,
+            commands::connection::load_saved_connections_with_status,
             commands::connection::delete_saved_connection,
             commands::connection::connect,
             commands::connection::test_connection,

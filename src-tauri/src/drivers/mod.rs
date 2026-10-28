@@ -1039,6 +1039,11 @@ fn append_query_param(url: &str, key: &str, value: &str) -> String {
     format!("{}{}{}={}", url, separator, key, percent_encode(value))
 }
 
+/// Whether connection setup consumes the configured URI instead of only its fields.
+pub(crate) fn uses_connection_string(engine: &str) -> bool {
+    !matches!(engine, "postgres" | "mysql")
+}
+
 /// The ONLY place that matches on engine type.
 pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppError> {
     match config.db_type.as_str() {
