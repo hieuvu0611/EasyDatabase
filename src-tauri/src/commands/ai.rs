@@ -1742,24 +1742,29 @@ pub async fn fetch_provider_models(
 }
 
 /// Connectivity & latency check for a single `AiModelProfile`.
+fn target_for_profile_test(settings: &Settings, mut profile: AiModelProfile) -> ResolvedAiTarget {
+    if profile.api_key.trim().is_empty() || profile.api_key.trim() == "KEYCHAIN_STORED" {
+        profile.api_key = settings
+            .ai
+            .models
+            .iter()
+            .find(|existing| existing.id == profile.id)
+            .map(|existing| existing.api_key.clone())
+            .filter(|key| key.trim() != "KEYCHAIN_STORED")
+            .unwrap_or_default();
+    }
+    target_from_profile(settings, &profile)
+}
+
 #[tauri::command]
-pub async fn test_ai_model_profile(
-    mut profile: AiModelProfile,
-) -> Result<AiModelTestResult, AppError> {
+pub async fn test_ai_model_profile(profile: AiModelProfile) -> Result<AiModelTestResult, AppError> {
     let settings =
         if profile.api_key.trim().is_empty() || profile.api_key.trim() == "KEYCHAIN_STORED" {
             load_ai_provider_settings(Some(&profile.id), &profile.provider).await?
         } else {
             load_settings_internal().await?
         };
-    if profile.api_key.trim().is_empty() || profile.api_key.trim() == "KEYCHAIN_STORED" {
-        if let Some(existing) = settings.ai.models.iter().find(|m| m.id == profile.id) {
-            if !existing.api_key.trim().is_empty() {
-                profile.api_key = existing.api_key.clone();
-            }
-        }
-    }
-    let target = target_from_profile(&settings, &profile);
+    let target = target_for_profile_test(&settings, profile);
     let started = std::time::Instant::now();
     let messages = [AgentChatMessage {
         role: "user".to_string(),
@@ -1969,6 +1974,55 @@ mod tests {
         let dbg = format!("{override_target:?}");
         assert!(dbg.contains("<redacted>"));
         assert!(!dbg.contains("sk-ant-456"));
+    }
+
+    #[test]
+    fn testing_synthesized_legacy_profiles_uses_resolved_provider_key() {
+        let mut settings = Settings::default();
+        settings.ai.openai_api_key = "resolved-openai".into();
+        settings.ai.claude_api_key = "resolved-claude".into();
+        for (id, provider, expected) in [
+            ("legacy-openai", "openai", "resolved-openai"),
+            ("legacy-claude", "claude-api", "resolved-claude"),
+        ] {
+            let profile: AiModelProfile = serde_json::from_value(json!({
+                "id": id, "name": "Legacy", "provider": provider,
+                "model": "example", "api_key": "KEYCHAIN_STORED"
+            }))
+            .expect("legacy profile");
+            assert_eq!(
+                target_for_profile_test(&settings, profile).api_key,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn profile_test_respects_explicit_and_profile_keys_and_openai_endpoint_scope() {
+        let mut settings = Settings::default();
+        settings.ai.openai_api_key = "legacy-key".into();
+        let profile: AiModelProfile = serde_json::from_value(json!({
+            "id": "custom", "name": "Custom", "provider": "openai",
+            "model": "example", "base_url": "https://custom.example/v1",
+            "api_key": "KEYCHAIN_STORED"
+        }))
+        .expect("custom profile");
+        assert!(target_for_profile_test(&settings, profile.clone())
+            .api_key
+            .is_empty());
+        let mut persisted = profile.clone();
+        persisted.api_key = "profile-key".into();
+        settings.ai.models.push(persisted);
+        assert_eq!(
+            target_for_profile_test(&settings, profile.clone()).api_key,
+            "profile-key"
+        );
+        let mut explicit = profile;
+        explicit.api_key = "new-key".into();
+        assert_eq!(
+            target_for_profile_test(&settings, explicit).api_key,
+            "new-key"
+        );
     }
 
     #[test]
