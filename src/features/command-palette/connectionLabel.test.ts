@@ -16,4 +16,7 @@ describe("connectionHostLabel", () => {
     expect(connectionHostLabel({ ...base, connection_string: "mongodb+srv://cluster0.example.net/?x=1" })).toBe("cluster0.example.net");
     expect(connectionHostLabel(base)).toBe("localhost");
   });
+  it("uses host fields when the connection string is stored securely", () => {
+    expect(connectionHostLabel({ host: "db.local", port: 27017, connection_string: "KEYCHAIN_STORED" })).toBe("db.local:27017");
+  });
 });

@@ -98,7 +98,7 @@ export function ServerSection({ form, patch, uriInput, onUriChange }: ServerProp
       <section className="flex flex-col gap-3">
         <SectionLabel>{t("connSectionServer")}</SectionLabel>
         <FormField label={t("connStringLabel")} hint={t("connStringDesc")} required>
-          <Input mono value={form.connection_string} onChange={(e) => patch({ connection_string: e.target.value })} placeholder={URI_PLACEHOLDER.mongodb} {...TEXT_PROPS} />
+          <Input mono value={form.connection_string === "KEYCHAIN_STORED" ? "" : form.connection_string} onChange={(e) => patch({ connection_string: e.target.value })} placeholder={form.connection_string === "KEYCHAIN_STORED" ? t("connStringSavedPlaceholder") : URI_PLACEHOLDER.mongodb} {...TEXT_PROPS} />
         </FormField>
         <FormField label={t("databaseLabel")} optional>
           <Input value={form.database} onChange={(e) => patch({ database: e.target.value })} placeholder={t("databasePlaceholder")} {...TEXT_PROPS} />

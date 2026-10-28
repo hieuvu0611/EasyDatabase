@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "../stores/settingsStore";
 import { useSettingsStore } from "../stores/settingsStore";
+import { useToast } from "../shared/ui/Toast";
+import { useTranslation } from "./useTranslation";
 import {
   applyFontSettings,
   migrateFontFamilies,
@@ -68,6 +70,8 @@ export function handleAppZoomKeyDown(e: KeyboardEvent): boolean {
 
 export function useSettings() {
   const store = useSettingsStore();
+  const { toast } = useToast();
+  const { t } = useTranslation();
 
   const loadSettings = async () => {
     try {
@@ -78,6 +82,7 @@ export function useSettings() {
       // Still mark loaded so the app doesn't hang — but keep defaults
       store.setLoaded();
       console.warn("Settings load failed, using defaults:", e);
+      toast(`${t("settingsLoadFail")}: ${String(e)}`, "error");
     }
   };
 

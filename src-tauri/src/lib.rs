@@ -3,6 +3,7 @@ mod checkpoint;
 mod cloud;
 mod commands;
 mod compare;
+mod credentials;
 mod db;
 mod drivers;
 mod error;

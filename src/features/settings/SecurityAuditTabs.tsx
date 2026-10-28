@@ -1,5 +1,5 @@
 import type { Settings } from "../../stores/settingsStore";
-import { Alert, Switch } from "../../shared/ds";
+import { Alert } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { SettingsGroup, SettingsPage } from "./SettingsSection";
 
@@ -13,21 +13,15 @@ interface SecuritySettingsTabProps {
   ) => void;
 }
 
-export function SecuritySettingsTab({
-  draft,
-  setSecurity,
-}: SecuritySettingsTabProps) {
+export function SecuritySettingsTab(_props: SecuritySettingsTabProps) {
   const { t } = useTranslation();
 
   return (
     <SettingsPage title={t("securitySettingsTab")} description={t("stSecurityDesc")}>
       <SettingsGroup title={t("stCredentials")}>
-        <Switch
-          label={t("useSystemKeyringLabel")}
-          description={t("useSystemKeyringDesc")}
-          checked={draft.security.use_keyring}
-          onChange={(v) => setSecurity("use_keyring", v)}
-        />
+        <Alert tone="info" title={t("useSystemKeyringLabel")}>
+          {t("useSystemKeyringDesc")}
+        </Alert>
       </SettingsGroup>
       <SettingsGroup title={t("masterPasswordLabel")}>
         <Alert tone="info" title={t("comingSoonBadge")}>
