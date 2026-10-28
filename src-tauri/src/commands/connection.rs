@@ -1,3 +1,4 @@
+use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
 use tauri::State;
@@ -225,7 +226,8 @@ fn secure_connection(
     existing: Option<&ConnectionConfig>,
     migrate: bool,
     store: &impl Fn(&str) -> Result<String, AppError>,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
+    let mut deferred = false;
     // Older PostgreSQL/MySQL forms carried this unused MongoDB default.
     if !drivers::uses_connection_string(&config.db_type)
         && config.connection_string == "mongodb://localhost:27017"
@@ -238,12 +240,29 @@ fn secure_connection(
         migrate,
         store,
     )?;
-    config.connection_string = stage_secret_with(
-        &config.connection_string,
-        existing.map(|c| c.connection_string.as_str()),
-        migrate,
-        store,
-    )?;
+    let old_uri = existing.map(|c| c.connection_string.as_str());
+    let value = if config.connection_string == "KEYCHAIN_STORED" {
+        old_uri.ok_or_else(|| AppError::new("Saved connection credential was not found"))?
+    } else {
+        config.connection_string.as_str()
+    };
+    let legacy_unused = !drivers::uses_connection_string(&config.db_type)
+        && (migrate || config.connection_string == "KEYCHAIN_STORED")
+        && !value.is_empty()
+        && value != "KEYCHAIN_STORED"
+        && !crate::credentials::is_reference(value);
+    if legacy_unused {
+        match decode_connection_secret(value).and_then(|decoded| store(&decoded)) {
+            Ok(reference) => config.connection_string = reference,
+            Err(_) => {
+                config.connection_string = value.to_string();
+                deferred = true;
+            }
+        }
+    } else {
+        config.connection_string =
+            stage_secret_with(&config.connection_string, old_uri, migrate, store)?;
+    }
     if let Some(ssh) = &mut config.ssh_tunnel {
         let previous = existing.and_then(|c| c.ssh_tunnel.as_ref());
         if let Some(value) = &ssh.password {
@@ -263,7 +282,19 @@ fn secure_connection(
             )?);
         }
     }
-    Ok(())
+    Ok(deferred)
+}
+
+#[derive(Serialize)]
+pub struct SavedConnectionResult {
+    pub connection: ConnectionConfig,
+    pub migration_deferred: bool,
+}
+
+#[derive(Serialize)]
+pub struct SavedConnectionsResult {
+    pub connections: Vec<ConnectionConfig>,
+    pub migration_deferred: bool,
 }
 
 fn connection_references(config: &ConnectionConfig) -> Vec<String> {
@@ -309,14 +340,15 @@ fn load_connection_file(path: &std::path::Path) -> Result<Vec<ConnectionConfig>,
         .map_err(|e| AppError::new(format!("Cannot parse saved connections: {e}")))
 }
 
-#[tauri::command]
-pub async fn save_connection(mut config: ConnectionConfig) -> Result<ConnectionConfig, AppError> {
+fn save_connection_with_status_inner(
+    mut config: ConnectionConfig,
+) -> Result<SavedConnectionResult, AppError> {
     let _guard = crate::credentials::lock_config()?;
     let path = config_path()?;
     let mut configs = load_connection_file(&path)?;
     let existing = configs.iter().find(|c| c.id == config.id).cloned();
     let staged = crate::credentials::StagedCredentials::new();
-    secure_connection(&mut config, existing.as_ref(), false, &|value| {
+    let migration_deferred = secure_connection(&mut config, existing.as_ref(), false, &|value| {
         staged.store(value)
     })?;
     if let Some(previous) = configs.iter_mut().find(|c| c.id == config.id) {
@@ -335,18 +367,40 @@ pub async fn save_connection(mut config: ConnectionConfig) -> Result<ConnectionC
         remove_old_legacy_credentials(&existing, Some(&config))?;
     }
     mask_connection_secrets(&mut config);
-    Ok(config)
+    Ok(SavedConnectionResult {
+        connection: config,
+        migration_deferred,
+    })
 }
 
 #[tauri::command]
-pub async fn load_saved_connections() -> Result<Vec<ConnectionConfig>, AppError> {
+pub async fn save_connection_with_status(
+    config: ConnectionConfig,
+) -> Result<SavedConnectionResult, AppError> {
+    save_connection_with_status_inner(config)
+}
+
+#[tauri::command]
+pub async fn save_connection(config: ConnectionConfig) -> Result<ConnectionConfig, AppError> {
+    let result = save_connection_with_status_inner(config)?;
+    if result.migration_deferred {
+        eprintln!(
+            "An unused legacy connection URI remains unencrypted; keychain migration was deferred"
+        );
+    }
+    Ok(result.connection)
+}
+
+fn load_saved_connections_with_status_inner() -> Result<SavedConnectionsResult, AppError> {
     let _guard = crate::credentials::lock_config()?;
     let path = config_path()?;
     let mut configs = load_connection_file(&path)?;
     let old = configs.clone();
     let staged = crate::credentials::StagedCredentials::new();
+    let mut migration_deferred = false;
     for (config, previous) in configs.iter_mut().zip(&old) {
-        secure_connection(config, Some(previous), true, &|value| staged.store(value))?;
+        migration_deferred |=
+            secure_connection(config, Some(previous), true, &|value| staged.store(value))?;
     }
     let old_json = serde_json::to_string(&old).map_err(|e| AppError::new(e.to_string()))?;
     let new_json = serde_json::to_string(&configs).map_err(|e| AppError::new(e.to_string()))?;
@@ -359,7 +413,26 @@ pub async fn load_saved_connections() -> Result<Vec<ConnectionConfig>, AppError>
     for config in &mut configs {
         mask_connection_secrets(config);
     }
-    Ok(configs)
+    Ok(SavedConnectionsResult {
+        connections: configs,
+        migration_deferred,
+    })
+}
+
+#[tauri::command]
+pub async fn load_saved_connections_with_status() -> Result<SavedConnectionsResult, AppError> {
+    load_saved_connections_with_status_inner()
+}
+
+#[tauri::command]
+pub async fn load_saved_connections() -> Result<Vec<ConnectionConfig>, AppError> {
+    let result = load_saved_connections_with_status_inner()?;
+    if result.migration_deferred {
+        eprintln!(
+            "An unused legacy connection URI remains unencrypted; keychain migration was deferred"
+        );
+    }
+    Ok(result.connections)
 }
 
 #[tauri::command]
@@ -665,6 +738,7 @@ mod tests {
     #[test]
     fn stages_legacy_secrets_and_preserves_original_on_failure() {
         let mut original = test_config();
+        original.db_type = "mongodb".into();
         original.password = "HEX:7465737470617373".into();
         original.connection_string = "mongodb://user:secret@host/db".into();
         let mut candidate = original.clone();
@@ -693,6 +767,79 @@ mod tests {
             stage_secret_with("HEX:6162", None, false, &store).unwrap(),
             "stored:HEX:6162"
         );
+    }
+
+    #[test]
+    fn unused_legacy_uri_is_preserved_and_reported_until_keychain_recovers() {
+        let mut original = test_config();
+        original.password.clear();
+        original.connection_string = "postgres://user:secret@host/db".into();
+        let mut candidate = original.clone();
+        let deferred = secure_connection(&mut candidate, Some(&original), true, &|_| {
+            Err(AppError::new("keychain unavailable"))
+        })
+        .unwrap();
+        assert!(deferred);
+        assert_eq!(candidate.connection_string, original.connection_string);
+        let persisted = serde_json::to_string(&candidate).unwrap();
+        mask_connection_secrets(&mut candidate);
+        assert_eq!(candidate.connection_string, "KEYCHAIN_STORED");
+        assert!(!serde_json::to_string(&candidate)
+            .unwrap()
+            .contains("secret"));
+        assert!(persisted.contains("secret"));
+
+        let mut retry = original.clone();
+        let deferred = secure_connection(&mut retry, Some(&original), true, &|_| {
+            Ok("KEYCHAIN_REF:00000000-0000-0000-0000-000000000001".into())
+        })
+        .unwrap();
+        assert!(!deferred);
+        assert!(crate::credentials::is_reference(&retry.connection_string));
+        assert!(!serde_json::to_string(&retry).unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn unused_legacy_uri_can_be_preserved_while_saving_without_keychain() {
+        for engine in ["postgres", "mysql"] {
+            let mut previous = test_config();
+            previous.db_type = engine.into();
+            previous.password.clear();
+            previous.connection_string = "postgres://user:secret@host/db".into();
+            let mut edited = previous.clone();
+            edited.connection_string = "KEYCHAIN_STORED".into();
+            let deferred = secure_connection(&mut edited, Some(&previous), false, &|_| {
+                Err(AppError::new("keychain unavailable"))
+            })
+            .unwrap();
+            assert!(deferred);
+            assert_eq!(edited.connection_string, previous.connection_string);
+        }
+    }
+
+    #[test]
+    fn newly_supplied_unused_uri_is_not_written_unencrypted() {
+        let mut config = test_config();
+        config.password.clear();
+        config.connection_string = "postgres://user:secret@host/db".into();
+        assert!(secure_connection(&mut config, None, false, &|_| {
+            Err(AppError::new("keychain unavailable"))
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn invalid_unused_legacy_uri_is_preserved_and_reported() {
+        let mut original = test_config();
+        original.password.clear();
+        original.connection_string = "HEX:invalid".into();
+        let mut candidate = original.clone();
+        let deferred = secure_connection(&mut candidate, Some(&original), true, &|_| {
+            panic!("invalid legacy data must not reach the keychain")
+        })
+        .unwrap();
+        assert!(deferred);
+        assert_eq!(candidate.connection_string, "HEX:invalid");
     }
 
     #[tokio::test]
