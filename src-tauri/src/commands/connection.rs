@@ -117,6 +117,19 @@ fn decode_connection_secret(value: &str) -> Result<String, AppError> {
     }
 }
 
+fn resolve_connection_string(config: &mut ConnectionConfig) -> Result<(), AppError> {
+    // SQL drivers build connections from the individual fields, not this URI.
+    if !drivers::uses_connection_string(&config.db_type) {
+        config.connection_string.clear();
+    } else if config.connection_string == "KEYCHAIN_STORED" {
+        config.connection_string = retrieve_secret(
+            &format!("{}:connection_string", config.id),
+            &config.connection_string,
+        )?;
+    }
+    Ok(())
+}
+
 fn rewrite_uri_host_port(uri: &str, new_host: &str, new_port: u16) -> String {
     let Some(scheme_end) = uri.find("://") else {
         return uri.to_string();
@@ -214,7 +227,7 @@ fn secure_connection(
     store: &impl Fn(&str) -> Result<String, AppError>,
 ) -> Result<(), AppError> {
     // Older PostgreSQL/MySQL forms carried this unused MongoDB default.
-    if matches!(config.db_type.as_str(), "postgres" | "mysql")
+    if !drivers::uses_connection_string(&config.db_type)
         && config.connection_string == "mongodb://localhost:27017"
     {
         config.connection_string.clear();
@@ -378,12 +391,7 @@ pub async fn connect_internal(
     state: &AppState,
 ) -> Result<ConnectionMeta, AppError> {
     config.password = retrieve_secret(&config.id, &config.password)?;
-    if config.connection_string == "KEYCHAIN_STORED" {
-        config.connection_string = retrieve_secret(
-            &format!("{}:connection_string", config.id),
-            &config.connection_string,
-        )?;
-    }
+    resolve_connection_string(&mut config)?;
 
     let mut ssh_handle = None;
     let mut target_config = config.clone();
@@ -468,12 +476,7 @@ pub async fn connect(
 #[tauri::command]
 pub async fn test_connection(mut config: ConnectionConfig) -> Result<bool, AppError> {
     config.password = retrieve_secret(&config.id, &config.password)?;
-    if config.connection_string == "KEYCHAIN_STORED" {
-        config.connection_string = retrieve_secret(
-            &format!("{}:connection_string", config.id),
-            &config.connection_string,
-        )?;
-    }
+    resolve_connection_string(&mut config)?;
 
     let mut _ssh_handle = None;
     let mut target_config = config.clone();
@@ -644,6 +647,17 @@ mod tests {
                 Err(AppError::new("keychain unavailable"))
             })
             .unwrap();
+            assert!(config.connection_string.is_empty());
+        }
+    }
+
+    #[test]
+    fn sql_connections_do_not_resolve_an_unused_saved_uri() {
+        for engine in ["postgres", "mysql"] {
+            let mut config = test_config();
+            config.db_type = engine.into();
+            config.connection_string = "KEYCHAIN_STORED".into();
+            resolve_connection_string(&mut config).unwrap();
             assert!(config.connection_string.is_empty());
         }
     }
