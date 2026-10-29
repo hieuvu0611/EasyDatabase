@@ -75,7 +75,7 @@ export function ForwardEngineeringModal({ onClose }: ForwardEngineeringModalProp
     setError(null);
     setSuccess(null);
     try {
-      await executeErSql(connectionId, code);
+      await executeErSql(connectionId, code, database ?? undefined);
       setSuccess(t("feSuccessMsg"));
       setTimeout(async () => {
         await loadSchema(connectionId, dbType!, database ?? undefined);

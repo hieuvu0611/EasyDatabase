@@ -257,4 +257,46 @@ describe("agent read tool uses the backend read-only path", () => {
     expect(describeSpy).toHaveBeenCalledWith("conn-a", "items", "analytics");
     expect(readQuerySpy).toHaveBeenCalledWith("conn-a", "SELECT 1", "schema.with.dot");
   });
+
+  it("rejects mismatched args.schema on MongoDB/Redis and allows matching args.database + args.schema on PostgreSQL", async () => {
+    const readQuerySpy = vi.spyOn(schemaApi, "runReadOnlyQuery").mockResolvedValue(RESULT as never);
+
+    const mongoTarget: AgentActionTarget = {
+      connId: "conn-a",
+      dbType: "mongodb",
+      database: "shop_db",
+      schema: null,
+      environment: "development",
+      connName: "Mongo A",
+    };
+    const bypassAttempt = await executeAgentToolCall({
+      id: "t16",
+      name: "run_read_query",
+      arguments: { sql: "db.users.find({})", schema: "other_db" },
+      status: "running",
+      target: mongoTarget,
+      digest: computeActionDigest("run_read_query", { sql: "db.users.find({})", schema: "other_db" }, mongoTarget),
+    });
+    expect(bypassAttempt.status).toBe("error");
+    expect(bypassAttempt.error).toContain("different database");
+
+    const pgTarget: AgentActionTarget = {
+      connId: "conn-a",
+      dbType: "postgres",
+      database: "mydb",
+      schema: "sales",
+      environment: "development",
+      connName: "PG A",
+    };
+    const validPgCall = await executeAgentToolCall({
+      id: "t17",
+      name: "run_read_query",
+      arguments: { sql: "SELECT 1", database: "mydb", schema: "sales" },
+      status: "running",
+      target: pgTarget,
+      digest: computeActionDigest("run_read_query", { sql: "SELECT 1", database: "mydb", schema: "sales" }, pgTarget),
+    });
+    expect(validPgCall.status).toBe("completed");
+    expect(readQuerySpy).toHaveBeenCalledWith("conn-a", "SELECT 1", "sales");
+  });
 });

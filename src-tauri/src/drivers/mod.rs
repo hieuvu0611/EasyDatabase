@@ -358,13 +358,10 @@ pub trait Driver: Send + Sync {
 
     async fn run_read_only_query_in(
         &self,
-        namespace: Option<&str>,
+        _namespace: Option<&str>,
         sql: &str,
     ) -> Result<QueryResult, AppError> {
-        match namespace.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(ns) => self.run_query_in(Some(ns), sql).await,
-            None => self.run_read_only_query(sql).await,
-        }
+        self.run_read_only_query(sql).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1788,5 +1785,80 @@ mod tests {
             apply_server_limit("SELECT * FROM users -- get all", 5001),
             "SELECT * FROM users -- get all\nLIMIT 5001"
         );
+    }
+
+    struct ReadOnlyTrackingDriver {
+        read_only_called: std::sync::atomic::AtomicBool,
+        write_called: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl Driver for ReadOnlyTrackingDriver {
+        async fn ping(&self) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn list_databases(&self) -> Result<Vec<String>, AppError> {
+            Ok(vec![])
+        }
+        async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn list_tables(&self) -> Result<Vec<TableInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn describe_table(&self, _table: &str) -> Result<Vec<ColumnInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn get_refactor_preview(
+            &self,
+            _table: &str,
+            _column: Option<&str>,
+            _new_name: &str,
+        ) -> Result<RefactorPreview, AppError> {
+            Ok(RefactorPreview {
+                dependencies: vec![],
+                generated_ddl: String::new(),
+            })
+        }
+        async fn list_indexes(&self, _table: &str) -> Result<Vec<IndexInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn count_rows(&self, _table: &str) -> Result<u64, AppError> {
+            Ok(0)
+        }
+        async fn set_database(&self, _db: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn run_query(&self, _sql: &str) -> Result<QueryResult, AppError> {
+            self.write_called
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(QueryResult::default())
+        }
+        async fn run_read_only_query(&self, _sql: &str) -> Result<QueryResult, AppError> {
+            self.read_only_called
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(QueryResult::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn default_run_read_only_query_in_preserves_read_only_path_when_namespace_is_some() {
+        let driver = ReadOnlyTrackingDriver {
+            read_only_called: std::sync::atomic::AtomicBool::new(false),
+            write_called: std::sync::atomic::AtomicBool::new(false),
+        };
+        let _ = driver
+            .run_read_only_query_in(Some("analytics"), "SELECT 1")
+            .await
+            .unwrap();
+        assert!(driver
+            .read_only_called
+            .load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!driver
+            .write_called
+            .load(std::sync::atomic::Ordering::Relaxed));
     }
 }

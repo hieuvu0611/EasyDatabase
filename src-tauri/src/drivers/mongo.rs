@@ -636,6 +636,14 @@ impl Driver for MongoDriver {
         Ok(docs_to_result(all_docs))
     }
 
+    async fn run_read_only_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_query_in(namespace, sql).await
+    }
+
     async fn fetch_table_for_compare(
         &self,
         table: &str,

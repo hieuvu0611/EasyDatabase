@@ -175,7 +175,9 @@ function resolveTargetError(call: AgentToolCall): string | null {
       key === "conn_id"
         ? target.connId
         : key === "schema"
-          ? target.schema
+          ? target.dbType === "postgres"
+            ? target.schema
+            : target.schema ?? target.database
           : key === "namespace"
             ? target.dbType === "postgres"
               ? target.schema
@@ -195,27 +197,28 @@ function resolveTargetError(call: AgentToolCall): string | null {
 }
 
 function resolveToolNamespace(call: AgentToolCall): string | undefined {
-  const args = call.arguments ?? {};
-  const explicit =
-    typeof args.namespace === "string" && args.namespace.trim()
-      ? args.namespace.trim()
-      : typeof args.schema === "string" && args.schema.trim()
-        ? args.schema.trim()
-        : undefined;
-  if (explicit) return explicit;
   const target = call.target;
   if (!target) return undefined;
+  const args = call.arguments ?? {};
+  const nsArg =
+    typeof args.namespace === "string" && args.namespace.trim()
+      ? args.namespace.trim()
+      : undefined;
   if (target.dbType === "postgres") {
-    return target.schema?.trim() || undefined;
+    const schemaArg =
+      typeof args.schema === "string" && args.schema.trim()
+        ? args.schema.trim()
+        : undefined;
+    return nsArg || schemaArg || target.schema?.trim() || undefined;
   }
   if (target.dbType === "mongodb" || target.dbType === "redis") {
     const dbArg =
       typeof args.database === "string" && args.database.trim()
         ? args.database.trim()
         : undefined;
-    return dbArg || target.database?.trim() || undefined;
+    return nsArg || dbArg || target.database?.trim() || undefined;
   }
-  return undefined;
+  return nsArg;
 }
 
 /**

@@ -528,6 +528,7 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
       <AgentMarkdownRenderer
         content={["```sql", "SELECT * INTO audit_copy FROM users", "```"].join("\n")}
         connId="conn-pg"
+        namespace="sales"
         knownTables={[]}
         onOpenInConsole={vi.fn()}
       />
@@ -535,7 +536,11 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
     fireEvent.click(screen.getByTestId("agent-run-inline-sql-btn"));
 
     await waitFor(() => expect(screen.getByText(/not read-only/)).toBeTruthy());
-    expect(readOnly).toHaveBeenCalledTimes(1);
+    expect(readOnly).toHaveBeenCalledWith(
+      "conn-pg",
+      "SELECT * INTO audit_copy FROM users",
+      "sales"
+    );
     expect(generic).not.toHaveBeenCalled();
   });
 

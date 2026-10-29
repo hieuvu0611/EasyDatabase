@@ -479,6 +479,14 @@ impl Driver for RedisDriver {
         Ok(format_redis_value(res_val))
     }
 
+    async fn run_read_only_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_query_in(namespace, sql).await
+    }
+
     async fn fetch_table_for_compare(
         &self,
         table: &str,

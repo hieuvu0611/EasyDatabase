@@ -40,7 +40,13 @@ export function useAgentTarget(pickedConnId: string | null) {
   // The active tab only counts as context when it belongs to the targeted connection.
   const targetObj = activeObj && activeObj.connId === activeConn?.id ? activeObj : null;
   const env: Env = (savedConn?.advanced?.environment_tag as Env | undefined) ?? "development";
-  const namespace = targetObj?.database || savedConn?.database || null;
+  const isPostgres = activeConn?.db_type === "postgres";
+  const database = isPostgres
+    ? savedConn?.database || null
+    : targetObj?.database || savedConn?.database || null;
+  const namespace = isPostgres
+    ? targetObj?.database || null
+    : targetObj?.database || savedConn?.database || null;
 
   useEffect(() => {
     if (!activeConn?.id) {
@@ -57,5 +63,14 @@ export function useAgentTarget(pickedConnId: string | null) {
     return () => { cancelled = true; };
   }, [activeConn?.id, targetObj?.database]);
 
-  return { activeConnections, activeConn, savedConn, activeObj: targetObj, env, namespace, knownTables };
+  return {
+    activeConnections,
+    activeConn,
+    savedConn,
+    activeObj: targetObj,
+    env,
+    database,
+    namespace,
+    knownTables,
+  };
 }
