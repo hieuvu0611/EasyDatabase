@@ -40,7 +40,13 @@ export function useAgentTarget(pickedConnId: string | null) {
   // The active tab only counts as context when it belongs to the targeted connection.
   const targetObj = activeObj && activeObj.connId === activeConn?.id ? activeObj : null;
   const env: Env = (savedConn?.advanced?.environment_tag as Env | undefined) ?? "development";
-  const namespace = targetObj?.database || savedConn?.database || null;
+  const isPostgres = activeConn?.db_type === "postgres";
+  const database = isPostgres
+    ? savedConn?.database || null
+    : targetObj?.database || savedConn?.database || null;
+  const namespace = isPostgres
+    ? targetObj?.database || null
+    : targetObj?.database || savedConn?.database || null;
 
   useEffect(() => {
     if (!activeConn?.id) {
@@ -48,13 +54,23 @@ export function useAgentTarget(pickedConnId: string | null) {
       return;
     }
     let cancelled = false;
-    Promise.resolve(listTables(activeConn.id))
+    const ns = targetObj?.database?.trim() || undefined;
+    Promise.resolve(ns ? listTables(activeConn.id, ns) : listTables(activeConn.id))
       .then((tables) => {
         if (!cancelled && Array.isArray(tables)) setKnownTables(tables.map((tb) => tb.name));
       })
       .catch(() => { if (!cancelled) setKnownTables([]); });
     return () => { cancelled = true; };
-  }, [activeConn?.id]);
+  }, [activeConn?.id, targetObj?.database]);
 
-  return { activeConnections, activeConn, savedConn, activeObj: targetObj, env, namespace, knownTables };
+  return {
+    activeConnections,
+    activeConn,
+    savedConn,
+    activeObj: targetObj,
+    env,
+    database,
+    namespace,
+    knownTables,
+  };
 }

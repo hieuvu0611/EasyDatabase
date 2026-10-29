@@ -9,7 +9,7 @@ import { useToast } from "../../shared/ui/Toast";
 import { useTranslation } from "../../hooks/useTranslation";
 import type { QueryResult, ColumnInfo, ForeignKeyInfo } from "../../shared/types";
 import { buildColumnIndex, cellByName, cellAt } from "../../shared/resultSet";
-import { quoteIdent } from "./filter/filterUtils";
+import { quoteIdent, qualifyTable } from "./filter/filterUtils";
 
 export type FkOptions = Map<string, { value: string; label: string }[]>;
 
@@ -165,9 +165,11 @@ export function useDataGridData(object: OpenObject) {
       try {
         await ensureMongoDb(object);
         const [cols, fks, total] = await Promise.all([
-          describeTable(object.connId, object.table),
-          isMongo ? Promise.resolve([] as ForeignKeyInfo[]) : listForeignKeys(object.connId, object.table),
-          countRows(object.connId, object.table),
+          describeTable(object.connId, object.table, object.database),
+          isMongo
+            ? Promise.resolve([] as ForeignKeyInfo[])
+            : listForeignKeys(object.connId, object.table, object.database),
+          countRows(object.connId, object.table, object.database),
         ]);
         setColumns(cols);
         setForeignKeys(fks);
@@ -184,7 +186,12 @@ export function useDataGridData(object: OpenObject) {
           const fkColumns = fk.columns.split(",").map((c) => c.trim());
           const refTable = fk.referenced_table;
 
-          const promise = fetchForeignKeyReference(object.connId, refTable, object.engine).then((options) => {
+          const promise = fetchForeignKeyReference(
+            object.connId,
+            refTable,
+            object.engine,
+            object.database
+          ).then((options) => {
             for (const col of fkColumns) {
               fkOptionsMap.set(col, options);
             }
@@ -232,6 +239,7 @@ export function useDataGridData(object: OpenObject) {
         if (isCancelled || seq !== fetchSeqRef.current) return;
 
         let query = "";
+        const qualifiedTable = qualifyTable(object.table, object.engine, object.database);
         if (object.engine === "mongodb") {
           const filterJson = activeFilter || "{}";
           query = `db.${object.table}.find(${filterJson})`;
@@ -242,7 +250,7 @@ export function useDataGridData(object: OpenObject) {
           }
           query += `.limit(${pageSize}).skip(${page * pageSize})`;
         } else {
-          query = `SELECT * FROM ${quoteIdent(object.table, object.engine)}`;
+          query = `SELECT * FROM ${qualifiedTable}`;
           
           if (activeFilter) {
             query += ` WHERE ${activeFilter}`;
@@ -257,7 +265,7 @@ export function useDataGridData(object: OpenObject) {
           query += ` LIMIT ${pageSize} OFFSET ${page * pageSize}`;
         }
 
-        const data = await runQuery(object.connId, query);
+        const data = await runQuery(object.connId, query, object.database);
         if (isCancelled || seq !== fetchSeqRef.current) return;
 
         setResult(data);
@@ -269,15 +277,15 @@ export function useDataGridData(object: OpenObject) {
           if (object.engine === "mongodb") {
             try {
               const countQuery = `db.${object.table}.countDocuments(${activeFilter})`;
-              const countRes = await runQuery(object.connId, countQuery);
+              const countRes = await runQuery(object.connId, countQuery, object.database);
               if (isCancelled || seq !== fetchSeqRef.current) return;
               const count = Number(cellAt(countRes.rows?.[0], 0) ?? data.rows.length);
               setTotalRows(count);
             } catch {}
           } else {
             try {
-              const countQuery = `SELECT COUNT(*) as count FROM ${quoteIdent(object.table, object.engine)} WHERE ${activeFilter}`;
-              const countRes = await runQuery(object.connId, countQuery);
+              const countQuery = `SELECT COUNT(*) as count FROM ${qualifiedTable} WHERE ${activeFilter}`;
+              const countRes = await runQuery(object.connId, countQuery, object.database);
               if (isCancelled || seq !== fetchSeqRef.current) return;
               const countVal = cellAt(countRes.rows?.[0], 0);
               if (countVal !== undefined && countVal !== null) {
@@ -391,6 +399,7 @@ export function useDataGridData(object: OpenObject) {
         const pkValue = cellByName(row, colIdx, primaryKey);
         updates.push({
           table: object.table,
+          namespace: object.database,
           pk_column: primaryKey,
           pk_value: pkValue,
           values: { [edit.column]: edit.newValue },
@@ -402,6 +411,7 @@ export function useDataGridData(object: OpenObject) {
         if (!primaryKey) return;
         deletes.push({
           table: object.table,
+          namespace: object.database,
           pk_column: primaryKey,
           pk_value: pkValue,
         });
@@ -417,6 +427,7 @@ export function useDataGridData(object: OpenObject) {
         });
         inserts.push({
           table: object.table,
+          namespace: object.database,
           values,
         });
       });
@@ -424,6 +435,7 @@ export function useDataGridData(object: OpenObject) {
       // Execute single batch save operation
       await applyBatchEdits(object.connId, {
         table: object.table,
+        namespace: object.database,
         updates,
         inserts,
         deletes,

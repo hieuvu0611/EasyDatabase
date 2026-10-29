@@ -8,8 +8,8 @@ export const loadErLayout = (connId: string, database?: string) =>
 export const saveErLayout = (connId: string, layoutJson: string, database?: string) =>
   invoke<void>("save_er_layout", { connId, layoutJson, database });
 
-export const executeErSql = (connId: string, sql: string) =>
-  invoke<QueryResult>("run_query", { connId, sql });
+export const executeErSql = (connId: string, sql: string, namespace?: string) =>
+  invoke<QueryResult>("run_query", { connId, sql, ...(namespace ? { namespace } : {}) });
 
 export const aiArrangeErLayout = (schemaJson: string, customPrompt?: string) =>
   invoke<string>("ai_arrange_er_layout", {

@@ -159,11 +159,13 @@ export interface EditConfirmation {
 
 export interface InsertRowInput {
   table: string;
+  namespace?: string;
   values: Record<string, unknown>;
 }
 
 export interface UpdateRowInput {
   table: string;
+  namespace?: string;
   pk_column: string;
   pk_value: unknown;
   values: Record<string, unknown>;
@@ -171,12 +173,14 @@ export interface UpdateRowInput {
 
 export interface DeleteRowInput {
   table: string;
+  namespace?: string;
   pk_column: string;
   pk_value: unknown;
 }
 
 export interface BatchEditInput {
   table: string;
+  namespace?: string;
   updates: UpdateRowInput[];
   inserts: InsertRowInput[];
   deletes: DeleteRowInput[];

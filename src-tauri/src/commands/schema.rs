@@ -18,16 +18,24 @@ pub async fn list_databases(
 #[tauri::command]
 pub async fn list_schemas(
     conn_id: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<SchemaInfo>, AppError> {
-    state.driver(&conn_id)?.list_schemas().await
+    state
+        .driver(&conn_id)?
+        .list_schemas_in(namespace.as_deref())
+        .await
 }
 #[tauri::command]
 pub async fn list_tables(
     conn_id: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<TableInfo>, AppError> {
-    state.driver(&conn_id)?.list_tables().await
+    state
+        .driver(&conn_id)?
+        .list_tables_in(namespace.as_deref())
+        .await
 }
 #[tauri::command]
 pub async fn list_catalog(
@@ -40,39 +48,59 @@ pub async fn list_catalog(
 pub async fn describe_table(
     conn_id: String,
     table: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<ColumnInfo>, AppError> {
-    state.driver(&conn_id)?.describe_table(&table).await
+    state
+        .driver(&conn_id)?
+        .describe_table_in(namespace.as_deref(), &table)
+        .await
 }
 #[tauri::command]
 pub async fn describe_schema(
     conn_id: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<TableSchemaInfo>, AppError> {
-    state.driver(&conn_id)?.describe_schema().await
+    state
+        .driver(&conn_id)?
+        .describe_schema_in(namespace.as_deref())
+        .await
 }
 #[tauri::command]
 pub async fn list_indexes(
     conn_id: String,
     table: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<IndexInfo>, AppError> {
-    state.driver(&conn_id)?.list_indexes(&table).await
+    state
+        .driver(&conn_id)?
+        .list_indexes_in(namespace.as_deref(), &table)
+        .await
 }
 #[tauri::command]
 pub async fn list_foreign_keys(
     conn_id: String,
     table: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<ForeignKeyInfo>, AppError> {
-    state.driver(&conn_id)?.list_foreign_keys(&table).await
+    state
+        .driver(&conn_id)?
+        .list_foreign_keys_in(namespace.as_deref(), &table)
+        .await
 }
 #[tauri::command]
 pub async fn list_all_foreign_keys(
     conn_id: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, AppError> {
-    state.driver(&conn_id)?.list_all_foreign_keys().await
+    state
+        .driver(&conn_id)?
+        .list_all_foreign_keys_in(namespace.as_deref())
+        .await
 }
 
 fn sanitize_name(s: &str) -> String {
@@ -213,11 +241,12 @@ pub async fn get_refactor_preview(
     table: String,
     column: Option<String>,
     new_name: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<RefactorPreview, AppError> {
     state
         .driver(&conn_id)?
-        .get_refactor_preview(&table, column.as_deref(), &new_name)
+        .get_refactor_preview_in(namespace.as_deref(), &table, column.as_deref(), &new_name)
         .await
 }
 
@@ -225,6 +254,7 @@ pub async fn get_refactor_preview(
 pub async fn execute_refactor(
     conn_id: String,
     ddl: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QueryResult, AppError> {
     if state.is_read_only(&conn_id) {
@@ -232,5 +262,8 @@ pub async fn execute_refactor(
             "Database connection is in Read-Only mode. Schema refactoring is blocked.",
         ));
     }
-    state.driver(&conn_id)?.run_query(&ddl).await
+    state
+        .driver(&conn_id)?
+        .run_query_in(namespace.as_deref(), &ddl)
+        .await
 }

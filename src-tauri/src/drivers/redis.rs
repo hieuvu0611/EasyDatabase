@@ -28,9 +28,17 @@ impl RedisDriver {
     }
 
     #[allow(clippy::unwrap_used)]
-    async fn get_connection(&self) -> Result<::redis::aio::ConnectionManager, AppError> {
+    fn resolve_db_index(&self, namespace: Option<&str>) -> Result<u32, AppError> {
+        let fallback = *self.db_index.read().unwrap();
+        parse_db_index(namespace, fallback)
+    }
+
+    async fn get_connection(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<tokio::sync::MutexGuard<'_, ::redis::aio::ConnectionManager>, AppError> {
+        let db = self.resolve_db_index(namespace)?;
         let mut manager = self.manager.lock().await;
-        let db = *self.db_index.read().unwrap();
         if self.current_conn_db.load(Ordering::Relaxed) != db {
             let _: () = ::redis::cmd("SELECT")
                 .arg(db)
@@ -39,16 +47,37 @@ impl RedisDriver {
                 .map_err(|e| AppError::new(e.to_string()))?;
             self.current_conn_db.store(db, Ordering::Relaxed);
         }
-        Ok(manager.clone())
+        Ok(manager)
+    }
+}
+
+fn parse_db_index(namespace: Option<&str>, fallback: u32) -> Result<u32, AppError> {
+    match namespace.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ns) => {
+            let normalized = ns
+                .strip_prefix("db")
+                .or_else(|| ns.strip_prefix("DB"))
+                .unwrap_or(ns)
+                .trim();
+            normalized
+                .parse::<u32>()
+                .map_err(|e| AppError::new(format!("Invalid database index: {e}")))
+        }
+        None => Ok(fallback),
     }
 }
 
 #[async_trait]
 impl Driver for RedisDriver {
+    #[allow(clippy::unwrap_used)]
+    fn current_namespace(&self) -> Option<String> {
+        Some(self.db_index.read().unwrap().to_string())
+    }
+
     async fn ping(&self) -> Result<(), AppError> {
-        let mut conn = self.get_connection().await?;
+        let mut conn = self.get_connection(None).await?;
         let _: String = ::redis::cmd("PING")
-            .query_async(&mut conn)
+            .query_async(&mut *conn)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
         Ok(())
@@ -64,7 +93,11 @@ impl Driver for RedisDriver {
     }
 
     async fn list_tables(&self) -> Result<Vec<TableInfo>, AppError> {
-        let mut conn = self.get_connection().await?;
+        self.list_tables_in(None).await
+    }
+
+    async fn list_tables_in(&self, namespace: Option<&str>) -> Result<Vec<TableInfo>, AppError> {
+        let mut conn = self.get_connection(namespace).await?;
         let mut keys = Vec::new();
         let mut cursor = "0".to_string();
 
@@ -74,7 +107,7 @@ impl Driver for RedisDriver {
                 .arg(&cursor)
                 .arg("COUNT")
                 .arg("500")
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
 
@@ -92,44 +125,52 @@ impl Driver for RedisDriver {
     }
 
     async fn describe_table(&self, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
-        let mut conn = self.get_connection().await?;
+        self.describe_table_in(None, table).await
+    }
+
+    async fn describe_table_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ColumnInfo>, AppError> {
+        let mut conn = self.get_connection(namespace).await?;
 
         let key_type: String = ::redis::cmd("TYPE")
             .arg(table)
-            .query_async(&mut conn)
+            .query_async(&mut *conn)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
 
         let ttl: i64 = ::redis::cmd("TTL")
             .arg(table)
-            .query_async(&mut conn)
+            .query_async(&mut *conn)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
 
         let size: u64 = match key_type.as_str() {
             "string" => ::redis::cmd("STRLEN")
                 .arg(table)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .unwrap_or(0),
             "hash" => ::redis::cmd("HLEN")
                 .arg(table)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .unwrap_or(0),
             "list" => ::redis::cmd("LLEN")
                 .arg(table)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .unwrap_or(0),
             "set" => ::redis::cmd("SCARD")
                 .arg(table)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .unwrap_or(0),
             "zset" => ::redis::cmd("ZCARD")
                 .arg(table)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .unwrap_or(0),
             _ => 0,
@@ -158,18 +199,25 @@ impl Driver for RedisDriver {
     }
 
     async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
-        let tables = self.list_tables().await?;
+        self.describe_schema_in(None).await
+    }
+
+    async fn describe_schema_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<Vec<TableSchemaInfo>, AppError> {
+        let tables = self.list_tables_in(namespace).await?;
         if tables.is_empty() {
             return Ok(Vec::new());
         }
-        let mut conn = self.get_connection().await?;
+        let mut conn = self.get_connection(namespace).await?;
         let mut result = Vec::with_capacity(tables.len());
 
         for t in tables {
             let key = &t.name;
             let key_type: String = ::redis::cmd("TYPE")
                 .arg(key)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .unwrap_or_else(|_| "none".to_string());
 
@@ -177,7 +225,7 @@ impl Driver for RedisDriver {
                 "string" => {
                     let val: String = ::redis::cmd("GET")
                         .arg(key)
-                        .query_async(&mut conn)
+                        .query_async(&mut *conn)
                         .await
                         .unwrap_or_default();
                     let encoded = serde_json::to_string(&val).unwrap_or_default();
@@ -199,7 +247,7 @@ impl Driver for RedisDriver {
                 "hash" => {
                     let mut pairs: Vec<(String, String)> = ::redis::cmd("HGETALL")
                         .arg(key)
-                        .query_async(&mut conn)
+                        .query_async(&mut *conn)
                         .await
                         .unwrap_or_default();
                     pairs.sort_by(|a, b| a.0.cmp(&b.0));
@@ -224,7 +272,7 @@ impl Driver for RedisDriver {
                 "set" => {
                     let mut members: Vec<String> = ::redis::cmd("SMEMBERS")
                         .arg(key)
-                        .query_async(&mut conn)
+                        .query_async(&mut *conn)
                         .await
                         .unwrap_or_default();
                     members.sort();
@@ -251,7 +299,7 @@ impl Driver for RedisDriver {
                         .arg(0)
                         .arg(499)
                         .arg("WITHSCORES")
-                        .query_async(&mut conn)
+                        .query_async(&mut *conn)
                         .await
                         .unwrap_or_default();
                     let mut cols = Vec::with_capacity(pairs.len() + 1);
@@ -276,7 +324,7 @@ impl Driver for RedisDriver {
                         .arg(key)
                         .arg(0)
                         .arg(499)
-                        .query_async(&mut conn)
+                        .query_async(&mut *conn)
                         .await
                         .unwrap_or_default();
                     let mut cols = Vec::with_capacity(items.len() + 1);
@@ -337,11 +385,15 @@ impl Driver for RedisDriver {
     }
 
     async fn count_rows(&self, table: &str) -> Result<u64, AppError> {
-        let mut conn = self.get_connection().await?;
+        self.count_rows_in(None, table).await
+    }
+
+    async fn count_rows_in(&self, namespace: Option<&str>, table: &str) -> Result<u64, AppError> {
+        let mut conn = self.get_connection(namespace).await?;
         let trimmed = table.trim();
         if trimmed.is_empty() {
             let size: u64 = ::redis::cmd("DBSIZE")
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
             return Ok(size);
@@ -349,7 +401,7 @@ impl Driver for RedisDriver {
 
         let key_type: String = ::redis::cmd("TYPE")
             .arg(trimmed)
-            .query_async(&mut conn)
+            .query_async(&mut *conn)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
 
@@ -357,22 +409,22 @@ impl Driver for RedisDriver {
             "string" => 1,
             "hash" => ::redis::cmd("HLEN")
                 .arg(trimmed)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?,
             "list" => ::redis::cmd("LLEN")
                 .arg(trimmed)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?,
             "set" => ::redis::cmd("SCARD")
                 .arg(trimmed)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?,
             "zset" => ::redis::cmd("ZCARD")
                 .arg(trimmed)
-                .query_async(&mut conn)
+                .query_async(&mut *conn)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?,
             _ => 0,
@@ -390,23 +442,49 @@ impl Driver for RedisDriver {
     }
 
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError> {
+        self.run_query_in(None, sql).await
+    }
+
+    #[allow(clippy::unwrap_used)]
+    async fn run_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
         let args = parse_redis_command(sql);
         if args.is_empty() {
             return Err(AppError::new("Empty command"));
         }
 
-        let mut conn = self.get_connection().await?;
+        let mut conn = self.get_connection(namespace).await?;
         let mut cmd = ::redis::cmd(&args[0]);
         for arg in &args[1..] {
             cmd.arg(arg);
         }
 
         let res_val: ::redis::Value = cmd
-            .query_async(&mut conn)
+            .query_async(&mut *conn)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
 
+        if args[0].eq_ignore_ascii_case("SELECT") {
+            if let Some(Ok(db_idx)) = args.get(1).map(|s| s.parse::<u32>()) {
+                self.current_conn_db.store(db_idx, Ordering::Relaxed);
+                if namespace.map(str::trim).filter(|s| !s.is_empty()).is_none() {
+                    *self.db_index.write().unwrap() = db_idx;
+                }
+            }
+        }
+
         Ok(format_redis_value(res_val))
+    }
+
+    async fn run_read_only_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_query_in(namespace, sql).await
     }
 
     async fn fetch_table_for_compare(
@@ -415,10 +493,10 @@ impl Driver for RedisDriver {
         _pk_cols: &[String],
         limit: usize,
     ) -> Result<QueryResult, AppError> {
-        let mut conn = self.get_connection().await?;
+        let mut conn = self.get_connection(None).await?;
         let key_type: String = ::redis::cmd("TYPE")
             .arg(table)
-            .query_async(&mut conn)
+            .query_async(&mut *conn)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
 
@@ -429,7 +507,7 @@ impl Driver for RedisDriver {
             "string" => {
                 let val: String = ::redis::cmd("GET")
                     .arg(table)
-                    .query_async(&mut conn)
+                    .query_async(&mut *conn)
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
                 Ok(QueryResult {
@@ -442,7 +520,7 @@ impl Driver for RedisDriver {
             "hash" => {
                 let mut pairs: Vec<(String, String)> = ::redis::cmd("HGETALL")
                     .arg(table)
-                    .query_async(&mut conn)
+                    .query_async(&mut *conn)
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
                 pairs.sort_by(|a, b| a.0.cmp(&b.0));
@@ -463,7 +541,7 @@ impl Driver for RedisDriver {
                     .arg(table)
                     .arg(0)
                     .arg(stop_idx)
-                    .query_async(&mut conn)
+                    .query_async(&mut *conn)
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
                 let rows = items
@@ -481,7 +559,7 @@ impl Driver for RedisDriver {
             "set" => {
                 let mut members: Vec<String> = ::redis::cmd("SMEMBERS")
                     .arg(table)
-                    .query_async(&mut conn)
+                    .query_async(&mut *conn)
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
                 members.sort();
@@ -503,7 +581,7 @@ impl Driver for RedisDriver {
                     .arg(0)
                     .arg(stop_idx)
                     .arg("WITHSCORES")
-                    .query_async(&mut conn)
+                    .query_async(&mut *conn)
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
                 let rows = pairs
@@ -527,6 +605,17 @@ impl Driver for RedisDriver {
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<ScriptOutcome, AppError> {
+        self.execute_script_in(None, statements, continue_on_error, on_progress)
+            .await
+    }
+
+    async fn execute_script_in(
+        &self,
+        namespace: Option<&str>,
+        statements: &[String],
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> Result<ScriptOutcome, AppError> {
         let total = statements.len();
         let mut outcome = ScriptOutcome::default();
         for (i, stmt) in statements.iter().enumerate() {
@@ -535,7 +624,7 @@ impl Driver for RedisDriver {
                 on_progress(i + 1);
                 continue;
             }
-            if let Err(e) = self.run_query(trimmed).await {
+            if let Err(e) = self.run_query_in(namespace, trimmed).await {
                 let message = format!("Error at statement {}/{}: {}", i + 1, total, e);
                 if !continue_on_error {
                     return Err(AppError::new(message));
@@ -668,5 +757,17 @@ mod tests {
         let res = format_redis_value(::redis::Value::Int(5));
         assert_eq!(res.columns, vec!["Value"]);
         assert_eq!(res.rows, vec![vec![json!(5)]]);
+    }
+
+    #[test]
+    fn parse_db_index_supports_explicit_interleaved_indices_and_fallback() {
+        assert_eq!(parse_db_index(None, 2).unwrap(), 2);
+        assert_eq!(parse_db_index(Some(""), 2).unwrap(), 2);
+        assert_eq!(parse_db_index(Some("  "), 2).unwrap(), 2);
+        assert_eq!(parse_db_index(Some("0"), 2).unwrap(), 0);
+        assert_eq!(parse_db_index(Some("7"), 2).unwrap(), 7);
+        assert_eq!(parse_db_index(Some("db3"), 2).unwrap(), 3);
+        assert_eq!(parse_db_index(Some("DB15"), 2).unwrap(), 15);
+        assert!(parse_db_index(Some("invalid"), 0).is_err());
     }
 }

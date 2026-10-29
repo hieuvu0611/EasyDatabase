@@ -13,7 +13,7 @@ import { runReadOnlyQuery } from "../explorer/schemaApi";
 import { useExportResults } from "./useExportResults";
 import { consoleConnectionMismatch } from "../workspace/receipts";
 import { useTranslation } from "../../hooks/useTranslation";
-import { listDatabases, switchMongoDb, describeSchema } from "../explorer/schemaApi";
+import { listDatabases, describeSchema } from "../explorer/schemaApi";
 import { QueryTabsBar, type QueryTab } from "./QueryTabsBar";
 import { nextQueryTitle } from "./queryTabTitle";
 import { useTabHandlers } from "./useTabHandlers";
@@ -83,9 +83,15 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   const isMongoConnection = currentConnection?.db_type === "mongodb";
   const isRedisConnection = currentConnection?.db_type === "redis";
   const isMysqlConnection = currentConnection?.db_type === "mysql";
-  // MongoDB console db context (queries run against the driver's current db)
+  const openObj = useWorkspaceStore((s) =>
+    objectId ? s.openObjects.find((o) => o.id === objectId) : undefined
+  );
+  // MongoDB console db context (scoped per console tab, passed explicitly per operation)
   const [mongoDbs, setMongoDbs] = useState<string[]>([]);
-  const [mongoDb, setMongoDb] = useState("");
+  const [mongoDb, setMongoDb] = useState(() => openObj?.database ?? "");
+  const effectiveNamespace =
+    (isMongoConnection && mongoDb.trim() ? mongoDb.trim() : openObj?.database?.trim()) ||
+    undefined;
 
   const [schemaCache, setSchemaCache] = useState<SchemaCache>({
     tables: [],
@@ -319,7 +325,9 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
 
     const loadSchema = async () => {
       try {
-        const schemaData = await describeSchema(connId);
+        const schemaData = await (effectiveNamespace
+          ? describeSchema(connId, effectiveNamespace)
+          : describeSchema(connId));
         const tables: TableInfo[] = schemaData.map((s) => ({ name: s.table_name }));
         const tableColumns = new Map<string, { name: string; type: string }[]>();
 
@@ -341,13 +349,18 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     };
 
     loadSchema();
-  }, [connId, isMongoConnection, mongoDb]);
+  }, [connId, isMongoConnection, effectiveNamespace]);
 
   // MongoDB: list databases for the console's db selector.
   useEffect(() => {
     if (!connId || !isMongoConnection) { setMongoDbs([]); setMongoDb(""); return; }
-    listDatabases(connId).then(setMongoDbs).catch(() => setMongoDbs([]));
-  }, [connId, isMongoConnection]);
+    listDatabases(connId)
+      .then((dbs) => {
+        setMongoDbs(dbs);
+        setMongoDb((cur) => cur || openObj?.database || dbs[0] || "");
+      })
+      .catch(() => setMongoDbs([]));
+  }, [connId, isMongoConnection, openObj?.database]);
 
   const [result, setResult] = useState<QueryResult | null>(null);
   const [error, setError] = useState("");
@@ -449,7 +462,11 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     setElapsed(null);
     startRef.current = Date.now();
     try {
-      const r = await (readOnly ? runReadOnlyQuery : runQuery)(connId, textToRun);
+      const r = await (readOnly
+        ? effectiveNamespace
+          ? runReadOnlyQuery(connId, textToRun, effectiveNamespace)
+          : runReadOnlyQuery(connId, textToRun)
+        : runQuery(connId, textToRun, effectiveNamespace));
       setResult(r);
       if (r.rows && r.rows.length > 0) {
         setBottomTab("results");
@@ -468,7 +485,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
       setElapsed(Date.now() - startRef.current);
       setRunning(false);
     }
-  }, [connId, getQueryToRun, running, pushHistory, savedConnections, settings.query.danger_warning_no_where, isMongoConnection, bypassSafety, clearErrorMark, markErrorInEditor]);
+  }, [connId, effectiveNamespace, getQueryToRun, running, pushHistory, savedConnections, settings.query.danger_warning_no_where, isMongoConnection, bypassSafety, clearErrorMark, markErrorInEditor]);
 
   // The agent asked this console to run a read: run it here so the user sees the same result.
   useEffect(() => {
@@ -542,13 +559,8 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     }
   }, [getEditorQueryText, isMongoConnection, isRedisConnection, isMysqlConnection, loadSqlIntoEditor, toast, t]);
 
-  const handleMongoDbChange = async (db: string) => {
+  const handleMongoDbChange = (db: string) => {
     setMongoDb(db);
-    try {
-      await switchMongoDb(connId, db);
-    } catch (e) {
-      setError(String(e));
-    }
   };
 
   const clearError = useCallback(() => {
@@ -557,7 +569,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   }, [clearErrorMark]);
 
   const ai = useConsoleAi({
-    connId, scopeId: objectId || connId, viewRef,
+    connId, namespace: effectiveNamespace, scopeId: objectId || connId, viewRef,
     error,
     isMysql: isMysqlConnection,
     tables: schemaCache.tables,

@@ -5,7 +5,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import type { OpenObject } from "../../stores/workspaceStore";
 import { useTranslation } from "../../hooks/useTranslation";
 import { rowsToObjects } from "../../shared/resultSet";
-import { quoteIdent } from "./filter/filterUtils";
+import { qualifyTable } from "./filter/filterUtils";
 import { ObjectViewToolbar } from "./ObjectViewToolbar";
 import { PanelPager } from "./DataGridFooter";
 
@@ -21,7 +21,7 @@ function buildQuery(object: OpenObject, page: number, pageSize: number): string 
   if (object.engine === "mongodb") {
     return `db.${object.table}.find({}).limit(${pageSize}).skip(${page * pageSize})`;
   }
-  return `SELECT * FROM ${quoteIdent(object.table, object.engine)} LIMIT ${pageSize} OFFSET ${page * pageSize}`;
+  return `SELECT * FROM ${qualifyTable(object.table, object.engine, object.database)} LIMIT ${pageSize} OFFSET ${page * pageSize}`;
 }
 
 /** Text view: the current page of rows as JSON / JSON Lines in a themed CodeBlock. */
@@ -45,8 +45,8 @@ export function TextView({ object }: { object: OpenObject }) {
       try {
         await ensureMongoDb(object);
         const [res, count] = await Promise.all([
-          runQuery(object.connId, buildQuery(object, page, pageSize)),
-          countRows(object.connId, object.table),
+          runQuery(object.connId, buildQuery(object, page, pageSize), object.database),
+          countRows(object.connId, object.table, object.database),
         ]);
         if (cancelled) return;
         setRows(rowsToObjects(res));
@@ -63,7 +63,7 @@ export function TextView({ object }: { object: OpenObject }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [object.connId, object.table, object.engine, object.id, page, pageSize, dataVersion]);
+  }, [object.connId, object.table, object.engine, object.database, object.id, page, pageSize, dataVersion]);
 
   // A new table starts from its first page.
   useEffect(() => {

@@ -9,6 +9,7 @@ import { AgentToolCallCard } from "./AgentToolCallCard";
 interface AgentMessageBubbleProps {
   message: AgentChatMessage;
   connId?: string | null;
+  namespace?: string | null;
   knownTables?: string[];
   onOpenInConsole: (code: string) => void;
   onOpenTable?: (tableName: string) => void;
@@ -19,6 +20,7 @@ interface AgentMessageBubbleProps {
 export function AgentMessageBubble({
   message,
   connId,
+  namespace,
   knownTables,
   onOpenInConsole,
   onOpenTable,
@@ -87,6 +89,7 @@ export function AgentMessageBubble({
           <AgentMarkdownRenderer
             content={message.content}
             connId={connId}
+            namespace={namespace}
             knownTables={knownTables}
             onOpenInConsole={onOpenInConsole}
             onOpenTable={onOpenTable}

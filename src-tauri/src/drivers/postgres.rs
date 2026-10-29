@@ -137,12 +137,35 @@ pub struct PostgresDriver {
 }
 
 impl PostgresDriver {
+    fn effective_schema(&self, namespace: Option<&str>) -> String {
+        match namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ns) => ns.to_string(),
+            None => self.schema.read().unwrap().clone(),
+        }
+    }
+
+    fn search_path_set_sql(schema: &str) -> Option<String> {
+        let trimmed = schema.trim();
+        if trimmed.is_empty() || trimmed == "*" {
+            return None;
+        }
+        if trimmed == "public" {
+            Some("SET search_path TO \"public\"".to_string())
+        } else {
+            Some(format!(
+                "SET search_path TO {}, \"public\"",
+                postgres_backup::quote_ident(trimmed)
+            ))
+        }
+    }
+
     /// Shared body of `run_query` / `run_read_only_query`. In read-only mode the
     /// statements run inside a read-only transaction that is always rolled back.
     async fn run_statements_checked(
         &self,
         sql: &str,
         read_only: bool,
+        namespace: Option<&str>,
     ) -> Result<QueryResult, AppError> {
         let statements = split_sql_statements(sql);
         if statements.is_empty() {
@@ -155,6 +178,10 @@ impl PostgresDriver {
         }
 
         let mut conn = self.pool.acquire().await.map_err(AppError::from)?;
+        let schema = self.effective_schema(namespace);
+        if let Some(set_sql) = Self::search_path_set_sql(&schema) {
+            sqlx::query(&set_sql).execute(&mut *conn).await?;
+        }
         if !read_only {
             return run_statements(&mut conn, statements).await;
         }
@@ -173,6 +200,38 @@ impl PostgresDriver {
             let schema = self.schema.read().unwrap().clone();
             (schema, table.trim_matches('"'))
         }
+    }
+
+    fn resolve_table_in<'a>(
+        &'a self,
+        table: &'a str,
+        namespace: Option<&str>,
+    ) -> (String, &'a str) {
+        match namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(namespace) => {
+                let quoted_prefix = format!("{}.", postgres_backup::quote_ident(namespace));
+                let raw_prefix = format!("{namespace}.");
+                let rest = table
+                    .strip_prefix(&quoted_prefix)
+                    .or_else(|| table.strip_prefix(&raw_prefix))
+                    .unwrap_or(table);
+                (namespace.to_string(), rest.trim_matches('"'))
+            }
+            None => self.resolve_schema_and_table(table),
+        }
+    }
+
+    fn resolve_batch_table<'a>(
+        &'a self,
+        table: &'a str,
+        namespace: Option<&str>,
+    ) -> (String, &'a str) {
+        self.resolve_table_in(table, namespace)
+    }
+
+    #[cfg(test)]
+    fn qualified_table_sql(&self, table: &str) -> String {
+        self.qualified_table_sql_in(table, None)
     }
 
     async fn describe_exact_table(
@@ -218,8 +277,8 @@ impl PostgresDriver {
 
     /// `"schema"."table"` using the same schema resolution as edits, so a preview reads the
     /// table an apply will write (not whatever `search_path` happens to resolve).
-    fn qualified_table_sql(&self, table: &str) -> String {
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
+    fn qualified_table_sql_in(&self, table: &str, namespace: Option<&str>) -> String {
+        let (schema, table_clean) = self.resolve_table_in(table, namespace);
         format!(
             "{}.{}",
             postgres_backup::quote_ident(&schema),
@@ -227,8 +286,12 @@ impl PostgresDriver {
         )
     }
 
-    async fn get_column_types(&self, table: &str) -> HashMap<String, String> {
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
+    async fn get_column_types_in(
+        &self,
+        table: &str,
+        namespace: Option<&str>,
+    ) -> HashMap<String, String> {
+        let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let key = format!("{}.{}", schema, table_clean);
         {
             if let Ok(cache) = self.type_cache.read() {
@@ -237,7 +300,7 @@ impl PostgresDriver {
                 }
             }
         }
-        let types = match <Self as Driver>::describe_table(self, table).await {
+        let types = match <Self as Driver>::describe_table_in(self, namespace, table).await {
             Ok(cols) => cols
                 .into_iter()
                 .map(|c| (c.name, c.data_type.to_lowercase()))
@@ -376,6 +439,10 @@ impl Driver for PostgresDriver {
         Some(Arc::new(crate::drivers::sql_render::PgRenderer))
     }
 
+    fn current_namespace(&self) -> Option<String> {
+        Some(self.schema.read().unwrap().clone())
+    }
+
     async fn ping(&self) -> Result<(), AppError> {
         sqlx::query("SELECT 1").execute(&self.pool).await?;
         Ok(())
@@ -408,7 +475,11 @@ impl Driver for PostgresDriver {
     }
 
     async fn list_tables(&self) -> Result<Vec<TableInfo>, AppError> {
-        let schema = self.schema.read().unwrap().clone();
+        self.list_tables_in(None).await
+    }
+
+    async fn list_tables_in(&self, namespace: Option<&str>) -> Result<Vec<TableInfo>, AppError> {
+        let schema = self.effective_schema(namespace);
         let rows = sqlx::query_as::<_, (String,)>(
             "SELECT table_name FROM information_schema.tables \
              WHERE table_schema = $1 AND table_type IN ('BASE TABLE', 'VIEW', 'FOREIGN TABLE') \
@@ -445,7 +516,19 @@ impl Driver for PostgresDriver {
     }
 
     async fn describe_table(&self, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
+        self.describe_table_in(None, table).await
+    }
+
+    async fn describe_table_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ColumnInfo>, AppError> {
+        let explicit_namespace = namespace.map(str::trim).filter(|s| !s.is_empty());
+        let (schema, table_clean) = self.resolve_table_in(table, explicit_namespace);
+        if explicit_namespace.is_some() {
+            return self.describe_exact_table(&schema, table_clean).await;
+        }
         let rows = sqlx::query_as::<_, (String, String, String, bool)>(
             "SELECT c.column_name, \
              CASE WHEN c.data_type = 'USER-DEFINED' THEN c.udt_name ELSE c.data_type END AS data_type, \
@@ -521,7 +604,14 @@ impl Driver for PostgresDriver {
     }
 
     async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
-        let schema = self.schema.read().unwrap().clone();
+        self.describe_schema_in(None).await
+    }
+
+    async fn describe_schema_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<Vec<TableSchemaInfo>, AppError> {
+        let schema = self.effective_schema(namespace);
         let rows = sqlx::query_as::<_, (String, String, String, bool, bool)>(
             "SELECT
                 c.relname::text AS table_name,
@@ -573,7 +663,18 @@ impl Driver for PostgresDriver {
         column: Option<&str>,
         new_name: &str,
     ) -> Result<RefactorPreview, AppError> {
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
+        self.get_refactor_preview_in(None, table, column, new_name)
+            .await
+    }
+
+    async fn get_refactor_preview_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        column: Option<&str>,
+        new_name: &str,
+    ) -> Result<RefactorPreview, AppError> {
+        let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let old_target = column.unwrap_or(table_clean);
 
         // 1. Quét View dependencies từ catalogs
@@ -694,7 +795,15 @@ impl Driver for PostgresDriver {
     }
 
     async fn list_indexes(&self, table: &str) -> Result<Vec<IndexInfo>, AppError> {
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
+        self.list_indexes_in(None, table).await
+    }
+
+    async fn list_indexes_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<IndexInfo>, AppError> {
+        let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let rows = sqlx::query_as::<_, (String, String, bool, String, String)>(
             "SELECT \
                i.relname, \
@@ -733,7 +842,15 @@ impl Driver for PostgresDriver {
     }
 
     async fn list_foreign_keys(&self, table: &str) -> Result<Vec<ForeignKeyInfo>, AppError> {
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
+        self.list_foreign_keys_in(None, table).await
+    }
+
+    async fn list_foreign_keys_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ForeignKeyInfo>, AppError> {
+        let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>)>(
             "SELECT \
                 con.conname, \
@@ -776,7 +893,14 @@ impl Driver for PostgresDriver {
     async fn list_all_foreign_keys(
         &self,
     ) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, AppError> {
-        let schema = self.schema.read().unwrap().clone();
+        self.list_all_foreign_keys_in(None).await
+    }
+
+    async fn list_all_foreign_keys_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, AppError> {
+        let schema = self.effective_schema(namespace);
         let rows = sqlx::query_as::<
             _,
             (
@@ -842,14 +966,11 @@ impl Driver for PostgresDriver {
         batch_size: usize,
         tx: &ChunkSender,
     ) -> Result<u64, AppError> {
-        let schema = match namespace {
-            Some(ns) => ns.to_string(),
-            None => self.schema.read().unwrap().clone(),
-        };
+        let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let sql = format!(
             "SELECT * FROM {}.{}",
             postgres_backup::quote_ident(&schema),
-            postgres_backup::quote_ident(table)
+            postgres_backup::quote_ident(table_clean)
         );
         // A dedicated connection outside the pool: the per-query timeout can be lifted
         // for long exports without leaking into pooled connections, and dropping it on
@@ -890,7 +1011,11 @@ impl Driver for PostgresDriver {
     }
 
     async fn count_rows(&self, table: &str) -> Result<u64, AppError> {
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
+        self.count_rows_in(None, table).await
+    }
+
+    async fn count_rows_in(&self, namespace: Option<&str>, table: &str) -> Result<u64, AppError> {
+        let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let estimate_query = "SELECT reltuples::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2";
         let estimate_res: Result<(i64,), _> = sqlx::query_as(estimate_query)
             .bind(&schema)
@@ -928,21 +1053,48 @@ impl Driver for PostgresDriver {
         pk_column: &str,
         pk_values: &[Value],
     ) -> Result<QueryResult, AppError> {
+        self.fetch_rows_by_pk_in(None, table, pk_column, pk_values)
+            .await
+    }
+
+    async fn fetch_rows_by_pk_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        pk_column: &str,
+        pk_values: &[Value],
+    ) -> Result<QueryResult, AppError> {
         let sql = crate::drivers::render_select_from(
             &crate::drivers::sql_render::PgRenderer,
-            &self.qualified_table_sql(table),
+            &self.qualified_table_sql_in(table, namespace),
             pk_column,
             pk_values,
         );
-        self.run_read_only_query(&sql).await
+        self.run_read_only_query_in(namespace, &sql).await
     }
 
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError> {
-        self.run_statements_checked(sql, false).await
+        self.run_query_in(None, sql).await
+    }
+
+    async fn run_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_statements_checked(sql, false, namespace).await
     }
 
     async fn run_read_only_query(&self, sql: &str) -> Result<QueryResult, AppError> {
-        self.run_statements_checked(sql, true).await
+        self.run_read_only_query_in(None, sql).await
+    }
+
+    async fn run_read_only_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_statements_checked(sql, true, namespace).await
     }
 
     async fn insert_row(
@@ -950,13 +1102,14 @@ impl Driver for PostgresDriver {
         input: crate::model::InsertRowInput,
     ) -> Result<QueryResult, AppError> {
         let table = &input.table;
+        let namespace = input.namespace.as_deref();
         let values = &input.values;
 
         if values.is_empty() {
             return Err(AppError::new("insert_row requires at least one value"));
         }
 
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
+        let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),
@@ -969,7 +1122,7 @@ impl Driver for PostgresDriver {
             .collect::<Vec<_>>()
             .join(", ");
 
-        let col_types = self.get_column_types(table).await;
+        let col_types = self.get_column_types_in(table, namespace).await;
         let mut placeholders = Vec::new();
         for (idx, col) in columns.iter().enumerate() {
             let col_type = col_types.get(col).map(|s| s.as_str()).unwrap_or("");
@@ -1008,7 +1161,7 @@ impl Driver for PostgresDriver {
         &self,
         input: crate::model::UpdateRowInput,
     ) -> Result<QueryResult, AppError> {
-        let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
+        let (schema, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
         super::row_identity::validate_single_primary_key(
             &input.table,
@@ -1088,7 +1241,7 @@ impl Driver for PostgresDriver {
         &self,
         input: crate::model::DeleteRowInput,
     ) -> Result<QueryResult, AppError> {
-        let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
+        let (schema, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
         super::row_identity::validate_single_primary_key(
             &input.table,
@@ -1135,7 +1288,8 @@ impl Driver for PostgresDriver {
     }
 
     async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
-        let (schema, table_clean) = self.resolve_schema_and_table(&input.table);
+        let (schema, table_clean) =
+            self.resolve_batch_table(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
         if !input.updates.is_empty() || !input.deletes.is_empty() {
             super::row_identity::validate_single_primary_key(
@@ -1317,12 +1471,22 @@ impl Driver for PostgresDriver {
         columns: &[String],
         rows: Vec<Vec<serde_json::Value>>,
     ) -> Result<(), AppError> {
+        self.bulk_insert_in(None, table, columns, rows).await
+    }
+
+    async fn bulk_insert_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        columns: &[String],
+        rows: Vec<Vec<serde_json::Value>>,
+    ) -> Result<(), AppError> {
         if rows.is_empty() || columns.is_empty() {
             return Ok(());
         }
 
-        let col_types = self.get_column_types(table).await;
-        let (schema, table_clean) = self.resolve_schema_and_table(table);
+        let col_types = self.get_column_types_in(table, namespace).await;
+        let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),
@@ -1375,7 +1539,11 @@ impl Driver for PostgresDriver {
     }
 
     async fn generate_logical_dump(&self) -> Result<String, AppError> {
-        let schema = self.schema.read().unwrap().clone();
+        self.generate_logical_dump_in(None).await
+    }
+
+    async fn generate_logical_dump_in(&self, namespace: Option<&str>) -> Result<String, AppError> {
+        let schema = self.effective_schema(namespace);
         let schemas: Vec<String> = if schema.is_empty() || schema == "*" {
             let all = self.list_schemas().await?;
             if all.is_empty() {
@@ -1390,7 +1558,15 @@ impl Driver for PostgresDriver {
     }
 
     async fn backup_to_path(&self, output_path: &std::path::Path) -> Result<(), AppError> {
-        let schema = self.schema.read().unwrap().clone();
+        self.backup_to_path_in(None, output_path).await
+    }
+
+    async fn backup_to_path_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+    ) -> Result<(), AppError> {
+        let schema = self.effective_schema(namespace);
         let schemas: Vec<String> = if schema.is_empty() || schema == "*" {
             let all = self.list_schemas().await?;
             if all.is_empty() {
@@ -1418,7 +1594,18 @@ impl Driver for PostgresDriver {
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<ScriptOutcome, AppError> {
-        let schema = self.schema.read().unwrap().clone();
+        self.execute_script_in(None, statements, continue_on_error, on_progress)
+            .await
+    }
+
+    async fn execute_script_in(
+        &self,
+        namespace: Option<&str>,
+        statements: &[String],
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> Result<ScriptOutcome, AppError> {
+        let schema = self.effective_schema(namespace);
         let outcome = postgres_backup::execute_script(
             &self.pool,
             &schema,
@@ -1729,6 +1916,29 @@ fn bind_postgres_value_typed<'q>(
 #[cfg(test)]
 mod tests {
     #[tokio::test]
+    async fn batch_namespace_is_independent_of_the_selected_schema() {
+        let driver = PostgresDriver {
+            pool: sqlx::PgPool::connect_lazy("postgres://u@localhost/db")
+                .unwrap_or_else(|e| panic!("lazy pool: {e}")),
+            schema: std::sync::RwLock::new("other".into()),
+            type_cache: std::sync::RwLock::new(HashMap::new()),
+        };
+        assert_eq!(
+            driver.resolve_batch_table("table.with.dot", Some("schema.with.dot")),
+            ("schema.with.dot".to_string(), "table.with.dot")
+        );
+        driver.set_database("third").await.unwrap();
+        assert_eq!(
+            driver.resolve_batch_table("users", Some("original")),
+            ("original".to_string(), "users")
+        );
+        assert_eq!(
+            driver.resolve_batch_table("users", None),
+            ("third".to_string(), "users")
+        );
+    }
+
+    #[tokio::test]
     async fn preview_reads_the_schema_that_apply_writes() {
         let driver = PostgresDriver {
             pool: sqlx::PgPool::connect_lazy("postgres://u@localhost/db")
@@ -1809,6 +2019,75 @@ mod tests {
 
         let q4 = sqlx::query("SELECT $1");
         let _ = bind_postgres_value_typed(q4, &str_num, Some("bigint"));
+    }
+
+    #[tokio::test]
+    async fn interleaved_and_concurrent_namespace_resolution_preserves_special_schema_names() {
+        let driver = std::sync::Arc::new(PostgresDriver {
+            pool: sqlx::PgPool::connect_lazy("postgres://u@localhost/db")
+                .unwrap_or_else(|e| panic!("lazy pool: {e}")),
+            schema: std::sync::RwLock::new("public".into()),
+            type_cache: std::sync::RwLock::new(HashMap::new()),
+        });
+
+        // Interleaved resolution between tabs in "sales", "schema.with.dot", and "we\"ird"
+        assert_eq!(driver.effective_schema(Some("sales")), "sales");
+        assert_eq!(
+            driver.effective_schema(Some("schema.with.dot")),
+            "schema.with.dot"
+        );
+        assert_eq!(driver.effective_schema(None), "public");
+
+        // When explicit namespace is provided, dots inside the table name are NOT split as schema.table
+        assert_eq!(
+            driver.resolve_table_in("events.v2", Some("schema.with.dot")),
+            ("schema.with.dot".to_string(), "events.v2")
+        );
+        assert_eq!(
+            driver.qualified_table_sql_in("events.v2", Some("schema.with.dot")),
+            "\"schema.with.dot\".\"events.v2\""
+        );
+        // Quoted schema.table passed by frontend qualifyTable with an explicit namespace preserves the schema
+        assert_eq!(
+            driver.resolve_table_in("\"schema.with.dot\".\"events.v2\"", Some("schema.with.dot")),
+            ("schema.with.dot".to_string(), "events.v2")
+        );
+        // Search path SQL quotes special characters safely
+        assert_eq!(
+            PostgresDriver::search_path_set_sql("schema.with.dot"),
+            Some("SET search_path TO \"schema.with.dot\", \"public\"".to_string())
+        );
+        assert_eq!(
+            PostgresDriver::search_path_set_sql("we\"ird"),
+            Some("SET search_path TO \"we\"\"ird\", \"public\"".to_string())
+        );
+
+        // Concurrent tasks resolving different namespaces while selected_schema changes
+        let mut handles = Vec::new();
+        for idx in 0..8 {
+            let d = std::sync::Arc::clone(&driver);
+            handles.push(tokio::spawn(async move {
+                let ns = if idx % 2 == 0 {
+                    "schema.with.dot"
+                } else {
+                    "tenant_b"
+                };
+                let (resolved_schema, resolved_table) =
+                    d.resolve_table_in("orders.daily", Some(ns));
+                assert_eq!(resolved_schema, ns);
+                assert_eq!(resolved_table, "orders.daily");
+                let sql = d.qualified_table_sql_in("orders.daily", Some(ns));
+                assert_eq!(sql, format!("\"{}\".\"orders.daily\"", ns));
+            }));
+        }
+        driver.set_database("mutated_default").await.unwrap();
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(
+            driver.current_namespace(),
+            Some("mutated_default".to_string())
+        );
     }
 }
 
@@ -1967,5 +2246,52 @@ mod live_tests {
         assert_eq!(upd.rows_affected, Some(1));
 
         eprintln!("\nALL POSTGRES DRIVER FUNCTIONS PASSED");
+    }
+
+    #[tokio::test]
+    async fn postgres_live_interleaved_namespaces_with_special_schema() {
+        if std::env::var("TOOLSQL_TEST_PG").is_err() {
+            eprintln!(
+                "SKIP postgres_live_interleaved_namespaces_with_special_schema (set TOOLSQL_TEST_PG=1 to run)"
+            );
+            return;
+        }
+
+        let driver = connect(&demo_config()).await.expect("connect failed");
+        driver
+            .run_query("CREATE SCHEMA IF NOT EXISTS \"schema.with.dot\"")
+            .await
+            .expect("create special schema");
+        driver
+            .run_query_in(
+                Some("schema.with.dot"),
+                "CREATE TABLE IF NOT EXISTS items (id INT PRIMARY KEY, label TEXT NOT NULL)",
+            )
+            .await
+            .expect("create items table in special schema");
+
+        // Interleave queries across "public" and "schema.with.dot" without calling set_database
+        let tables_special = driver
+            .list_tables_in(Some("schema.with.dot"))
+            .await
+            .expect("list_tables_in special schema");
+        assert!(tables_special.iter().any(|t| t.name == "items"));
+
+        let tables_public = driver
+            .list_tables_in(Some("public"))
+            .await
+            .expect("list_tables_in public");
+        assert!(tables_public.iter().any(|t| t.name == "users"));
+
+        let cols_special = driver
+            .describe_table_in(Some("schema.with.dot"), "items")
+            .await
+            .expect("describe_table_in special schema");
+        assert_eq!(cols_special.len(), 2);
+
+        driver
+            .run_query("DROP SCHEMA IF EXISTS \"schema.with.dot\" CASCADE")
+            .await
+            .expect("cleanup special schema");
     }
 }

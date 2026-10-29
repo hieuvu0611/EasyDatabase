@@ -37,8 +37,23 @@ function fail(message: string): Outcome {
 }
 
 /** Reads the current rows and previews the change; writes nothing. */
-export async function proposeRowChanges(connId: string, args: Record<string, unknown>): Promise<Outcome> {
-  const request = { table: args.table, pk_column: args.pk_column, changes: args.changes } as RowChangeRequest;
+export async function proposeRowChanges(
+  connId: string,
+  args: Record<string, unknown>,
+  namespace?: string
+): Promise<Outcome> {
+  const resolvedNamespace =
+    typeof args.namespace === "string" && args.namespace.trim()
+      ? args.namespace.trim()
+      : typeof args.schema === "string" && args.schema.trim()
+        ? args.schema.trim()
+        : namespace?.trim() || undefined;
+  const request: RowChangeRequest = {
+    table: args.table as string,
+    pk_column: args.pk_column as string,
+    changes: args.changes as RowChangeRequest["changes"],
+    ...(resolvedNamespace ? { namespace: resolvedNamespace } : {}),
+  };
   if (!isTableAllowed(currentEgressPolicy(), request.table)) {
     throw new Error(`Table "${request.table}" is hidden from the agent by the AI privacy settings.`);
   }

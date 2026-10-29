@@ -56,7 +56,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const target = useAgentTarget(pickedConnId);
-  const { activeConn, activeObj, namespace, env, knownTables } = target;
+  const { activeConn, activeObj, database, namespace, env, knownTables } = target;
   const isProduction = env === "production";
 
   // Full auto is not allowed against production: fall back to auto-safe.
@@ -99,7 +99,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
   }, [activeThread?.messages.length, sending]);
 
   const send = useAgentSend({
-    conn: activeConn, activeObj, namespace, modelId: effectiveModelId, mode: agentMode,
+    conn: activeConn, activeObj, database, namespace, modelId: effectiveModelId, mode: agentMode,
     promptDraft: settings.ai.agent_system_prompt ?? "",
   });
 
@@ -215,6 +215,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
         {activeThread?.messages.map((msg) => (
           <AgentMessageBubble
             key={msg.id} message={msg} connId={activeConn?.id ?? null}
+            namespace={namespace}
             knownTables={knownTables}
             onOpenInConsole={handleOpenInConsole} onOpenTable={handleOpenTable}
             onApproveToolCall={approve}

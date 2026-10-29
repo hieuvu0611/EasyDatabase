@@ -4,7 +4,7 @@ import { loadSavedConnections, connectConnection, disconnectConnection, deleteSa
 import { MoveGroupModal, CreateGroupModal, RenameGroupModal } from "./GroupModals";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ENGINE_META } from "../connection/engineMeta";
-import { listTables, listDatabases, switchMongoDb, runQuery } from "./schemaApi";
+import { listTables, listDatabases, runQuery } from "./schemaApi";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { tableObject, consoleObject, erObject, compareObject } from "../workspace/workspaceObjects";
 import { useToast } from "../../shared/ui/Toast";
@@ -95,8 +95,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     try {
       let list = tables[key];
       if (!list) {
-        if (namespace) await switchMongoDb(connId, namespace);
-        list = await listTables(connId);
+        list = await (namespace ? listTables(connId, namespace) : listTables(connId));
         const loaded = list;
         setTables((prev) => ({ ...prev, [key]: loaded }));
       }
@@ -117,9 +116,11 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     afterRun: () => void,
   ) => {
     try {
-      if (hasDatabaseLevel(p.engine) && p.db) await switchMongoDb(p.connId, p.db);
+      const ns = hasDatabaseLevel(p.engine) && p.db ? p.db : undefined;
       setBusyId(`${p.connId}:${p.tableName}`);
-      await runQuery(p.connId, buildQuery(p.engine, p.tableName, p.db));
+      await (ns
+        ? runQuery(p.connId, buildQuery(p.engine, p.tableName, p.db), ns)
+        : runQuery(p.connId, buildQuery(p.engine, p.tableName, p.db)));
       toast(t(okKey).replace("{name}", p.tableName), "success");
       afterRun();
     } catch (e) {
@@ -228,8 +229,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     const key = `${connId}:${db}`;
     setDbBusy(key);
     try {
-      await switchMongoDb(connId, db);
-      const list = await listTables(connId);
+      const list = await listTables(connId, db);
       setTables((prev) => ({ ...prev, [key]: list }));
     } catch (e) {
       setConnError(connId, String(e));
@@ -283,14 +283,8 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     return () => window.removeEventListener("refresh-explorer", listener);
   }, []);
 
-  const openNamespaced = async (connId: string, engine: string, db: string, table: string) => {
-    try {
-      // The driver has a single "current database": point it at this table's database before the grid queries it.
-      await switchMongoDb(connId, db);
-      openObject(tableObject({ id: connId, db_type: engine as DbType }, table, db));
-    } catch (e) {
-      setConnError(connId, String(e));
-    }
+  const openNamespaced = (connId: string, engine: string, db: string, table: string) => {
+    openObject(tableObject({ id: connId, db_type: engine as DbType }, table, db));
   };
 
   const handleDisconnect = async (id: string) => {

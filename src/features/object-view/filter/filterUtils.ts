@@ -22,6 +22,18 @@ export function quoteIdent(ident: string, engine?: string): string {
 }
 
 /**
+ * Qualifies a table identifier with its schema/namespace when applicable (e.g. PostgreSQL).
+ * Quotes each identifier component independently so schema names containing dots or quotes remain safe.
+ */
+export function qualifyTable(table: string, engine?: string, namespace?: string): string {
+  const trimmedNs = namespace?.trim();
+  if (engine === "postgres" && trimmedNs) {
+    return `${quoteIdent(trimmedNs, "postgres")}.${quoteIdent(table, "postgres")}`;
+  }
+  return quoteIdent(table, engine);
+}
+
+/**
  * Checks whether a Postgres identifier needs double quotes.
  * (e.g., has uppercase letters, spaces, hyphens, or begins with non-letter).
  */

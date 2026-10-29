@@ -77,18 +77,20 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "namespace": { "type": "string", "description": "Optional schema/database namespace override" }
                 },
                 "required": ["conn_id"]
             }
         },
         {
             "name": "list_tables",
-            "description": "List all tables or collections in the current database/schema.",
+            "description": "List all tables or collections in the current or specified database/schema.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID from list_connections" }
+                    "conn_id":   { "type": "string", "description": "Connection ID from list_connections" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL), database (MongoDB), or DB index (Redis)" }
                 },
                 "required": ["conn_id"]
             }
@@ -99,8 +101,9 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "table":   { "type": "string", "description": "Table or collection name" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "table":     { "type": "string", "description": "Table or collection name" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL), database (MongoDB), or DB index (Redis)" }
                 },
                 "required": ["conn_id", "table"]
             }
@@ -111,7 +114,8 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL), database (MongoDB), or DB index (Redis)" }
                 },
                 "required": ["conn_id"]
             }
@@ -122,8 +126,9 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "table":   { "type": "string", "description": "Table name" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "table":     { "type": "string", "description": "Table name" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MongoDB)" }
                 },
                 "required": ["conn_id", "table"]
             }
@@ -134,8 +139,9 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "table":   { "type": "string", "description": "Table name" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "table":     { "type": "string", "description": "Table name" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL)" }
                 },
                 "required": ["conn_id", "table"]
             }
@@ -146,8 +152,9 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "table":   { "type": "string", "description": "Table or collection name" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "table":     { "type": "string", "description": "Table or collection name" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL), database (MongoDB), or DB index (Redis)" }
                 },
                 "required": ["conn_id", "table"]
             }
@@ -160,8 +167,9 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "sql":     { "type": "string", "description": "SQL query to execute" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "sql":       { "type": "string", "description": "SQL query to execute" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL), database (MongoDB), or DB index (Redis)" }
                 },
                 "required": ["conn_id", "sql"]
             }
@@ -174,6 +182,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":         { "type": "string", "description": "Connection ID" },
                     "collection":      { "type": "string", "description": "MongoDB collection name" },
+                    "namespace":       { "type": "string", "description": "Optional MongoDB database name" },
                     "filter_json":     { "type": "string", "description": "JSON filter query, e.g. '{\"status\": \"active\"}'" },
                     "projection_json": { "type": "string", "description": "Optional JSON projection, e.g. '{\"name\": 1, \"email\": 1}'" },
                     "sort_json":       { "type": "string", "description": "Optional JSON sort, e.g. '{\"created_at\": -1}'" },
@@ -191,6 +200,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":     { "type": "string", "description": "Connection ID" },
                     "collection":  { "type": "string", "description": "MongoDB collection name" },
+                    "namespace":   { "type": "string", "description": "Optional MongoDB database name" },
                     "filter_json": { "type": "string", "description": "Optional JSON filter query" }
                 },
                 "required": ["conn_id", "collection"]
@@ -203,9 +213,10 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "table":   { "type": "string", "description": "Target table name" },
-                    "values":  { "type": "object", "description": "Key-value object mapping column names to values" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "table":     { "type": "string", "description": "Target table name" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MongoDB)" },
+                    "values":    { "type": "object", "description": "Key-value object mapping column names to values" }
                 },
                 "required": ["conn_id", "table", "values"]
             }
@@ -219,6 +230,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":   { "type": "string", "description": "Connection ID" },
                     "table":     { "type": "string", "description": "Target table name" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MongoDB)" },
                     "pk_column": { "type": "string", "description": "Primary key column name" },
                     "pk_value":  { "description": "Primary key value of the row to update" },
                     "values":    { "type": "object", "description": "Key-value object of columns to update" }
@@ -235,6 +247,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":   { "type": "string", "description": "Connection ID" },
                     "table":     { "type": "string", "description": "Target table name" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MongoDB)" },
                     "pk_column": { "type": "string", "description": "Primary key column name" },
                     "pk_value":  { "description": "Primary key value of the row to delete" }
                 },
@@ -248,11 +261,12 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "table":   { "type": "string", "description": "Target table name" },
-                    "inserts": { "type": "array", "description": "Array of { table, values } objects" },
-                    "updates": { "type": "array", "description": "Array of { table, pk_column, pk_value, values } objects" },
-                    "deletes": { "type": "array", "description": "Array of { table, pk_column, pk_value } objects" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "table":     { "type": "string", "description": "Target table name" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MongoDB)" },
+                    "inserts":   { "type": "array", "description": "Array of { table, values } objects" },
+                    "updates":   { "type": "array", "description": "Array of { table, pk_column, pk_value, values } objects" },
+                    "deletes":   { "type": "array", "description": "Array of { table, pk_column, pk_value } objects" }
                 },
                 "required": ["conn_id", "table"]
             }
@@ -265,6 +279,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":    { "type": "string", "description": "Connection ID" },
                     "collection": { "type": "string", "description": "Collection name" },
+                    "namespace":  { "type": "string", "description": "Optional MongoDB database name" },
                     "document":   { "type": "object", "description": "JSON document to insert" }
                 },
                 "required": ["conn_id", "collection", "document"]
@@ -278,6 +293,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":    { "type": "string", "description": "Connection ID" },
                     "collection": { "type": "string", "description": "Collection name" },
+                    "namespace":  { "type": "string", "description": "Optional MongoDB database name" },
                     "filter":     { "type": "object", "description": "MongoDB filter JSON object" },
                     "update":     { "type": "object", "description": "MongoDB update operator JSON object, e.g. {\"$set\": {...}}" },
                     "upsert":     { "type": "boolean", "description": "Insert if no documents match" }
@@ -293,6 +309,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":    { "type": "string", "description": "Connection ID" },
                     "collection": { "type": "string", "description": "Collection name" },
+                    "namespace":  { "type": "string", "description": "Optional MongoDB database name" },
                     "filter":     { "type": "object", "description": "MongoDB filter JSON object to match documents for deletion" }
                 },
                 "required": ["conn_id", "collection", "filter"]
@@ -306,6 +323,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":       { "type": "string", "description": "Connection ID" },
                     "collection":    { "type": "string", "description": "Collection name" },
+                    "namespace":     { "type": "string", "description": "Optional MongoDB database name" },
                     "pipeline_json": { "type": "string", "description": "JSON array of aggregation pipeline stages, e.g. '[{\"$match\": {\"status\": \"active\"}}, {\"$group\": {\"_id\": \"$category\", \"count\": {\"$sum\": 1}}}]'" }
                 },
                 "required": ["conn_id", "collection", "pipeline_json"]
@@ -319,6 +337,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":     { "type": "string", "description": "Connection ID" },
                     "collection":  { "type": "string", "description": "Collection name" },
+                    "namespace":   { "type": "string", "description": "Optional MongoDB database name" },
                     "filter":      { "type": "object", "description": "Filter to identify the document to replace" },
                     "replacement": { "type": "object", "description": "New document content" }
                 },
@@ -343,8 +362,9 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "command": { "type": "string", "description": "Native Redis command string" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "command":   { "type": "string", "description": "Native Redis command string" },
+                    "namespace": { "type": "string", "description": "Optional Redis DB index (0-15)" }
                 },
                 "required": ["conn_id", "command"]
             }
@@ -355,9 +375,10 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "sql":     { "type": "string", "description": "SQL query to explain" },
-                    "analyze": { "type": "boolean", "description": "If true and write permissions allowed, run EXPLAIN ANALYZE (executes the query)" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "sql":       { "type": "string", "description": "SQL query to explain" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL)" },
+                    "analyze":   { "type": "boolean", "description": "If true and write permissions allowed, run EXPLAIN ANALYZE (executes the query)" }
                 },
                 "required": ["conn_id", "sql"]
             }
@@ -368,9 +389,10 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id": { "type": "string", "description": "Connection ID" },
-                    "name":    { "type": "string", "description": "Checkpoint name/label" },
-                    "note":    { "type": "string", "description": "Optional note describing why this checkpoint was created" }
+                    "conn_id":   { "type": "string", "description": "Connection ID" },
+                    "name":      { "type": "string", "description": "Checkpoint name/label" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MongoDB)" },
+                    "note":      { "type": "string", "description": "Optional note describing why this checkpoint was created" }
                 },
                 "required": ["conn_id", "name"]
             }
@@ -710,6 +732,16 @@ async fn tool_disconnect_connection(args: Value, state: &AppState) -> Result<Str
     Ok(json!({ "id": conn_id, "status": "disconnected" }).to_string())
 }
 
+fn extract_namespace(args: &Value) -> Option<String> {
+    args.get("namespace")
+        .or_else(|| args.get("schema"))
+        .or_else(|| args.get("database"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 async fn tool_list_databases(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     check_schema_permission(conn_id).await?;
@@ -720,18 +752,26 @@ async fn tool_list_databases(args: Value, state: &AppState) -> Result<String, St
 
 async fn tool_list_schemas(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
+    let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let schemas = driver.list_schemas().await.map_err(|e| e.0)?;
+    let schemas = driver
+        .list_schemas_in(namespace.as_deref())
+        .await
+        .map_err(|e| e.0)?;
     let names: Vec<&str> = schemas.iter().map(|s| s.name.as_str()).collect();
     Ok(serde_json::to_string(&names).unwrap_or_default())
 }
 
 async fn tool_list_tables(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
+    let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let tables = driver.list_tables().await.map_err(|e| e.0)?;
+    let tables = driver
+        .list_tables_in(namespace.as_deref())
+        .await
+        .map_err(|e| e.0)?;
     let names: Vec<&str> = tables.iter().map(|t| t.name.as_str()).collect();
     Ok(serde_json::to_string(&names).unwrap_or_default())
 }
@@ -739,10 +779,14 @@ async fn tool_list_tables(args: Value, state: &AppState) -> Result<String, Strin
 async fn tool_describe_table(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
+    let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
 
-    let columns = driver.describe_table(table).await.map_err(|e| e.0)?;
+    let columns = driver
+        .describe_table_in(namespace.as_deref(), table)
+        .await
+        .map_err(|e| e.0)?;
     let cols: Vec<Value> = columns
         .into_iter()
         .map(|c| {
@@ -760,36 +804,52 @@ async fn tool_describe_table(args: Value, state: &AppState) -> Result<String, St
 
 async fn tool_describe_schema(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
+    let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let schema = driver.describe_schema().await.map_err(|e| e.0)?;
+    let schema = driver
+        .describe_schema_in(namespace.as_deref())
+        .await
+        .map_err(|e| e.0)?;
     Ok(serde_json::to_string_pretty(&schema).unwrap_or_default())
 }
 
 async fn tool_list_indexes(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
+    let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let indexes = driver.list_indexes(table).await.map_err(|e| e.0)?;
+    let indexes = driver
+        .list_indexes_in(namespace.as_deref(), table)
+        .await
+        .map_err(|e| e.0)?;
     Ok(serde_json::to_string_pretty(&indexes).unwrap_or_default())
 }
 
 async fn tool_list_foreign_keys(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
+    let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let fks = driver.list_foreign_keys(table).await.map_err(|e| e.0)?;
+    let fks = driver
+        .list_foreign_keys_in(namespace.as_deref(), table)
+        .await
+        .map_err(|e| e.0)?;
     Ok(serde_json::to_string_pretty(&fks).unwrap_or_default())
 }
 
 async fn tool_count_rows(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
+    let namespace = extract_namespace(&args);
     check_query_permission(conn_id).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let count = driver.count_rows(table).await.map_err(|e| e.0)?;
+    let count = driver
+        .count_rows_in(namespace.as_deref(), table)
+        .await
+        .map_err(|e| e.0)?;
     Ok(json!({ "table": table, "row_count": count }).to_string())
 }
 
@@ -798,6 +858,7 @@ async fn tool_count_rows(args: Value, state: &AppState) -> Result<String, String
 async fn tool_run_query(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let sql = args["sql"].as_str().ok_or("Missing sql")?;
+    let namespace = extract_namespace(&args);
 
     ensure_connection_mcp_allowed(conn_id).await?;
 
@@ -819,10 +880,13 @@ async fn tool_run_query(args: Value, state: &AppState) -> Result<String, String>
     }
 
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let result = tokio::time::timeout(MCP_QUERY_TIMEOUT, driver.run_query(sql))
-        .await
-        .map_err(|_| format!("Query timed out after {}s", MCP_QUERY_TIMEOUT.as_secs()))?
-        .map_err(|e| e.0)?;
+    let result = tokio::time::timeout(
+        MCP_QUERY_TIMEOUT,
+        driver.run_query_in(namespace.as_deref(), sql),
+    )
+    .await
+    .map_err(|_| format!("Query timed out after {}s", MCP_QUERY_TIMEOUT.as_secs()))?
+    .map_err(|e| e.0)?;
 
     // Audit log (fire-and-forget — never delay tool response)
     let sql_owned = sql.to_string();
@@ -837,6 +901,7 @@ async fn tool_run_query(args: Value, state: &AppState) -> Result<String, String>
 async fn tool_mongo_query(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
+    let namespace = extract_namespace(&args);
     check_query_permission(conn_id).await?;
 
     let filter_json = args
@@ -855,7 +920,8 @@ async fn tool_mongo_query(args: Value, state: &AppState) -> Result<String, Strin
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
     let result = tokio::time::timeout(
         MCP_QUERY_TIMEOUT,
-        driver.query_collection(
+        driver.query_collection_in(
+            namespace.as_deref(),
             collection,
             filter_json,
             project_json,
@@ -876,6 +942,7 @@ async fn tool_mongo_query(args: Value, state: &AppState) -> Result<String, Strin
 async fn tool_mongo_count(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
+    let namespace = extract_namespace(&args);
     check_query_permission(conn_id).await?;
 
     let filter_json = args
@@ -885,7 +952,7 @@ async fn tool_mongo_count(args: Value, state: &AppState) -> Result<String, Strin
 
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
     let count = driver
-        .count_documents(collection, filter_json)
+        .count_documents_in(namespace.as_deref(), collection, filter_json)
         .await
         .map_err(|e| e.0)?;
     Ok(json!({ "collection": collection, "document_count": count }).to_string())
@@ -896,6 +963,7 @@ async fn tool_mongo_count(args: Value, state: &AppState) -> Result<String, Strin
 async fn tool_insert_row(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
+    let namespace = extract_namespace(&args);
     let values_obj = args.get("values").ok_or("Missing values object")?;
     let values = serde_json::from_value(values_obj.clone())
         .map_err(|e| format!("Invalid values object: {e}"))?;
@@ -905,6 +973,7 @@ async fn tool_insert_row(args: Value, state: &AppState) -> Result<String, String
 
     let input = InsertRowInput {
         table: table.to_string(),
+        namespace,
         values,
     };
     let result = tokio::time::timeout(MCP_QUERY_TIMEOUT, driver.insert_row(input))
@@ -924,6 +993,7 @@ async fn tool_insert_row(args: Value, state: &AppState) -> Result<String, String
 async fn tool_update_row(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
+    let namespace = extract_namespace(&args);
     let pk_column = args["pk_column"].as_str().ok_or("Missing pk_column")?;
     let pk_value = args.get("pk_value").cloned().ok_or("Missing pk_value")?;
     let values_obj = args.get("values").ok_or("Missing values object")?;
@@ -935,6 +1005,7 @@ async fn tool_update_row(args: Value, state: &AppState) -> Result<String, String
 
     let input = UpdateRowInput {
         table: table.to_string(),
+        namespace,
         pk_column: pk_column.to_string(),
         pk_value,
         values,
@@ -957,6 +1028,7 @@ async fn tool_update_row(args: Value, state: &AppState) -> Result<String, String
 async fn tool_delete_row(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
+    let namespace = extract_namespace(&args);
     let pk_column = args["pk_column"].as_str().ok_or("Missing pk_column")?;
     let pk_value = args.get("pk_value").cloned().ok_or("Missing pk_value")?;
 
@@ -965,6 +1037,7 @@ async fn tool_delete_row(args: Value, state: &AppState) -> Result<String, String
 
     let input = DeleteRowInput {
         table: table.to_string(),
+        namespace,
         pk_column: pk_column.to_string(),
         pk_value,
     };
@@ -985,6 +1058,7 @@ async fn tool_delete_row(args: Value, state: &AppState) -> Result<String, String
 async fn tool_apply_batch_edits(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
+    let namespace = extract_namespace(&args);
 
     let updates: Vec<UpdateRowInput> = args
         .get("updates")
@@ -1010,6 +1084,7 @@ async fn tool_apply_batch_edits(args: Value, state: &AppState) -> Result<String,
 
     let input = BatchEditInput {
         table: table.to_string(),
+        namespace,
         updates,
         inserts,
         deletes,
@@ -1033,6 +1108,7 @@ async fn tool_apply_batch_edits(args: Value, state: &AppState) -> Result<String,
 async fn tool_mongo_insert_document(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
+    let namespace = extract_namespace(&args);
     let doc_obj = args.get("document").ok_or("Missing document object")?;
     let document = serde_json::from_value(doc_obj.clone())
         .map_err(|e| format!("Invalid document object: {e}"))?;
@@ -1042,6 +1118,7 @@ async fn tool_mongo_insert_document(args: Value, state: &AppState) -> Result<Str
 
     let input = InsertDocumentInput {
         collection: collection.to_string(),
+        namespace,
         document,
     };
     let result = tokio::time::timeout(MCP_QUERY_TIMEOUT, driver.insert_document(input))
@@ -1061,6 +1138,7 @@ async fn tool_mongo_insert_document(args: Value, state: &AppState) -> Result<Str
 async fn tool_mongo_update_documents(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
+    let namespace = extract_namespace(&args);
     let filter_obj = args.get("filter").ok_or("Missing filter object")?;
     let update_obj = args.get("update").ok_or("Missing update object")?;
     let filter = serde_json::from_value(filter_obj.clone())
@@ -1074,6 +1152,7 @@ async fn tool_mongo_update_documents(args: Value, state: &AppState) -> Result<St
 
     let input = UpdateDocumentInput {
         collection: collection.to_string(),
+        namespace,
         filter,
         update,
         upsert,
@@ -1095,6 +1174,7 @@ async fn tool_mongo_update_documents(args: Value, state: &AppState) -> Result<St
 async fn tool_mongo_delete_documents(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
+    let namespace = extract_namespace(&args);
     let filter_obj = args.get("filter").ok_or("Missing filter object")?;
     let filter = serde_json::from_value(filter_obj.clone())
         .map_err(|e| format!("Invalid filter object: {e}"))?;
@@ -1104,6 +1184,7 @@ async fn tool_mongo_delete_documents(args: Value, state: &AppState) -> Result<St
 
     let input = DeleteDocumentInput {
         collection: collection.to_string(),
+        namespace,
         filter,
     };
     let result = tokio::time::timeout(MCP_QUERY_TIMEOUT, driver.delete_documents(input))
@@ -1138,6 +1219,7 @@ fn pipeline_has_write_stage(pipeline_json: &str) -> bool {
 async fn tool_mongo_aggregate(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
+    let namespace = extract_namespace(&args);
     let pipeline_json = args["pipeline_json"]
         .as_str()
         .ok_or("Missing pipeline_json")?;
@@ -1151,7 +1233,7 @@ async fn tool_mongo_aggregate(args: Value, state: &AppState) -> Result<String, S
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
     let result = tokio::time::timeout(
         MCP_QUERY_TIMEOUT,
-        driver.aggregate(collection, pipeline_json),
+        driver.aggregate_in(namespace.as_deref(), collection, pipeline_json),
     )
     .await
     .map_err(|_| {
@@ -1168,6 +1250,7 @@ async fn tool_mongo_aggregate(args: Value, state: &AppState) -> Result<String, S
 async fn tool_mongo_replace_document(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
+    let namespace = extract_namespace(&args);
     let filter_obj = args.get("filter").ok_or("Missing filter object")?;
     let replacement_obj = args
         .get("replacement")
@@ -1184,6 +1267,7 @@ async fn tool_mongo_replace_document(args: Value, state: &AppState) -> Result<St
 
     let input = ReplaceDocumentInput {
         collection: collection.to_string(),
+        namespace,
         filter,
         replacement,
         upsert,
@@ -1223,6 +1307,7 @@ async fn tool_set_database(args: Value, state: &AppState) -> Result<String, Stri
 async fn tool_redis_command(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let command = args["command"].as_str().ok_or("Missing command")?;
+    let namespace = extract_namespace(&args);
 
     ensure_connection_mcp_allowed(conn_id).await?;
 
@@ -1239,10 +1324,13 @@ async fn tool_redis_command(args: Value, state: &AppState) -> Result<String, Str
     }
 
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let result = tokio::time::timeout(MCP_QUERY_TIMEOUT, driver.run_query(command))
-        .await
-        .map_err(|_| format!("Command timed out after {}s", MCP_QUERY_TIMEOUT.as_secs()))?
-        .map_err(|e| e.0)?;
+    let result = tokio::time::timeout(
+        MCP_QUERY_TIMEOUT,
+        driver.run_query_in(namespace.as_deref(), command),
+    )
+    .await
+    .map_err(|_| format!("Command timed out after {}s", MCP_QUERY_TIMEOUT.as_secs()))?
+    .map_err(|e| e.0)?;
 
     let log_msg = format!("REDIS: {command}");
     let conn_id_owned = conn_id.to_string();
@@ -1256,6 +1344,7 @@ async fn tool_redis_command(args: Value, state: &AppState) -> Result<String, Str
 async fn tool_explain_query(args: Value, state: &AppState) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let sql = args["sql"].as_str().ok_or("Missing sql")?;
+    let namespace = extract_namespace(&args);
     let analyze = args
         .get("analyze")
         .and_then(|v| v.as_bool())
@@ -1272,10 +1361,13 @@ async fn tool_explain_query(args: Value, state: &AppState) -> Result<String, Str
         check_write_permission(state, conn_id).await?;
     }
 
-    let result = tokio::time::timeout(MCP_QUERY_TIMEOUT, driver.run_query(&plan.explain_sql))
-        .await
-        .map_err(|_| format!("Query timed out after {}s", MCP_QUERY_TIMEOUT.as_secs()))?
-        .map_err(|e| e.0)?;
+    let result = tokio::time::timeout(
+        MCP_QUERY_TIMEOUT,
+        driver.run_query_in(namespace.as_deref(), &plan.explain_sql),
+    )
+    .await
+    .map_err(|_| format!("Query timed out after {}s", MCP_QUERY_TIMEOUT.as_secs()))?
+    .map_err(|e| e.0)?;
 
     render_query_result(&result, MCP_MAX_ROWS)
 }
@@ -1284,6 +1376,7 @@ async fn tool_create_checkpoint(args: Value, state: &AppState) -> Result<String,
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let name = args["name"].as_str().ok_or("Missing name")?;
     let note = args.get("note").and_then(|v| v.as_str()).unwrap_or("");
+    let namespace = extract_namespace(&args);
 
     ensure_connection_mcp_allowed(conn_id).await?;
     check_write_permission(state, conn_id).await?;
@@ -1299,14 +1392,20 @@ async fn tool_create_checkpoint(args: Value, state: &AppState) -> Result<String,
     let file_path = data_dir.join(filename);
 
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    driver.backup_to_path(&file_path).await.map_err(|e| e.0)?;
+    driver
+        .backup_to_path_in(namespace.as_deref(), &file_path)
+        .await
+        .map_err(|e| e.0)?;
 
     let store = crate::checkpoint::store::CheckpointStore::new(root);
     let engine = state.db_type(conn_id).unwrap_or_else(|_| "sql".to_string());
+    let manifest_namespace = namespace
+        .or_else(|| driver.current_namespace())
+        .unwrap_or_else(|| "default".to_string());
     let manifest = crate::checkpoint::CheckpointManifest {
         id: uuid::Uuid::new_v4().to_string(),
         engine,
-        namespace: "default".to_string(),
+        namespace: manifest_namespace,
         name: name.to_string(),
         note: note.to_string(),
         file_path: file_path.to_string_lossy().to_string(),

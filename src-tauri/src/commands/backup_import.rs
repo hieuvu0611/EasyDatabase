@@ -11,6 +11,7 @@ pub async fn import_csv_data(
     table: String,
     file_path: String,
     mapping: HashMap<String, String>, // Target DB Column -> Source CSV Header Name
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     if state.is_read_only(&conn_id) {
@@ -72,14 +73,16 @@ pub async fn import_csv_data(
         chunk.push(row_values);
         if chunk.len() >= batch_size {
             driver
-                .bulk_insert(&table, &dest_columns, chunk.clone())
+                .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, chunk.clone())
                 .await?;
             chunk.clear();
         }
     }
 
     if !chunk.is_empty() {
-        driver.bulk_insert(&table, &dest_columns, chunk).await?;
+        driver
+            .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, chunk)
+            .await?;
     }
 
     Ok(())
@@ -91,6 +94,7 @@ pub async fn import_json_data(
     table: String,
     file_path: String,
     mapping: HashMap<String, String>, // Target DB Column -> Source JSON Field Name
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     if state.is_read_only(&conn_id) {
@@ -153,7 +157,9 @@ pub async fn import_json_data(
 
             if chunk.len() >= batch_size {
                 let to_insert = std::mem::take(&mut chunk);
-                driver.bulk_insert(&table, &dest_columns, to_insert).await?;
+                driver
+                    .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, to_insert)
+                    .await?;
             }
         }
     } else {
@@ -180,13 +186,17 @@ pub async fn import_json_data(
 
             if chunk.len() >= batch_size {
                 let to_insert = std::mem::take(&mut chunk);
-                driver.bulk_insert(&table, &dest_columns, to_insert).await?;
+                driver
+                    .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, to_insert)
+                    .await?;
             }
         }
     }
 
     if !chunk.is_empty() {
-        driver.bulk_insert(&table, &dest_columns, chunk).await?;
+        driver
+            .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, chunk)
+            .await?;
     }
 
     Ok(())
@@ -196,11 +206,12 @@ pub async fn import_json_data(
 pub async fn create_database_backup(
     conn_id: String,
     output_path: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let driver = state.driver(&conn_id)?;
     driver
-        .backup_to_path(std::path::Path::new(&output_path))
+        .backup_to_path_in(namespace.as_deref(), std::path::Path::new(&output_path))
         .await?;
     Ok(())
 }
@@ -249,15 +260,9 @@ pub fn start_database_backup(
             },
         );
 
-        if let Some(ref db) = db_name {
-            if !db.is_empty() {
-                let _ = driver.set_database(db).await;
-            }
-        }
-
-        // Run backup
+        // Run backup in the requested namespace without mutating connection-wide driver state.
         match driver
-            .backup_to_path(std::path::Path::new(&output_path))
+            .backup_to_path_in(db_name.as_deref(), std::path::Path::new(&output_path))
             .await
         {
             Ok(()) => {
@@ -507,11 +512,6 @@ pub fn start_database_restore(
             },
         );
 
-        // Switch database if needed
-        if let Some(ref db) = db_name {
-            let _ = driver.set_database(db).await;
-        }
-
         // Read and parse statements
         let file = match std::fs::File::open(&file_path) {
             Ok(f) => f,
@@ -595,7 +595,7 @@ pub fn start_database_restore(
         };
 
         let (final_status, final_error) = match driver
-            .execute_script(&statements, cont_on_err, &on_progress)
+            .execute_script_in(db_name.as_deref(), &statements, cont_on_err, &on_progress)
             .await
         {
             Ok(outcome) if outcome.error_count > 0 => (
@@ -631,6 +631,7 @@ pub fn start_database_restore(
 pub async fn restore_database_backup(
     conn_id: String,
     file_path: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     if state.is_read_only(&conn_id) {
@@ -643,7 +644,9 @@ pub async fn restore_database_backup(
     let statements = parse_backup_statements_from_reader(std::io::BufReader::new(file))
         .map_err(|e| AppError::new(e.to_string()))?;
 
-    driver.execute_script(&statements, false, &|_| {}).await?;
+    driver
+        .execute_script_in(namespace.as_deref(), &statements, false, &|_| {})
+        .await?;
     Ok(())
 }
 
@@ -760,6 +763,7 @@ pub async fn import_raw_csv_data(
     table: String,
     content: String,
     mapping: HashMap<String, String>,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let temp_dir = std::env::temp_dir();
@@ -771,6 +775,7 @@ pub async fn import_raw_csv_data(
         table,
         temp_file.to_string_lossy().to_string(),
         mapping,
+        namespace,
         state,
     )
     .await;
@@ -784,6 +789,7 @@ pub async fn import_raw_json_data(
     table: String,
     content: String,
     mapping: HashMap<String, String>,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let temp_dir = std::env::temp_dir();
@@ -795,6 +801,7 @@ pub async fn import_raw_json_data(
         table,
         temp_file.to_string_lossy().to_string(),
         mapping,
+        namespace,
         state,
     )
     .await;

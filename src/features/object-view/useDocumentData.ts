@@ -9,6 +9,7 @@ import { useToast } from "../../shared/ui/Toast";
 import { useTranslation } from "../../hooks/useTranslation";
 import { parseMongoQuery } from "../../lib/mongoQueryParser";
 import { useProgressiveCount } from "./useProgressiveCount";
+import { qualifyTable } from "./filter/filterUtils";
 
 /** Cards mounted per task: a 500-doc page mounted at once is one ~40k-node, ~65ms+ long task. */
 const CARD_RENDER_CHUNK = 50;
@@ -92,8 +93,8 @@ export function useDocumentData(object: OpenObject) {
       try {
         await ensureMongoDb(object);
         const [cols, total] = await Promise.all([
-          describeTable(object.connId, object.table),
-          countRows(object.connId, object.table),
+          describeTable(object.connId, object.table, object.database),
+          countRows(object.connId, object.table, object.database),
         ]);
         setColumns(cols);
         setTotalRows(total);
@@ -103,7 +104,7 @@ export function useDocumentData(object: OpenObject) {
       }
     };
     fetchMeta();
-  }, [object.connId, object.table, refreshKey, object.id]);
+  }, [object.connId, object.table, object.database, refreshKey, object.id]);
 
   // Load documents
   useEffect(() => {
@@ -117,6 +118,7 @@ export function useDocumentData(object: OpenObject) {
         if (isCancelled || seq !== fetchSeqRef.current) return;
         let queryStr = "";
         let filterJson = "{}";
+        const qualifiedTable = qualifyTable(object.table, object.engine, object.database);
         if (isMongo) {
           const filterStr = appliedFilter.trim();
           if (filterStr) {
@@ -161,14 +163,13 @@ export function useDocumentData(object: OpenObject) {
           const finalSkip = appliedSkip > 0 ? appliedSkip : (page * pageSize);
           queryStr += `.limit(${finalLimit}).skip(${finalSkip})`;
         } else {
-          const quoteIdent = (ident: string) => object.engine === "mysql" ? `\`${ident.replace(/`/g, "``")}\`` : `"${ident.replace(/"/g, '""')}"`;
-          queryStr = `SELECT * FROM ${quoteIdent(object.table)}`;
+          queryStr = `SELECT * FROM ${qualifiedTable}`;
           if (appliedFilter.trim()) {
             queryStr += ` WHERE ${appliedFilter}`;
           }
           queryStr += ` LIMIT ${pageSize} OFFSET ${page * pageSize}`;
         }
-        const data = await runQuery(object.connId, queryStr);
+        const data = await runQuery(object.connId, queryStr, object.database);
         if (isCancelled || seq !== fetchSeqRef.current) return;
         setResult(data);
         // Clear old selections when new page loads
@@ -178,18 +179,17 @@ export function useDocumentData(object: OpenObject) {
         try {
           if (isMongo) {
             const countQuery = `db.${object.table}.countDocuments(${filterJson})`;
-            const countData = await runQuery(object.connId, countQuery);
+            const countData = await runQuery(object.connId, countQuery, object.database);
             if (isCancelled || seq !== fetchSeqRef.current) return;
             const total = Number(cellAt(countData.rows[0], 0) ?? 0);
             setTotalRows(total);
             setRowCount(object.id, total);
           } else {
-            const quoteIdent = (ident: string) => object.engine === "mysql" ? `\`${ident.replace(/`/g, "``")}\`` : `"${ident.replace(/"/g, '""')}"`;
-            let countQuery = `SELECT COUNT(*) as count FROM ${quoteIdent(object.table)}`;
+            let countQuery = `SELECT COUNT(*) as count FROM ${qualifiedTable}`;
             if (appliedFilter.trim()) {
               countQuery += ` WHERE ${appliedFilter}`;
             }
-            const countData = await runQuery(object.connId, countQuery);
+            const countData = await runQuery(object.connId, countQuery, object.database);
             if (isCancelled || seq !== fetchSeqRef.current) return;
             const total = Number(cellAt(countData.rows[0], 0) ?? 0);
             setTotalRows(total);
@@ -233,11 +233,13 @@ export function useDocumentData(object: OpenObject) {
     if (isMongo) {
       await insertDocument(object.connId, {
         collection: object.table,
+        namespace: object.database,
         document,
       });
     } else {
       await insertRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         values: document,
       });
     }
@@ -249,24 +251,27 @@ export function useDocumentData(object: OpenObject) {
     if (isMongo) {
       await replaceDocument(object.connId, {
         collection: object.table,
+        namespace: object.database,
         filter: { _id: idHex },
         replacement,
       });
     } else {
       await updateRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         pk_column: primaryKey,
         pk_value: idHex,
         values: replacement,
       });
     }
     setRefreshKey(k => k + 1);
-  }, [isMongo, object.connId, object.table, primaryKey]);
+  }, [isMongo, object.connId, object.table, object.database, primaryKey]);
 
   const handleUpdateField = useCallback(async (idHex: string, key: string, newValue: unknown) => {
     if (isMongo) {
       await updateRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         pk_column: "_id",
         pk_value: idHex,
         values: { [key]: newValue },
@@ -274,6 +279,7 @@ export function useDocumentData(object: OpenObject) {
     } else {
       await updateRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         pk_column: primaryKey,
         pk_value: idHex,
         values: { [key]: newValue },
@@ -289,7 +295,7 @@ export function useDocumentData(object: OpenObject) {
       });
       return rowIndex === -1 ? prev : withCellUpdated(prev, rowIndex, key, newValue);
     });
-  }, [isMongo, object.connId, object.table, primaryKey]);
+  }, [isMongo, object.connId, object.table, object.database, primaryKey]);
 
   const handleDelete = useCallback(async (doc: Record<string, unknown>) => {
     const idHex = doc[primaryKey] !== undefined && doc[primaryKey] !== null ? String(doc[primaryKey]) : "";
@@ -297,17 +303,19 @@ export function useDocumentData(object: OpenObject) {
     if (isMongo) {
       await deleteDocuments(object.connId, {
         collection: object.table,
+        namespace: object.database,
         filter: { _id: idHex },
       });
     } else {
       await deleteRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         pk_column: primaryKey,
         pk_value: idHex,
       });
     }
     setRefreshKey(k => k + 1);
-  }, [isMongo, object.connId, object.table, primaryKey]);
+  }, [isMongo, object.connId, object.table, object.database, primaryKey]);
 
   const handleBulkDelete = async () => {
     if (selectedIds.size === 0) return;
@@ -317,11 +325,13 @@ export function useDocumentData(object: OpenObject) {
         if (isMongo) {
           await deleteDocuments(object.connId, {
             collection: object.table,
+            namespace: object.database,
             filter: { _id: idHex },
           });
         } else {
           await deleteRow(object.connId, {
             table: object.table,
+            namespace: object.database,
             pk_column: primaryKey,
             pk_value: idHex,
           });

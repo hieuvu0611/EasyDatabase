@@ -14,6 +14,7 @@ import type { ExplainNode } from "./ExplainTree";
 
 interface Params {
   connId: string;
+  namespace?: string;
   /** Workspace object id of the console tab (falls back to the connection id). */
   scopeId: string;
   viewRef: RefObject<EditorView | null>;
@@ -32,7 +33,7 @@ function assertSendable(text: string, message: (table: string) => string): void 
 }
 
 /** AI generate / explain / quick-fix and EXPLAIN ANALYZE state for the console. */
-export function useConsoleAi({ connId, scopeId, viewRef, error, isMysql, tables, getQueryToRun, loadSqlIntoEditor, clearError }: Params) {
+export function useConsoleAi({ connId, namespace, scopeId, viewRef, error, isMysql, tables, getQueryToRun, loadSqlIntoEditor, clearError }: Params) {
   const { toast } = useToast();
   const { t } = useTranslation();
   const blockedMessage = useCallback(
@@ -65,14 +66,14 @@ export function useConsoleAi({ connId, scopeId, viewRef, error, isMysql, tables,
     setExplanation(null);
     try {
       assertSendable(queryToExplain, blockedMessage);
-      const schemaContext = await buildSchemaContext(connId, tables.map((x) => x.name));
+      const schemaContext = await buildSchemaContext(connId, tables.map((x) => x.name), namespace);
       setExplanation(await explainSql(queryToExplain, schemaContext));
     } catch (e) {
       setExplainError(String(e));
     } finally {
       setExplaining(false);
     }
-  }, [connId, tables, blockedMessage]);
+  }, [connId, namespace, tables, blockedMessage]);
 
   const handleAnalyzePlan = useCallback(async () => {
     const q = getQueryToRun();
@@ -82,7 +83,7 @@ export function useConsoleAi({ connId, scopeId, viewRef, error, isMysql, tables,
     setExplainError(null);
     try {
       const explainQueryStr = isMysql ? `EXPLAIN FORMAT=JSON ${q}` : `EXPLAIN (ANALYZE, FORMAT JSON) ${q}`;
-      const res = await runQuery(connId, explainQueryStr);
+      const res = await runQuery(connId, explainQueryStr, namespace);
       const raw = cellAt(res.rows[0], 0);
       if (typeof raw === "string") {
         const parsed = JSON.parse(raw);
@@ -112,7 +113,7 @@ export function useConsoleAi({ connId, scopeId, viewRef, error, isMysql, tables,
     } finally {
       setAnalyzingPlan(false);
     }
-  }, [connId, getQueryToRun, isMysql]);
+  }, [connId, namespace, getQueryToRun, isMysql]);
 
   const generateQuery = useCallback(async () => {
     if (!aiPrompt.trim() || aiLoading) return;
@@ -122,7 +123,7 @@ export function useConsoleAi({ connId, scopeId, viewRef, error, isMysql, tables,
       let schemaContext = "";
       if (connId) {
         try {
-          const list = await listTables(connId);
+          const list = await (namespace ? listTables(connId, namespace) : listTables(connId));
           schemaContext = buildTableListContext(list.map((x) => x.name));
         } catch { /* schema context is best-effort */ }
       }
@@ -134,7 +135,7 @@ export function useConsoleAi({ connId, scopeId, viewRef, error, isMysql, tables,
     } finally {
       setAiLoading(false);
     }
-  }, [aiPrompt, aiLoading, connId, loadSqlIntoEditor]);
+  }, [aiPrompt, aiLoading, connId, namespace, loadSqlIntoEditor]);
 
   const handleAiQuickFix = useCallback(async () => {
     if (!error || !connId || aiFixing) return;

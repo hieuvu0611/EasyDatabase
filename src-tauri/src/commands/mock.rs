@@ -278,10 +278,16 @@ pub struct MockGenerationOptions {
     pub columns: Vec<MockColumnConfig>,
 }
 
-fn quote_table(db_type: &str, table: &str) -> String {
+fn quote_table(db_type: &str, table: &str, namespace: Option<&str>) -> String {
     match db_type {
         "postgres" => {
-            if table.contains('.') {
+            if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
+                format!(
+                    "\"{}\".\"{}\"",
+                    ns.replace('"', "\"\""),
+                    table.trim_matches('"').replace('"', "\"\"")
+                )
+            } else if table.contains('.') {
                 let parts: Vec<&str> = table.split('.').collect();
                 parts
                     .iter()
@@ -819,6 +825,7 @@ fn parent_key_rows(
 fn generate_mock_data_internal(
     conn_id: String,
     table: String,
+    namespace: Option<String>,
     options: MockGenerationOptions,
     state: AppState,
     depth: usize,
@@ -830,12 +837,13 @@ fn generate_mock_data_internal(
 
         let driver = state.driver(&conn_id)?;
         let db_type = state.db_type(&conn_id)?;
+        let ns = namespace.as_deref();
 
         // 1. Describe table
-        let db_columns = driver.describe_table(&table).await?;
+        let db_columns = driver.describe_table_in(ns, &table).await?;
 
         // 2. Fetch foreign keys
-        let fks = driver.list_foreign_keys(&table).await.unwrap_or_default();
+        let fks = driver.list_foreign_keys_in(ns, &table).await.unwrap_or_default();
 
         // 3. Resolve parent keys.
         let mut fk_parent_rows: HashMap<String, Vec<HashMap<String, Value>>> = HashMap::new();
@@ -850,7 +858,7 @@ fn generate_mock_data_internal(
 
             // Query parent values
             let parent_cols_quoted: Vec<String> = parent_cols.iter().map(|c| quote_column(&db_type, c)).collect();
-            let parent_table_quoted = quote_table(&db_type, &fk.referenced_table);
+            let parent_table_quoted = quote_table(&db_type, &fk.referenced_table, ns);
             let select_sql = format!(
                 "SELECT DISTINCT {} FROM {} LIMIT 100",
                 parent_cols_quoted.join(", "),
@@ -858,7 +866,7 @@ fn generate_mock_data_internal(
             );
 
             let mut parent_rows = Vec::new();
-            if let Ok(res) = driver.run_query(&select_sql).await {
+            if let Ok(res) = driver.run_query_in(ns, &select_sql).await {
                 parent_rows.extend(parent_key_rows(&res, &child_cols, &parent_cols));
             }
 
@@ -873,11 +881,13 @@ fn generate_mock_data_internal(
 
                 let conn_id_clone = conn_id.clone();
                 let ref_table = fk.referenced_table.clone();
+                let namespace_clone = namespace.clone();
                 let state_clone = state.clone();
 
                 if let Err(e) = generate_mock_data_internal(
                     conn_id_clone,
                     ref_table,
+                    namespace_clone,
                     parent_opts,
                     state_clone,
                     depth + 1,
@@ -886,7 +896,7 @@ fn generate_mock_data_internal(
                 }
 
                 // Query parent keys again after recursive populate
-                if let Ok(res) = driver.run_query(&select_sql).await {
+                if let Ok(res) = driver.run_query_in(ns, &select_sql).await {
                     parent_rows.extend(parent_key_rows(&res, &child_cols, &parent_cols));
                 }
             }
@@ -918,13 +928,13 @@ fn generate_mock_data_internal(
         for col in &db_columns {
             if col.is_pk && (col.data_type.to_lowercase().contains("int") || col.data_type.to_lowercase().contains("serial")) {
                 let col_quoted = quote_column(&db_type, &col.name);
-                let table_quoted = quote_table(&db_type, &table);
+                let table_quoted = quote_table(&db_type, &table, ns);
                 let max_sql = format!(
                     "SELECT {} FROM {} ORDER BY {} DESC LIMIT 1",
                     col_quoted, table_quoted, col_quoted
                 );
                 let mut start_val = 1;
-                if let Ok(res) = driver.run_query(&max_sql).await {
+                if let Ok(res) = driver.run_query_in(ns, &max_sql).await {
                     if let Some(num) = res.cell(0, &col.name).and_then(Value::as_i64) {
                         start_val = num + 1;
                     }
@@ -1024,7 +1034,7 @@ fn generate_mock_data_internal(
         }?;
 
         // 5. Bulk insert
-        driver.bulk_insert(&table, &columns_to_insert, generated_rows).await?;
+        driver.bulk_insert_in(ns, &table, &columns_to_insert, generated_rows).await?;
 
         Ok(())
     }.boxed()
@@ -1046,6 +1056,7 @@ pub async fn generate_mock_data(
     conn_id: String,
     table: String,
     options: MockGenerationOptions,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     validate_mock_options(&options)?;
@@ -1057,7 +1068,7 @@ pub async fn generate_mock_data(
     }
 
     let app_state = state.inner().clone();
-    generate_mock_data_internal(conn_id, table, options, app_state, 0).await
+    generate_mock_data_internal(conn_id, table, namespace, options, app_state, 0).await
 }
 
 #[cfg(test)]

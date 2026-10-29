@@ -26,6 +26,8 @@ pub struct RowChange {
 #[serde(deny_unknown_fields)]
 pub struct RowChangeRequest {
     pub table: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub pk_column: String,
     pub changes: Vec<RowChange>,
 }
@@ -70,6 +72,7 @@ pub(crate) struct DiffOutcome {
 pub struct StoredChangeSet {
     pub conn_id: String,
     pub table: String,
+    pub namespace: Option<String>,
     pub pk_column: String,
     pub rows: Vec<RowDiff>,
     pub created: Instant,
@@ -205,7 +208,7 @@ pub(crate) async fn preview(
     validate_request(req)?;
     let pks: Vec<Value> = req.changes.iter().map(|c| c.pk_value.clone()).collect();
     let current = driver
-        .fetch_rows_by_pk(&req.table, &req.pk_column, &pks)
+        .fetch_rows_by_pk_in(req.namespace.as_deref(), &req.table, &req.pk_column, &pks)
         .await?;
     build_diffs(req, &current)
 }
@@ -221,6 +224,7 @@ pub(crate) async fn apply(
         .iter()
         .map(|diff| UpdateRowInput {
             table: stored.table.clone(),
+            namespace: stored.namespace.clone(),
             pk_column: stored.pk_column.clone(),
             pk_value: diff.pk_value.clone(),
             values: diff.after.clone(),
@@ -230,6 +234,7 @@ pub(crate) async fn apply(
     let result = driver
         .apply_batch_edits(BatchEditInput {
             table: stored.table.clone(),
+            namespace: stored.namespace.clone(),
             updates,
             inserts: Vec::new(),
             deletes: Vec::new(),
@@ -238,7 +243,12 @@ pub(crate) async fn apply(
 
     let pks: Vec<Value> = stored.rows.iter().map(|d| d.pk_value.clone()).collect();
     let mismatches = match driver
-        .fetch_rows_by_pk(&stored.table, &stored.pk_column, &pks)
+        .fetch_rows_by_pk_in(
+            stored.namespace.as_deref(),
+            &stored.table,
+            &stored.pk_column,
+            &pks,
+        )
         .await
     {
         Ok(current) => find_mismatches(&stored.pk_column, &stored.rows, &current),
@@ -271,6 +281,7 @@ mod tests {
     fn req(changes: Vec<RowChange>) -> RowChangeRequest {
         RowChangeRequest {
             table: "orders".into(),
+            namespace: None,
             pk_column: "id".into(),
             changes,
         }
@@ -385,5 +396,153 @@ mod tests {
             "table": "t", "pk_column": "id", "changes": [], "conn_id": "other"
         }));
         assert!(parsed.is_err());
+    }
+
+    struct NamespaceRecordingDriver {
+        active_ns: std::sync::RwLock<String>,
+        fetched_namespaces: std::sync::Mutex<Vec<Option<String>>>,
+        applied_namespaces: std::sync::Mutex<Vec<Option<String>>>,
+        after_apply: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl Driver for NamespaceRecordingDriver {
+        fn current_namespace(&self) -> Option<String> {
+            self.active_ns.read().ok().map(|s| s.clone())
+        }
+        async fn ping(&self) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn list_databases(&self) -> Result<Vec<String>, AppError> {
+            Ok(vec![])
+        }
+        async fn list_schemas(&self) -> Result<Vec<crate::model::SchemaInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn list_tables(&self) -> Result<Vec<crate::model::TableInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn describe_table(
+            &self,
+            _table: &str,
+        ) -> Result<Vec<crate::model::ColumnInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn describe_schema(&self) -> Result<Vec<crate::model::TableSchemaInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn get_refactor_preview(
+            &self,
+            _table: &str,
+            _column: Option<&str>,
+            _new_name: &str,
+        ) -> Result<crate::model::RefactorPreview, AppError> {
+            Ok(crate::model::RefactorPreview {
+                dependencies: vec![],
+                generated_ddl: String::new(),
+            })
+        }
+        async fn list_indexes(
+            &self,
+            _table: &str,
+        ) -> Result<Vec<crate::model::IndexInfo>, AppError> {
+            Ok(vec![])
+        }
+        async fn count_rows(&self, _table: &str) -> Result<u64, AppError> {
+            Ok(0)
+        }
+        async fn set_database(&self, db: &str) -> Result<(), AppError> {
+            if let Ok(mut guard) = self.active_ns.write() {
+                *guard = db.to_string();
+            }
+            Ok(())
+        }
+        async fn run_query(&self, _sql: &str) -> Result<QueryResult, AppError> {
+            Ok(QueryResult::default())
+        }
+        async fn fetch_rows_by_pk_in(
+            &self,
+            namespace: Option<&str>,
+            _table: &str,
+            _pk_col: &str,
+            _pks: &[Value],
+        ) -> Result<QueryResult, AppError> {
+            if let Ok(mut guard) = self.fetched_namespaces.lock() {
+                guard.push(namespace.map(str::to_string));
+            }
+            let status = if self.after_apply.load(std::sync::atomic::Ordering::Relaxed) {
+                "ok"
+            } else {
+                "late"
+            };
+            Ok(QueryResult {
+                columns: vec!["id".into(), "status".into()],
+                rows: vec![vec![json!(1), json!(status)]],
+                ..Default::default()
+            })
+        }
+        async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
+            if let Ok(mut guard) = self.applied_namespaces.lock() {
+                guard.push(input.namespace.clone());
+            }
+            self.after_apply
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(QueryResult {
+                columns: vec!["rows_affected".into()],
+                rows: vec![vec![json!(1)]],
+                rows_affected: Some(1),
+                execution_log: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_and_apply_preserve_bound_namespace_even_after_driver_switches() {
+        let driver = NamespaceRecordingDriver {
+            active_ns: std::sync::RwLock::new("public".into()),
+            fetched_namespaces: std::sync::Mutex::new(Vec::new()),
+            applied_namespaces: std::sync::Mutex::new(Vec::new()),
+            after_apply: std::sync::atomic::AtomicBool::new(false),
+        };
+        let mut r = req(vec![change(json!(1), json!({"status": "ok"}))]);
+        r.namespace = Some("schema.with.dot".into());
+
+        let outcome = preview(&driver, &r).await.unwrap_or_else(|e| panic!("{e}"));
+        let stored = StoredChangeSet {
+            conn_id: "conn-1".into(),
+            table: r.table.clone(),
+            namespace: r.namespace.clone().or_else(|| driver.current_namespace()),
+            pk_column: r.pk_column.clone(),
+            rows: outcome.rows,
+            created: Instant::now(),
+        };
+
+        // Switch the shared driver namespace before applying
+        let _ = driver.set_database("different_schema").await;
+
+        let applied = apply(&driver, &stored)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(applied.rows_applied, 1);
+        assert!(applied.verified);
+
+        let fetched = driver
+            .fetched_namespaces
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .clone();
+        let applied_ns = driver
+            .applied_namespaces
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .clone();
+        assert_eq!(
+            fetched,
+            vec![
+                Some("schema.with.dot".to_string()),
+                Some("schema.with.dot".to_string())
+            ]
+        );
+        assert_eq!(applied_ns, vec![Some("schema.with.dot".to_string())]);
     }
 }

@@ -1064,6 +1064,14 @@ impl Driver for MysqlDriver {
         self.run_statements_checked(sql, true).await
     }
 
+    async fn run_read_only_query_in(
+        &self,
+        _namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_statements_checked(sql, true).await
+    }
+
     async fn insert_row(
         &self,
         input: crate::model::InsertRowInput,

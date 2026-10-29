@@ -33,8 +33,16 @@ impl MongoDriver {
         self.db.read().unwrap().clone()
     }
 
+    fn resolve_db(&self, namespace: Option<&str>) -> String {
+        match namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ns) => ns.to_string(),
+            None => self.current_db(),
+        }
+    }
+
     pub(crate) async fn write_logical_dump_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
         &self,
+        namespace: Option<&str>,
         writer: &mut W,
     ) -> Result<(), AppError> {
         use futures_util::TryStreamExt;
@@ -49,7 +57,7 @@ impl MongoDriver {
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
 
-        let current_db_name = self.current_db();
+        let current_db_name = self.resolve_db(namespace);
         let target_dbs = if current_db_name.is_empty() || current_db_name == "*" {
             let dbs = self.list_databases().await?;
             if dbs.is_empty() {
@@ -277,6 +285,10 @@ impl MongoDriver {
 
 #[async_trait]
 impl Driver for MongoDriver {
+    fn current_namespace(&self) -> Option<String> {
+        Some(self.current_db())
+    }
+
     async fn ping(&self) -> Result<(), AppError> {
         use mongodb::bson::doc;
 
@@ -309,14 +321,22 @@ impl Driver for MongoDriver {
     }
 
     async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, AppError> {
+        self.list_schemas_in(None).await
+    }
+
+    async fn list_schemas_in(&self, namespace: Option<&str>) -> Result<Vec<SchemaInfo>, AppError> {
         // MongoDB: schemas don't exist. Return current database as the single "schema".
         Ok(vec![SchemaInfo {
-            name: self.current_db(),
+            name: self.resolve_db(namespace),
         }])
     }
 
     async fn list_tables(&self) -> Result<Vec<TableInfo>, AppError> {
-        let database = self.client.database(&self.current_db());
+        self.list_tables_in(None).await
+    }
+
+    async fn list_tables_in(&self, namespace: Option<&str>) -> Result<Vec<TableInfo>, AppError> {
+        let database = self.client.database(&self.resolve_db(namespace));
         let names = database
             .list_collection_names()
             .await
@@ -354,10 +374,20 @@ impl Driver for MongoDriver {
     }
 
     async fn describe_table(&self, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
+        self.describe_table_in(None, table).await
+    }
+
+    async fn describe_table_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ColumnInfo>, AppError> {
         // Sample up to 10 documents to discover field names
         use mongodb::bson::Document;
-        let collection: mongodb::Collection<Document> =
-            self.client.database(&self.current_db()).collection(table);
+        let collection: mongodb::Collection<Document> = self
+            .client
+            .database(&self.resolve_db(namespace))
+            .collection(table);
 
         let mut cursor = collection
             .find(mongodb::bson::doc! {})
@@ -399,17 +429,27 @@ impl Driver for MongoDriver {
     }
 
     async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
-        let collections = self.list_tables().await?;
+        self.describe_schema_in(None).await
+    }
+
+    async fn describe_schema_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<Vec<TableSchemaInfo>, AppError> {
+        let collections = self.list_tables_in(namespace).await?;
         let mut schemas = Vec::with_capacity(collections.len());
         for t in collections {
-            let columns = self.describe_table(&t.name).await.unwrap_or_else(|_| {
-                vec![ColumnInfo {
-                    name: "_id".to_string(),
-                    data_type: "ObjectId".to_string(),
-                    nullable: false,
-                    is_pk: true,
-                }]
-            });
+            let columns = self
+                .describe_table_in(namespace, &t.name)
+                .await
+                .unwrap_or_else(|_| {
+                    vec![ColumnInfo {
+                        name: "_id".to_string(),
+                        data_type: "ObjectId".to_string(),
+                        nullable: false,
+                        is_pk: true,
+                    }]
+                });
             schemas.push(TableSchemaInfo {
                 table_name: t.name,
                 columns,
@@ -445,12 +485,22 @@ impl Driver for MongoDriver {
     }
 
     async fn list_indexes(&self, table: &str) -> Result<Vec<IndexInfo>, AppError> {
+        self.list_indexes_in(None, table).await
+    }
+
+    async fn list_indexes_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<IndexInfo>, AppError> {
         use futures_util::StreamExt;
         use mongodb::bson::Bson;
         use mongodb::bson::Document;
 
-        let coll: mongodb::Collection<Document> =
-            self.client.database(&self.current_db()).collection(table);
+        let coll: mongodb::Collection<Document> = self
+            .client
+            .database(&self.resolve_db(namespace))
+            .collection(table);
         let mut cursor = coll
             .list_indexes()
             .await
@@ -502,7 +552,7 @@ impl Driver for MongoDriver {
     ) -> Result<u64, AppError> {
         use futures_util::StreamExt;
 
-        let db = namespace.map_or_else(|| self.current_db(), str::to_string);
+        let db = self.resolve_db(namespace);
         let coll: mongodb::Collection<Document> = self.client.database(&db).collection(table);
         let cursor_batch = u32::try_from(batch_size).unwrap_or(u32::MAX);
         let mut cursor = coll
@@ -522,18 +572,32 @@ impl Driver for MongoDriver {
     }
 
     async fn count_rows(&self, table: &str) -> Result<u64, AppError> {
-        let coll: mongodb::Collection<Document> =
-            self.client.database(&self.current_db()).collection(table);
+        self.count_rows_in(None, table).await
+    }
+
+    async fn count_rows_in(&self, namespace: Option<&str>, table: &str) -> Result<u64, AppError> {
+        let coll: mongodb::Collection<Document> = self
+            .client
+            .database(&self.resolve_db(namespace))
+            .collection(table);
         coll.estimated_document_count()
             .await
             .map_err(|e| AppError::new(e.to_string()))
     }
 
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError> {
+        self.run_query_in(None, sql).await
+    }
+
+    async fn run_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
         use futures_util::StreamExt;
         use mongodb::bson::{doc, Document};
 
-        let db = self.current_db();
+        let db = self.resolve_db(namespace);
 
         let cleaned = crate::drivers::strip_leading_comments(sql).trim();
         if cleaned.starts_with("db.") {
@@ -572,6 +636,14 @@ impl Driver for MongoDriver {
         Ok(docs_to_result(all_docs))
     }
 
+    async fn run_read_only_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_query_in(namespace, sql).await
+    }
+
     async fn fetch_table_for_compare(
         &self,
         table: &str,
@@ -601,7 +673,7 @@ impl Driver for MongoDriver {
     async fn insert_document(&self, input: InsertDocumentInput) -> Result<QueryResult, AppError> {
         let collection: mongodb::Collection<Document> = self
             .client
-            .database(&self.current_db())
+            .database(&self.resolve_db(input.namespace.as_deref()))
             .collection(&input.collection);
 
         let doc = json_map_to_doc(&input.document)?;
@@ -621,7 +693,7 @@ impl Driver for MongoDriver {
     async fn update_documents(&self, input: UpdateDocumentInput) -> Result<QueryResult, AppError> {
         let collection: mongodb::Collection<Document> = self
             .client
-            .database(&self.current_db())
+            .database(&self.resolve_db(input.namespace.as_deref()))
             .collection(&input.collection);
 
         let filter = json_map_to_doc(&input.filter)?;
@@ -652,7 +724,7 @@ impl Driver for MongoDriver {
     async fn delete_documents(&self, input: DeleteDocumentInput) -> Result<QueryResult, AppError> {
         let collection: mongodb::Collection<Document> = self
             .client
-            .database(&self.current_db())
+            .database(&self.resolve_db(input.namespace.as_deref()))
             .collection(&input.collection);
 
         let filter = json_map_to_doc(&input.filter)?;
@@ -672,7 +744,7 @@ impl Driver for MongoDriver {
     async fn replace_document(&self, input: ReplaceDocumentInput) -> Result<QueryResult, AppError> {
         let collection: mongodb::Collection<Document> = self
             .client
-            .database(&self.current_db())
+            .database(&self.resolve_db(input.namespace.as_deref()))
             .collection(&input.collection);
 
         let filter = json_map_to_doc(&input.filter)?;
@@ -712,10 +784,37 @@ impl Driver for MongoDriver {
         limit: i64,
         skip: u64,
     ) -> Result<QueryResult, AppError> {
+        self.query_collection_in(
+            None,
+            collection,
+            filter_json,
+            project_json,
+            sort_json,
+            sort_field,
+            sort_asc,
+            limit,
+            skip,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn query_collection_in(
+        &self,
+        namespace: Option<&str>,
+        collection: &str,
+        filter_json: &str,
+        project_json: Option<&str>,
+        sort_json: Option<&str>,
+        sort_field: Option<&str>,
+        sort_asc: bool,
+        limit: i64,
+        skip: u64,
+    ) -> Result<QueryResult, AppError> {
         use futures_util::StreamExt;
         use mongodb::bson::Document;
 
-        let db = self.current_db();
+        let db = self.resolve_db(namespace);
         let coll: mongodb::Collection<Document> = self.client.database(&db).collection(collection);
 
         let filter = parse_json_doc(filter_json)?;
@@ -764,7 +863,16 @@ impl Driver for MongoDriver {
     }
 
     async fn count_documents(&self, table: &str, filter_json: &str) -> Result<u64, AppError> {
-        let db = self.current_db();
+        self.count_documents_in(None, table, filter_json).await
+    }
+
+    async fn count_documents_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        filter_json: &str,
+    ) -> Result<u64, AppError> {
+        let db = self.resolve_db(namespace);
         let coll: mongodb::Collection<Document> = self.client.database(&db).collection(table);
         let filter = parse_json_doc(filter_json)?;
         coll.count_documents(filter)
@@ -777,10 +885,19 @@ impl Driver for MongoDriver {
         collection: &str,
         pipeline_json: &str,
     ) -> Result<QueryResult, AppError> {
+        self.aggregate_in(None, collection, pipeline_json).await
+    }
+
+    async fn aggregate_in(
+        &self,
+        namespace: Option<&str>,
+        collection: &str,
+        pipeline_json: &str,
+    ) -> Result<QueryResult, AppError> {
         use futures_util::StreamExt;
         use mongodb::bson::Document;
 
-        let db = self.current_db();
+        let db = self.resolve_db(namespace);
         let coll: mongodb::Collection<Document> = self.client.database(&db).collection(collection);
         let pipeline = parse_json_docs_array(pipeline_json)?;
         let mut cursor = coll
@@ -802,7 +919,7 @@ impl Driver for MongoDriver {
     ) -> Result<QueryResult, AppError> {
         let collection: mongodb::Collection<Document> = self
             .client
-            .database(&self.current_db())
+            .database(&self.resolve_db(input.namespace.as_deref()))
             .collection(&input.table);
 
         let doc = json_map_to_doc(&input.values)?;
@@ -825,7 +942,7 @@ impl Driver for MongoDriver {
     ) -> Result<QueryResult, AppError> {
         let collection: mongodb::Collection<Document> = self
             .client
-            .database(&self.current_db())
+            .database(&self.resolve_db(input.namespace.as_deref()))
             .collection(&input.table);
 
         // Build filter for the primary key
@@ -858,7 +975,7 @@ impl Driver for MongoDriver {
     ) -> Result<QueryResult, AppError> {
         let collection: mongodb::Collection<Document> = self
             .client
-            .database(&self.current_db())
+            .database(&self.resolve_db(input.namespace.as_deref()))
             .collection(&input.table);
 
         // Build filter for the primary key
@@ -878,7 +995,9 @@ impl Driver for MongoDriver {
     }
 
     async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
-        let database = self.client.database(&self.current_db());
+        let database = self
+            .client
+            .database(&self.resolve_db(input.namespace.as_deref()));
         let mut rows_affected = 0u64;
 
         // 1. Updates
@@ -931,12 +1050,24 @@ impl Driver for MongoDriver {
         columns: &[String],
         rows: Vec<Vec<serde_json::Value>>,
     ) -> Result<(), AppError> {
+        self.bulk_insert_in(None, table, columns, rows).await
+    }
+
+    async fn bulk_insert_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        columns: &[String],
+        rows: Vec<Vec<serde_json::Value>>,
+    ) -> Result<(), AppError> {
         if rows.is_empty() || columns.is_empty() {
             return Ok(());
         }
 
-        let collection: mongodb::Collection<Document> =
-            self.client.database(&self.current_db()).collection(table);
+        let collection: mongodb::Collection<Document> = self
+            .client
+            .database(&self.resolve_db(namespace))
+            .collection(table);
 
         let mut docs = Vec::new();
         for row in rows {
@@ -959,17 +1090,31 @@ impl Driver for MongoDriver {
     }
 
     async fn generate_logical_dump(&self) -> Result<String, AppError> {
+        self.generate_logical_dump_in(None).await
+    }
+
+    async fn generate_logical_dump_in(&self, namespace: Option<&str>) -> Result<String, AppError> {
         let mut buf = Vec::new();
-        self.write_logical_dump_to_writer(&mut buf).await?;
+        self.write_logical_dump_to_writer(namespace, &mut buf)
+            .await?;
         String::from_utf8(buf).map_err(|e| AppError::new(e.to_string()))
     }
 
     async fn backup_to_path(&self, output_path: &std::path::Path) -> Result<(), AppError> {
+        self.backup_to_path_in(None, output_path).await
+    }
+
+    async fn backup_to_path_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+    ) -> Result<(), AppError> {
         let file = tokio::fs::File::create(output_path)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
         let mut writer = tokio::io::BufWriter::new(file);
-        self.write_logical_dump_to_writer(&mut writer).await?;
+        self.write_logical_dump_to_writer(namespace, &mut writer)
+            .await?;
         tokio::io::AsyncWriteExt::flush(&mut writer)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
@@ -982,12 +1127,23 @@ impl Driver for MongoDriver {
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<ScriptOutcome, AppError> {
+        self.execute_script_in(None, statements, continue_on_error, on_progress)
+            .await
+    }
+
+    async fn execute_script_in(
+        &self,
+        namespace: Option<&str>,
+        statements: &[String],
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> Result<ScriptOutcome, AppError> {
         let total = statements.len();
         if total == 0 {
             return Ok(ScriptOutcome::default());
         }
 
-        let db_name = self.current_db();
+        let db_name = self.resolve_db(namespace);
         let db = self.client.database(&db_name);
         let mut outcome = ScriptOutcome::default();
 
@@ -1142,6 +1298,39 @@ mod tests {
 
         let non_insert = "db.users.find({})";
         assert!(parse_mongo_insert_statement(non_insert).is_none());
+    }
+
+    #[tokio::test]
+    async fn mongo_resolve_db_interleaved_and_concurrent_namespaces() {
+        let client = mongodb::Client::with_uri_str("mongodb://localhost:27017")
+            .await
+            .expect("lazy mongo client");
+        let driver = std::sync::Arc::new(MongoDriver::new(client, "default_db".to_string()));
+
+        assert_eq!(driver.resolve_db(None), "default_db");
+        assert_eq!(driver.resolve_db(Some("")), "default_db");
+        assert_eq!(driver.resolve_db(Some("  ")), "default_db");
+        assert_eq!(driver.resolve_db(Some("analytics")), "analytics");
+        assert_eq!(driver.resolve_db(Some("db.with.dot")), "db.with.dot");
+
+        let mut handles = Vec::new();
+        for idx in 0..8 {
+            let d = std::sync::Arc::clone(&driver);
+            handles.push(tokio::spawn(async move {
+                let target = if idx % 2 == 0 {
+                    "tenant_alpha"
+                } else {
+                    "tenant.beta"
+                };
+                assert_eq!(d.resolve_db(Some(target)), target);
+            }));
+        }
+        driver.set_database("switched_db").await.unwrap();
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(driver.resolve_db(None), "switched_db");
+        assert_eq!(driver.current_namespace(), Some("switched_db".to_string()));
     }
 
     fn mongo_config() -> ConnectionConfig {

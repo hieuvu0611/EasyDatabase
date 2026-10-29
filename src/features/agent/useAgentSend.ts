@@ -16,6 +16,7 @@ interface TargetConn {
 interface UseAgentSendArgs {
   conn: TargetConn | null;
   activeObj: OpenObject | null;
+  database?: string | null;
   namespace: string | null;
   modelId: string;
   mode: AgentMode;
@@ -51,7 +52,15 @@ function activeTabContext(obj: OpenObject | null): string | null {
 }
 
 /** Builds the context for one message (schema, tab, rules) and hands it to the store. */
-export function useAgentSend({ conn, activeObj, namespace, modelId, mode, promptDraft }: UseAgentSendArgs) {
+export function useAgentSend({
+  conn,
+  activeObj,
+  database,
+  namespace,
+  modelId,
+  mode,
+  promptDraft,
+}: UseAgentSendArgs) {
   const settings = useSettingsStore((s) => s.settings);
   const {
     attachedRuleIds, includeSchemaContext, includeActiveTabContext, sending, sendMessage,
@@ -62,9 +71,17 @@ export function useAgentSend({ conn, activeObj, namespace, modelId, mode, prompt
       const content = text.trim();
       if (!content || sending) return;
 
+      const isPostgres = conn?.db_type === "postgres";
+      const schemaNamespace = isPostgres
+        ? activeObj?.database ?? namespace ?? null
+        : activeObj?.database ?? namespace ?? null;
       const schemaContext =
         includeSchemaContext && conn
-          ? await buildSafeAgentSchemaContext(conn.id, settings.ai.context_blacklist_tables)
+          ? await buildSafeAgentSchemaContext(
+              conn.id,
+              settings.ai.context_blacklist_tables,
+              schemaNamespace
+            )
           : null;
       const rulesContext = buildActiveRulesContext(settings.ai.rules ?? [], {
         dbType: conn?.db_type ?? null,
@@ -88,13 +105,14 @@ export function useAgentSend({ conn, activeObj, namespace, modelId, mode, prompt
         agentSystemPrompt: promptDraft.trim() || settings.ai.agent_system_prompt || null,
         dbType: conn?.db_type ?? null,
         connId: conn?.id ?? null,
-        database: namespace,
+        database: database !== undefined ? database : namespace,
+        schema: isPostgres ? activeObj?.database ?? namespace ?? null : null,
         rulesContext: rulesContext || null,
         agentMode: mode,
       });
     },
     [
-      sending, includeSchemaContext, includeActiveTabContext, conn, activeObj, namespace, modelId, mode,
+      sending, includeSchemaContext, includeActiveTabContext, conn, activeObj, database, namespace, modelId, mode,
       promptDraft, attachedRuleIds, sendMessage,
       settings.ai.context_blacklist_tables, settings.ai.agent_system_prompt, settings.ai.rules,
     ]
