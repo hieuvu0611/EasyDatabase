@@ -66,7 +66,7 @@ pub async fn explain_query(
         crate::agent_actions::explain::plan_explain(driver.as_ref(), &engine, &sql, analyze)?;
     if !plan.allowed_for_agent() {
         return Err(AppError::new(
-            "Only read statements can be explained here. Use the write tool for anything else.",
+            "Analyze Plan supports read-only statements only.",
         ));
     }
     driver

@@ -39,8 +39,8 @@ function sqlTokens(sql: string, mysql: boolean, backslashEscapes: boolean): Toke
       const end = sql.indexOf(tag, i + tag.length);
       i = end < 0 ? sql.length : end + tag.length;
     } else if (sql[i] === ";") { tokens.push({ word: ";", depth: 0 }); depth = 0; i++; }
-    else if (sql[i] === "(") { depth++; i++; }
-    else if (sql[i] === ")") { depth = Math.max(0, depth - 1); i++; }
+    else if (sql[i] === "(") { tokens.push({ word: "(", depth }); depth++; i++; }
+    else if (sql[i] === ")") { depth = Math.max(0, depth - 1); tokens.push({ word: ")", depth }); i++; }
     else {
       const word = rest.match(/^[A-Za-z_][A-Za-z_0-9$]*/)?.[0];
       if (word) { tokens.push({ word: word.toUpperCase(), depth }); i += word.length; }
@@ -54,9 +54,19 @@ function unsafeTokens(tokens: Token[]): "UPDATE" | "DELETE" | null {
   for (let i = 0; i < tokens.length; i++) {
     const { word, depth } = tokens[i];
     if (word !== "UPDATE" && word !== "DELETE") continue;
-    // FOR UPDATE and ON DELETE/UPDATE describe locks or constraints, not DML.
-    if (["FOR", "ON"].includes(tokens[i - 1]?.word) ||
-      (word === "UPDATE" && tokens.slice(Math.max(0, i - 3), i).map((token) => token.word).join(" ") === "FOR NO KEY")) continue;
+    const previous = tokens[i - 1];
+    const beginsStatement = !previous || previous.word === ";";
+    const cteBody = previous?.word === "(" && ["AS", "MATERIALIZED"].includes(tokens[i - 2]?.word);
+    // A WITH statement can itself end with UPDATE/DELETE after its CTE definitions.
+    let afterCte = false;
+    if (previous?.word === ")" && previous.depth === depth) {
+      for (let j = i - 1; j >= 0; j--) {
+        const token = tokens[j];
+        if (token.word === ";" || token.depth < depth) break;
+        if (token.depth === depth && token.word === "WITH") { afterCte = true; break; }
+      }
+    }
+    if (!beginsStatement && !cteBody && !afterCte) continue;
     let hasWhere = false;
     for (let j = i + 1; j < tokens.length; j++) {
       const next = tokens[j];

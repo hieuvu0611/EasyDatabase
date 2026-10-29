@@ -23,12 +23,12 @@ describe("Analyze Plan", () => {
   });
 
   it("surfaces a rejected write plan", async () => {
-    vi.spyOn(schemaApi, "explainQuery").mockRejectedValueOnce("Only read statements can be explained");
+    vi.spyOn(schemaApi, "explainQuery").mockRejectedValueOnce("Analyze Plan supports read-only statements only.");
     const { result } = renderHook(() => useConsoleAi({
       connId: "connection", scopeId: "console", viewRef: { current: null }, error: "", isMysql: false,
       tables: [], getQueryToRun: () => "DELETE FROM users", loadSqlIntoEditor: vi.fn(), clearError: vi.fn(),
     }));
     await act(async () => { await result.current.handleAnalyzePlan(); });
-    expect(result.current.explainError).toContain("Only read statements");
+    expect(result.current.explainError).toBe("Analyze Plan supports read-only statements only.");
   });
 });

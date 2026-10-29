@@ -13,6 +13,8 @@ describe("SQL DML safety", () => {
     ["DELETE FROM users WHERE id = 1; UPDATE users SET active = false", "UPDATE"],
     ["/*!40101 UPDATE users SET active = 0 */", "UPDATE"],
     ["UPDATE users SET x = 1 /* outer /* nested */ ; WHERE */", "UPDATE"],
+    ["WITH x AS (SELECT 1) DELETE FROM users", "DELETE"],
+    ["WITH x AS MATERIALIZED (UPDATE users SET x = 1 RETURNING *) SELECT * FROM x", "UPDATE"],
   ])("warns for %s", (sql, expected) => expect(unsafeSqlDml(sql)).toBe(expected));
 
   it.each([
@@ -22,6 +24,13 @@ describe("SQL DML safety", () => {
     "DELETE FROM users WHERE id IN (SELECT id FROM other)",
     "SELECT * FROM users FOR UPDATE",
     "SELECT * FROM users FOR NO KEY UPDATE",
+    "INSERT INTO t (id, x) VALUES (1, 2) ON DUPLICATE KEY UPDATE x = 2",
+    "INSERT INTO t (id, x) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET x = EXCLUDED.x",
+    "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET x = s.x",
+    "CREATE TRIGGER trg BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION f()",
+    "CREATE TRIGGER trg AFTER INSERT OR DELETE ON t FOR EACH ROW EXECUTE FUNCTION f()",
+    "GRANT SELECT, UPDATE, DELETE ON t TO app",
+    "WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c ON CONFLICT (id) DO UPDATE SET x = 1",
   ])("does not warn for %s", (sql) => expect(unsafeSqlDml(sql)).toBeNull());
 
   it("does not treat MySQL subtraction as a line comment", () => {
