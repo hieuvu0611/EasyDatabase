@@ -20,6 +20,7 @@ import { applyFontSettings } from "../shared/ui/applyFontSettings";
 import { useAppCloseGuard } from "../features/app-lifecycle/useAppCloseGuard";
 import { ConfirmCloseModal } from "../features/app-lifecycle/ConfirmCloseModal";
 import { AgentChatPanel } from "../features/agent/AgentChatPanel";
+import { McpApprovalDialog } from "../features/mcp-approval/McpApprovalDialog";
 import type { ConnectionConfig } from "../shared/types";
 
 const SHELL_STYLE = { background: "var(--canvas)", color: "var(--text-primary)" } as const;
@@ -182,6 +183,7 @@ export function AppShell() {
 
   return (
     <div className="flex flex-col h-screen select-none overflow-hidden" style={SHELL_STYLE}>
+      <McpApprovalDialog />
       <Toolbar
         onNewConnection={() => setDialog({ open: true })}
         onOpenSettings={() => openSettingsAt("general")}

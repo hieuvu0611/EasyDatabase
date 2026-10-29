@@ -126,6 +126,7 @@ export function McpPrivacySection({ draft, setDraft, set, setAi }: McpPrivacySec
         </Card>
         <Card title={t("mcpWritePermissions")}>
           <div className="flex flex-col gap-3">
+            <Alert tone="info" compact>{t("mcpWriteApprovalNotice")}</Alert>
             <Switch
               label={t("mcpAllowMutationLabel")}
               description={t("mcpAllowMutationDesc")}

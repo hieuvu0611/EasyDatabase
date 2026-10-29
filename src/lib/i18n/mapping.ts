@@ -11,6 +11,16 @@ import { settingsEn, settingsVi } from "./strings.settings";
 
 export const translations = {
   en: {
+    mcpApprovalTitle: "Approve MCP operation?",
+    mcpApprovalDescription: "An external client requests a potentially destructive operation. Review every argument before approving. Requests expire after two minutes.",
+    mcpApprovalTool: "Operation",
+    mcpApprovalConnection: "Connection",
+    mcpApprovalArguments: "Request arguments",
+    mcpApprove: "Approve",
+    mcpReject: "Reject",
+    mcpApprovalLoadError: "Could not load MCP approval requests",
+    mcpApprovalResolveError: "Could not resolve MCP approval request",
+    mcpWriteApprovalNotice: "MCP writes require approval in the main window. New audit entries record the operation and outcome without SQL or argument values; older entries may contain SQL. Any local process can connect and request permitted reads.",
     ...dsEn,
     ...shellEn,
     ...connectionEn,
@@ -1126,6 +1136,16 @@ export const translations = {
     agentRemoveContextTooltip: "Remove from context",
   },
   vi: {
+    mcpApprovalTitle: "Cho phép thao tác MCP?",
+    mcpApprovalDescription: "Một ứng dụng bên ngoài yêu cầu thao tác có thể làm thay đổi dữ liệu. Hãy kiểm tra toàn bộ tham số trước khi cho phép. Yêu cầu hết hạn sau hai phút.",
+    mcpApprovalTool: "Thao tác",
+    mcpApprovalConnection: "Kết nối",
+    mcpApprovalArguments: "Tham số yêu cầu",
+    mcpApprove: "Cho phép",
+    mcpReject: "Từ chối",
+    mcpApprovalLoadError: "Không thể tải yêu cầu xác nhận MCP",
+    mcpApprovalResolveError: "Không thể xử lý yêu cầu xác nhận MCP",
+    mcpWriteApprovalNotice: "Yêu cầu ghi MCP cần được xác nhận trong cửa sổ chính. Mục nhật ký mới ghi thao tác và kết quả, không lưu SQL hoặc giá trị tham số; mục cũ có thể chứa SQL. Mọi tiến trình cục bộ đều có thể kết nối và yêu cầu đọc theo quyền đã cấp.",
     ...dsVi,
     ...shellVi,
     ...connectionVi,

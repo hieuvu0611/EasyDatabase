@@ -118,6 +118,8 @@ pub fn run() {
             commands::saved_queries::delete_saved_query,
             commands::audit::get_audit_log,
             commands::audit::export_audit_log,
+            mcp::approval::list_mcp_approvals,
+            mcp::approval::resolve_mcp_approval,
             commands::backup_import::import_csv_data,
             commands::backup_import::import_json_data,
             commands::backup_import::create_database_backup,

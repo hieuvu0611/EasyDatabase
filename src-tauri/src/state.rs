@@ -22,6 +22,7 @@ pub struct AppState {
     export_jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// Previewed agent change sets awaiting approval, keyed by single-use token.
     change_sets: Arc<Mutex<HashMap<String, StoredChangeSet>>>,
+    pub(crate) mcp_approvals: Arc<crate::mcp::approval::Approvals>,
 }
 
 impl AppState {
@@ -30,6 +31,7 @@ impl AppState {
             connections: Arc::new(Mutex::new(HashMap::new())),
             export_jobs: Arc::new(Mutex::new(HashMap::new())),
             change_sets: Arc::new(Mutex::new(HashMap::new())),
+            mcp_approvals: Arc::new(crate::mcp::approval::Approvals::default()),
         }
     }
     /// Lock, clone the Arc out, drop the guard — never hold the lock across .await.
@@ -40,6 +42,18 @@ impl AppState {
             .get(conn_id)
             .map(|h| h.driver.clone())
             .ok_or_else(|| AppError::new("Connection not found"))
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn connection_target(
+        &self,
+        conn_id: &str,
+    ) -> Result<(ConnectionMeta, Arc<dyn Driver>), AppError> {
+        let conns = self.connections.lock().expect("mutex poisoned");
+        let handle = conns
+            .get(conn_id)
+            .ok_or_else(|| AppError::new("Connection not found"))?;
+        Ok((handle.meta.clone(), handle.driver.clone()))
     }
 
     #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
