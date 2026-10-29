@@ -9,8 +9,8 @@ use crate::drivers::export_stream::{ChunkSender, RecordBatcher};
 use crate::drivers::{apply_server_limit, is_select, split_sql_statements, Driver, ScriptOutcome};
 use crate::error::AppError;
 use crate::model::{
-    BatchEditInput, CatalogEntry, ColumnInfo, DependencyInfo, ForeignKeyInfo, IndexInfo,
-    QueryResult, RefactorPreview, SchemaInfo, StatementLog, TableInfo, TableSchemaInfo,
+    BatchEditInput, CatalogEntry, ColumnInfo, ForeignKeyInfo, IndexInfo, QueryResult,
+    RefactorPreview, SchemaInfo, StatementLog, TableInfo, TableSchemaInfo,
 };
 
 async fn describe_table_on_connection(
@@ -308,7 +308,29 @@ pub struct MysqlDriver {
     pub pool: sqlx::MySqlPool,
 }
 
+async fn select_schema_on_connection(
+    conn: &mut sqlx::MySqlConnection,
+    database: &str,
+) -> Result<(), AppError> {
+    let sql = format!("USE {}", quote_ident(database));
+    conn.execute(sql.as_str()).await?;
+    Ok(())
+}
+
 impl MysqlDriver {
+    fn schema_script_database(&self, namespace: Option<&str>) -> Result<String, AppError> {
+        let options = self.pool.connect_options();
+        namespace
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                options
+                    .get_database()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| AppError::new("A specific database is required for schema changes"))
+    }
+
     /// Shared body of `run_query` / `run_read_only_query`. In read-only mode the
     /// statements run inside a read-only transaction that is always rolled back.
     async fn run_statements_checked(
@@ -613,6 +635,33 @@ async fn run_statements(
 
 #[async_trait]
 impl Driver for MysqlDriver {
+    async fn execute_schema_script_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<(), AppError> {
+        let statements = crate::drivers::schema_script_statements(sql)?;
+        let database = self.schema_script_database(namespace)?;
+        let timeout: (u64,) = sqlx::query_as("SELECT @@SESSION.max_execution_time")
+            .fetch_one(&self.pool)
+            .await?;
+        // Use a fresh session so USE and temporary tables cannot leak across operations.
+        let mut conn = sqlx::MySqlConnection::connect_with(&self.pool.connect_options()).await?;
+        sqlx::query(&format!("SET SESSION max_execution_time = {}", timeout.0))
+            .execute(&mut conn)
+            .await?;
+        select_schema_on_connection(&mut conn, &database).await?;
+        for (index, statement) in statements.iter().enumerate() {
+            if let Err(error) = sqlx::query(statement).execute(&mut conn).await {
+                return Err(AppError::new(format!(
+                    "Schema statement {}/{} failed: {}. MySQL DDL may commit implicitly; earlier changes may have been applied.",
+                    index + 1, statements.len(), error
+                )));
+            }
+        }
+        conn.close().await?;
+        Ok(())
+    }
     fn sql_renderer(&self) -> Option<Arc<dyn crate::drivers::export_stream::SqlRenderer>> {
         Some(Arc::new(crate::drivers::sql_render::MysqlRenderer))
     }
@@ -846,125 +895,43 @@ impl Driver for MysqlDriver {
         column: Option<&str>,
         new_name: &str,
     ) -> Result<RefactorPreview, AppError> {
-        let old_target = column.unwrap_or(table);
-        let search_pattern = format!("%{}%", old_target);
+        self.get_refactor_preview_in(None, table, column, new_name)
+            .await
+    }
 
-        // 1. Tìm views phụ thuộc
-        let view_rows = sqlx::query(
-            "SELECT TABLE_NAME, VIEW_DEFINITION \
-             FROM information_schema.VIEWS \
-             WHERE TABLE_SCHEMA = DATABASE() AND VIEW_DEFINITION LIKE ?",
-        )
-        .bind(&search_pattern)
-        .fetch_all(&self.pool)
-        .await?;
-
-        // 2. Tìm routines (procedures/functions) phụ thuộc
-        let routine_rows = sqlx::query(
-            "SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION \
-             FROM information_schema.ROUTINES \
-             WHERE ROUTINE_SCHEMA = DATABASE() AND (ROUTINE_DEFINITION LIKE ? OR ROUTINE_NAME LIKE ?)",
-        )
-        .bind(&search_pattern)
-        .bind(&search_pattern)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut dependencies = Vec::new();
-        let mut ddl_statements = Vec::new();
-
-        let old_word_boundary = format!(r"\b{}\b", regex::escape(old_target));
-        let re = regex::Regex::new(&old_word_boundary).map_err(|e| AppError::new(e.to_string()))?;
-
-        // View dependencies
-        for row in view_rows {
-            let view_name = row_string(&row, 0)?;
-            let old_def_opt = row_opt_string(&row, 1)?;
-            if let Some(old_def) = old_def_opt {
-                let clean_def = old_def.trim_end_matches(';').trim().to_string();
-                let new_def = re.replace_all(&clean_def, new_name).to_string();
-
-                dependencies.push(DependencyInfo {
-                    object_name: view_name.clone(),
-                    object_type: "View".to_string(),
-                    old_definition: clean_def.clone(),
-                    new_definition: new_def.clone(),
-                });
-
-                ddl_statements.push(format!("DROP VIEW IF EXISTS {};", quote_ident(&view_name)));
-                ddl_statements.push(format!(
-                    "CREATE OR REPLACE VIEW {} AS\n{};",
-                    quote_ident(&view_name),
-                    new_def
-                ));
-            }
+    async fn get_refactor_preview_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        column: Option<&str>,
+        new_name: &str,
+    ) -> Result<RefactorPreview, AppError> {
+        let database = self.schema_script_database(namespace)?;
+        let search = format!("%{}%", column.unwrap_or(table));
+        let views: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema') AND (VIEW_DEFINITION IS NULL OR VIEW_DEFINITION = '' OR REPLACE(VIEW_DEFINITION, '``', '`') LIKE ?)"
+        ).bind(&search).fetch_one(&self.pool).await?;
+        let routines: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema') AND (ROUTINE_DEFINITION IS NULL OR ROUTINE_DEFINITION = '' OR REPLACE(ROUTINE_DEFINITION, '``', '`') LIKE ?)"
+        ).bind(&search).fetch_one(&self.pool).await?;
+        if views.0 > 0 || routines.0 > 0 {
+            return Err(AppError::new("Cannot safely refactor this MySQL object: dependent views or routines may require manual updates."));
         }
-
-        // Routine dependencies
-        for row in routine_rows {
-            let routine_name = row_string(&row, 0)?;
-            let routine_type = row_string(&row, 1)?;
-            let old_def_opt = row_opt_string(&row, 2)?;
-            if let Some(old_def) = old_def_opt {
-                let clean_def = old_def.trim().to_string();
-                let new_def = re.replace_all(&clean_def, new_name).to_string();
-
-                dependencies.push(DependencyInfo {
-                    object_name: routine_name.clone(),
-                    object_type: routine_type.clone(),
-                    old_definition: clean_def.clone(),
-                    new_definition: new_def.clone(),
-                });
-
-                // Chú ý: Routines trong MySQL cần DROP và CREATE lại,
-                // nhưng definition từ information_schema thường không chứa mệnh đề CREATE hoàn chỉnh,
-                // nên ta chỉ log định nghĩa đã sửa đổi để người dùng tham chiếu
-                ddl_statements.push(format!(
-                    "-- Cần cập nhật {} {}:\n-- {}",
-                    routine_type,
-                    quote_ident(&routine_name),
-                    new_def
-                ));
-            }
-        }
-
-        // Câu lệnh đổi tên đối tượng gốc
-        let rename_stmt = if let Some(col) = column {
-            format!(
+        let qualified = format!("{}.{}", quote_ident(&database), quote_ident(table));
+        let generated_ddl = match column {
+            Some(col) => format!(
                 "ALTER TABLE {} RENAME COLUMN {} TO {};",
-                quote_ident(table),
+                qualified,
                 quote_ident(col),
                 quote_ident(new_name)
-            )
-        } else {
-            format!(
-                "RENAME TABLE {} TO {};",
-                quote_ident(table),
-                quote_ident(new_name)
-            )
+            ),
+            None => {
+                let target = format!("{}.{}", quote_ident(&database), quote_ident(new_name));
+                format!("RENAME TABLE {} TO {};", qualified, target)
+            }
         };
-
-        // Gộp DDL preview
-        let mut generated_ddl = String::new();
-        generated_ddl.push_str("START TRANSACTION;\n");
-        // Drop view trước
-        for stmt in ddl_statements.iter().filter(|s| s.starts_with("DROP")) {
-            generated_ddl.push_str(&format!("  {}\n", stmt));
-        }
-        // Đổi tên bảng/cột
-        generated_ddl.push_str(&format!("  {}\n", rename_stmt));
-        // Re-create views
-        for stmt in ddl_statements.iter().filter(|s| s.starts_with("CREATE")) {
-            generated_ddl.push_str(&format!("  {}\n", stmt));
-        }
-        // Comments cho routines
-        for stmt in ddl_statements.iter().filter(|s| s.starts_with("--")) {
-            generated_ddl.push_str(&format!("  {}\n", stmt));
-        }
-        generated_ddl.push_str("COMMIT;");
-
         Ok(RefactorPreview {
-            dependencies,
+            dependencies: Vec::new(),
             generated_ddl,
         })
     }

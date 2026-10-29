@@ -7,6 +7,8 @@ pub mod postgres;
 pub(crate) mod postgres_backup;
 pub mod redis;
 pub(crate) mod row_identity;
+#[cfg(test)]
+mod schema_safety_tests;
 pub(crate) mod sql_render;
 
 use async_trait::async_trait;
@@ -58,6 +60,16 @@ pub trait Driver: Send + Sync {
     /// Total rows (SQL) / documents (Mongo) in a table or collection.
     async fn count_rows(&self, table: &str) -> Result<u64, AppError>;
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError>;
+    /// Execute schema changes with engine-specific atomicity and error reporting.
+    async fn execute_schema_script_in(
+        &self,
+        _namespace: Option<&str>,
+        _sql: &str,
+    ) -> Result<(), AppError> {
+        Err(AppError::new(
+            "Schema scripts are not supported for this engine",
+        ))
+    }
     /// Runs a statement that the caller has already classified as read-only.
     /// SQL engines override this to run inside a read-only transaction that is
     /// rolled back, so a read tool cannot persist changes even if a function writes.
@@ -521,6 +533,26 @@ pub fn strip_leading_comments(mut sql: &str) -> &str {
 /// taking care not to split semicolons inside strings (`'...'`),
 /// double-quoted identifiers (`"..."`), backticks (`` `...` ``),
 /// comments (`--` and `/* */`), and PostgreSQL dollar-quoted strings (`$$...$$` or `$tag$...$tag$`).
+pub(crate) fn schema_script_statements(sql: &str) -> Result<Vec<String>, AppError> {
+    let statements = split_sql_statements(sql);
+    if statements.is_empty() {
+        return Err(AppError::new("Schema script is empty"));
+    }
+    for statement in &statements {
+        let first = strip_leading_comments(statement)
+            .split(|ch: char| !ch.is_ascii_alphabetic())
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if !matches!(first.as_str(), "CREATE" | "ALTER" | "DROP" | "RENAME") {
+            return Err(AppError::new(
+                "Only schema DDL statements are allowed in schema scripts",
+            ));
+        }
+    }
+    Ok(statements)
+}
+
 pub fn split_sql_statements(sql: &str) -> Vec<String> {
     let mut statements = Vec::new();
     let bytes = sql.as_bytes();

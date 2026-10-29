@@ -1,8 +1,8 @@
 use crate::{
     error::AppError,
     model::{
-        CatalogEntry, ColumnInfo, ForeignKeyInfo, IndexInfo, QueryResult, RefactorPreview,
-        SchemaInfo, TableInfo, TableSchemaInfo,
+        CatalogEntry, ColumnInfo, ForeignKeyInfo, IndexInfo, RefactorPreview, SchemaInfo,
+        TableInfo, TableSchemaInfo,
     },
     state::AppState,
 };
@@ -254,16 +254,45 @@ pub async fn get_refactor_preview(
 pub async fn execute_refactor(
     conn_id: String,
     ddl: String,
+    table: String,
+    column: Option<String>,
+    new_name: String,
     namespace: Option<String>,
     state: State<'_, AppState>,
-) -> Result<QueryResult, AppError> {
+) -> Result<(), AppError> {
     if state.is_read_only(&conn_id) {
         return Err(AppError::new(
             "Database connection is in Read-Only mode. Schema refactoring is blocked.",
         ));
     }
+    let driver = state.driver(&conn_id)?;
+    let preview = driver
+        .get_refactor_preview_in(namespace.as_deref(), &table, column.as_deref(), &new_name)
+        .await?;
+    if preview.generated_ddl != ddl {
+        return Err(AppError::new(
+            "Refactor preview changed. Generate and review a new preview.",
+        ));
+    }
+    driver
+        .execute_schema_script_in(namespace.as_deref(), &ddl)
+        .await
+}
+
+#[tauri::command]
+pub async fn execute_schema_script(
+    conn_id: String,
+    sql: String,
+    namespace: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    if state.is_read_only(&conn_id) {
+        return Err(AppError::new(
+            "Database connection is in Read-Only mode. Schema changes are blocked.",
+        ));
+    }
     state
         .driver(&conn_id)?
-        .run_query_in(namespace.as_deref(), &ddl)
+        .execute_schema_script_in(namespace.as_deref(), &sql)
         .await
 }

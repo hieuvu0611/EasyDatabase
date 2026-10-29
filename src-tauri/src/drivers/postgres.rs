@@ -677,7 +677,10 @@ impl Driver for PostgresDriver {
         column: Option<&str>,
         new_name: &str,
     ) -> Result<RefactorPreview, AppError> {
-        let (schema, table_clean) = self.resolve_table_in(table, namespace);
+        let (schema, table_clean) = match namespace.filter(|value| !value.is_empty()) {
+            Some(schema) => (schema.to_string(), table),
+            None => self.resolve_table_in(table, None),
+        };
         let old_target = column.unwrap_or(table_clean);
 
         // 1. Quét View dependencies từ catalogs
@@ -704,7 +707,7 @@ impl Driver for PostgresDriver {
                     pg_get_functiondef(p.oid) AS procedure_definition
              FROM pg_proc p
              JOIN pg_namespace n ON p.pronamespace = n.oid
-             WHERE n.nspname = $1 AND pg_get_functiondef(p.oid) ILIKE $2",
+             WHERE n.nspname = $1 AND CASE WHEN p.prokind <> 'a' THEN pg_get_functiondef(p.oid) ILIKE $2 ELSE false END",
         )
         .bind(&schema)
         .bind(&search_pattern)
@@ -712,54 +715,26 @@ impl Driver for PostgresDriver {
         .await?;
 
         let mut dependencies = Vec::new();
-        let mut ddl_statements = Vec::new();
-
-        let old_word_boundary = format!(r"\b{}\b", regex::escape(old_target));
-        let re = regex::Regex::new(&old_word_boundary).map_err(|e| AppError::new(e.to_string()))?;
-
-        // Xử lý views phụ thuộc
-        for (view_name, old_def) in view_rows {
-            let clean_def = old_def.trim_end_matches(';').trim().to_string();
-            let new_def = re.replace_all(&clean_def, new_name).to_string();
-
+        for (view_name, definition) in view_rows {
             dependencies.push(DependencyInfo {
-                object_name: view_name.clone(),
+                object_name: view_name,
                 object_type: "View".to_string(),
-                old_definition: clean_def.clone(),
-                new_definition: new_def.clone(),
+                old_definition: definition.clone(),
+                new_definition: definition,
             });
-
-            // Sinh DDL cho view: DROP CASCADE rồi CREATE lại
-            ddl_statements.push(format!(
-                "DROP VIEW IF EXISTS {}.{} CASCADE;",
-                postgres_backup::quote_ident(&schema),
-                postgres_backup::quote_ident(&view_name)
-            ));
-            ddl_statements.push(format!(
-                "CREATE OR REPLACE VIEW {}.{} AS\n{};",
-                postgres_backup::quote_ident(&schema),
-                postgres_backup::quote_ident(&view_name),
-                new_def
-            ));
         }
-
-        // Xử lý procedures phụ thuộc
-        for (proc_name, old_def) in proc_rows {
-            let clean_def = old_def.trim().to_string();
-            let new_def = re.replace_all(&clean_def, new_name).to_string();
-
+        for (name, definition) in proc_rows {
             dependencies.push(DependencyInfo {
-                object_name: proc_name.clone(),
+                object_name: name,
                 object_type: "Procedure/Function".to_string(),
-                old_definition: clean_def.clone(),
-                new_definition: new_def.clone(),
+                old_definition: definition.clone(),
+                new_definition: definition,
             });
-
-            ddl_statements.push(format!("{};", new_def));
         }
 
-        // Tạo câu lệnh đổi tên đối tượng gốc
-        let rename_stmt = if let Some(col) = column {
+        // PostgreSQL tracks view dependencies by object identity across a rename.
+        // Rewriting definitions as text or dropping views would destroy dependencies.
+        let generated_ddl = if let Some(col) = column {
             format!(
                 "ALTER TABLE {}.{} RENAME COLUMN {} TO {};",
                 postgres_backup::quote_ident(&schema),
@@ -775,21 +750,6 @@ impl Driver for PostgresDriver {
                 postgres_backup::quote_ident(new_name)
             )
         };
-
-        // Gộp tất cả các lệnh vào 1 transaction
-        let mut generated_ddl = String::new();
-        generated_ddl.push_str("BEGIN;\n");
-        // Chèn các lệnh drop view đầu tiên để giải phóng dependency
-        for stmt in ddl_statements.iter().filter(|s| s.starts_with("DROP")) {
-            generated_ddl.push_str(&format!("  {}\n", stmt));
-        }
-        // Thực hiện rename đối tượng chính
-        generated_ddl.push_str(&format!("  {}\n", rename_stmt));
-        // Tạo lại các view và procedure
-        for stmt in ddl_statements.iter().filter(|s| !s.starts_with("DROP")) {
-            generated_ddl.push_str(&format!("  {}\n", stmt));
-        }
-        generated_ddl.push_str("COMMIT;");
 
         Ok(RefactorPreview {
             dependencies,
@@ -1086,6 +1046,53 @@ impl Driver for PostgresDriver {
         sql: &str,
     ) -> Result<QueryResult, AppError> {
         self.run_statements_checked(sql, false, namespace).await
+    }
+
+    async fn execute_schema_script_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<(), AppError> {
+        let statements = crate::drivers::schema_script_statements(sql)?;
+        let schema = namespace
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.effective_schema(None));
+        if schema.is_empty() || schema == "*" {
+            return Err(AppError::new(
+                "A specific schema is required for schema changes",
+            ));
+        }
+        let timeout: (String,) = sqlx::query_as("SELECT current_setting('statement_timeout')")
+            .fetch_one(&self.pool)
+            .await?;
+        // A fresh connection cannot contain a pooled session's temporary tables.
+        let mut conn = sqlx::PgConnection::connect_with(&self.pool.connect_options()).await?;
+        let mut tx = conn.begin().await?;
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(timeout.0)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT set_config('search_path', $1, true)")
+            .bind(postgres_backup::quote_ident(&schema))
+            .execute(&mut *tx)
+            .await?;
+        for (index, statement) in statements.iter().enumerate() {
+            if let Err(error) = sqlx::query(statement).execute(&mut *tx).await {
+                tx.rollback().await?;
+                return Err(AppError::new(format!(
+                    "Schema statement {}/{} failed: {}. All changes were rolled back.",
+                    index + 1,
+                    statements.len(),
+                    error
+                )));
+            }
+        }
+        tx.commit().await?;
+        if let Ok(mut cache) = self.type_cache.write() {
+            cache.clear();
+        }
+        Ok(())
     }
 
     async fn run_read_only_query(&self, sql: &str) -> Result<QueryResult, AppError> {
