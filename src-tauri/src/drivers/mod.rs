@@ -288,6 +288,11 @@ pub trait Driver: Send + Sync {
         None
     }
 
+    /// Whether MCP can safely bind an approved write to its displayed target.
+    fn supports_mcp_write_approval(&self) -> bool {
+        false
+    }
+
     async fn list_schemas_in(&self, _namespace: Option<&str>) -> Result<Vec<SchemaInfo>, AppError> {
         self.list_schemas().await
     }

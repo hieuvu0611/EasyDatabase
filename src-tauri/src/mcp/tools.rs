@@ -606,6 +606,12 @@ pub async fn call_tool(name: &str, mut args: Value, state: &AppState) -> Result<
     let decision = match (permission, target) {
         (Err(error), _) | (_, Err(error)) => Err(error),
         (Ok(()), Ok((meta, driver))) => {
+            if let Err(error) = validate_approval_target(driver.as_ref()) {
+                audit::append(&request_id, name, "denied")
+                    .await
+                    .map_err(|e| format!("MCP operation was denied; audit failed: {e}"))?;
+                return Ok(tool_error(&error));
+            }
             // Bind implicit namespace before presenting the request for approval.
             if extract_namespace(&args).is_none() {
                 if let (Some(namespace), Some(object)) =
@@ -662,6 +668,13 @@ pub async fn call_tool(name: &str, mut args: Value, state: &AppState) -> Result<
 
 fn tool_error(message: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": message }], "isError": true })
+}
+
+fn validate_approval_target(driver: &dyn crate::drivers::Driver) -> Result<(), String> {
+    if !driver.supports_mcp_write_approval() {
+        return Err("MCP writes are unavailable for this connection because the target database cannot be bound safely.".into());
+    }
+    Ok(())
 }
 
 fn mutation_requires_approval(name: &str, args: &Value, state: &AppState) -> Result<bool, String> {
@@ -1800,6 +1813,7 @@ mod tests {
             );
         }
         let approved = state.driver("c").unwrap();
+        assert!(validate_approval_target(approved.as_ref()).is_ok());
         assert!(request_driver(&state, "c", Some(&approved)).is_ok());
         let replacement = crate::drivers::postgres::PostgresDriver {
             pool: sqlx::PgPool::connect_lazy("postgres://u@localhost/other").unwrap(),
@@ -1814,6 +1828,16 @@ mod tests {
             .unwrap()
             .driver = std::sync::Arc::new(replacement);
         assert!(request_driver(&state, "c", Some(&approved)).is_err());
+    }
+
+    #[tokio::test]
+    async fn mysql_writes_are_rejected_until_the_driver_can_bind_the_database() {
+        let driver = crate::drivers::mysql::MysqlDriver {
+            pool: sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db").unwrap(),
+        };
+        assert!(validate_approval_target(&driver)
+            .unwrap_err()
+            .contains("cannot be bound safely"));
     }
 
     fn result_with_rows(n: usize) -> QueryResult {

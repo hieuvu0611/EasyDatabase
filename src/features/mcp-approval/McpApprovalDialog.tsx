@@ -23,7 +23,9 @@ export function McpApprovalDialog() {
         if (active) {
           reportedError = false;
           setRequests(pending);
-          setSelectedId((current) => pending.some((item) => item.id === current) ? current : pending[0]?.id ?? null);
+          setSelectedId((current) => current
+            ? (pending.some((item) => item.id === current) ? current : null)
+            : pending[0]?.id ?? null);
         }
       } catch (error) {
         if (active && !reportedError) {
@@ -56,6 +58,7 @@ export function McpApprovalDialog() {
 
   return (
     <ConfirmDialog
+      key={request.id}
       title={t("mcpApprovalTitle")}
       subtitle={t("mcpApprovalDescription")}
       confirmLabel={t("mcpApprove")}

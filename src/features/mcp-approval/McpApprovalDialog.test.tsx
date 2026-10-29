@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { McpApprovalDialog } from "./McpApprovalDialog";
 import { listMcpApprovals, resolveMcpApproval } from "./mcpApprovalApi";
 
@@ -11,7 +11,7 @@ vi.mock("../../hooks/useTranslation", () => ({ useTranslation: () => ({ t: mocks
 vi.mock("../../shared/ui/Toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 
 describe("MCP approval dialog", () => {
-  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+  afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
 
   it.each([[true, "mcpApprove"], [false, "mcpReject"]] as const)("sends decision %s for the displayed request", async (decision, label) => {
     vi.mocked(listMcpApprovals).mockResolvedValue([{ id: "request-1", tool: "delete_row", connection_name: "Orders", engine: "postgres", arguments: { conn_id: "c1", table: "users", pk_value: 7 } }]);
@@ -22,5 +22,20 @@ describe("MCP approval dialog", () => {
     expect(screen.getByText(/"pk_value": 7/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: label }));
     await waitFor(() => expect(resolveMcpApproval).toHaveBeenCalledWith("request-1", decision));
+  });
+
+  it("closes the current dialog before showing another request when it expires", async () => {
+    vi.useFakeTimers();
+    const first = { id: "a", tool: "delete_row", connection_name: "First", engine: "postgres", arguments: {} };
+    const second = { id: "b", tool: "run_query", connection_name: "Second", engine: "postgres", arguments: {} };
+    vi.mocked(listMcpApprovals).mockResolvedValueOnce([first, second]).mockResolvedValue([second]);
+    render(<McpApprovalDialog />);
+    await act(async () => {});
+    expect(screen.getByText("First")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(resolveMcpApproval).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText("Second")).toBeTruthy();
   });
 });
