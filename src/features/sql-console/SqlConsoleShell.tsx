@@ -31,6 +31,7 @@ import { ConsoleResults, type BottomTab } from "./ConsoleResults";
 import { ConsoleInsights } from "./ConsoleInsights";
 import { ConsoleSidePanel } from "./ConsoleSidePanel";
 import { DmlSafetyDialog } from "./DmlSafetyDialog";
+import { unsafeMongoDml, unsafeSqlDml } from "./dmlSafety";
 import { useConsoleAi } from "./useConsoleAi";
 import { useSchemaCompletions, type SchemaCache } from "./useSchemaCompletions";
 import { parseErrorLocation, type ErrorRange } from "./errorLocation";
@@ -436,18 +437,13 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     const isProd = conn?.advanced?.environment_tag === "production";
     const warnNoWhere = settings.query.danger_warning_no_where;
 
-    if (!skipSafetyCheck && warnNoWhere && !isMongoConnection && !bypassSafety) {
-      const strippedQuery = textToRun
-        .replace(/--[^\n]*/g, " ")
-        .replace(/\/\*[\s\S]*?\*\//g, " ");
-      const isDangerousUpdate = /\bUPDATE\s+([a-zA-Z0-9_"`[\].]+)\s+SET\b/i.test(strippedQuery) && !/\bWHERE\b/i.test(strippedQuery);
-      const isDangerousDelete = /\bDELETE\s+FROM\s+([a-zA-Z0-9_"`[\].]+)\b/i.test(strippedQuery) && !/\bWHERE\b/i.test(strippedQuery);
-
-      if (isDangerousUpdate || isDangerousDelete) {
+    if (!skipSafetyCheck && !readOnly && !isRedisConnection && warnNoWhere && !bypassSafety) {
+      const actionType = isMongoConnection ? unsafeMongoDml(textToRun) : unsafeSqlDml(textToRun, isMysqlConnection);
+      if (actionType) {
         setSafetyCheck({
           isOpen: true,
           isProd,
-          actionType: isDangerousUpdate ? "UPDATE" : "DELETE",
+          actionType,
           pendingQuery: textToRun,
           pendingRunAll: runAll,
         });
@@ -485,7 +481,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
       setElapsed(Date.now() - startRef.current);
       setRunning(false);
     }
-  }, [connId, effectiveNamespace, getQueryToRun, running, pushHistory, savedConnections, settings.query.danger_warning_no_where, isMongoConnection, bypassSafety, clearErrorMark, markErrorInEditor]);
+  }, [connId, effectiveNamespace, getQueryToRun, running, pushHistory, savedConnections, settings.query.danger_warning_no_where, isMongoConnection, isMysqlConnection, isRedisConnection, bypassSafety, clearErrorMark, markErrorInEditor]);
 
   // The agent asked this console to run a read: run it here so the user sees the same result.
   useEffect(() => {

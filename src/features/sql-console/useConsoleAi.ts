@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState, type RefObject } from "react";
 import type { EditorView } from "@codemirror/view";
 import { useAskAgentAboutSql } from "./useAskAgentAboutSql";
-import { runQuery } from "../object-view/objectApi";
 import { cellAt } from "../../shared/resultSet";
-import { listTables } from "../explorer/schemaApi";
+import { explainQuery, listTables } from "../explorer/schemaApi";
 import { buildSchemaContext, buildTableListContext } from "../../lib/schemaContext";
 import { currentEgressPolicy, findBlockedReference } from "../../lib/egressPolicy";
 import { useToast } from "../../shared/ui/Toast";
@@ -82,8 +81,7 @@ export function useConsoleAi({ connId, namespace, scopeId, viewRef, error, isMys
     setExplainPlan(null);
     setExplainError(null);
     try {
-      const explainQueryStr = isMysql ? `EXPLAIN FORMAT=JSON ${q}` : `EXPLAIN (ANALYZE, FORMAT JSON) ${q}`;
-      const res = await runQuery(connId, explainQueryStr, namespace);
+      const res = await explainQuery(connId, q, !isMysql, namespace);
       const raw = cellAt(res.rows[0], 0);
       if (typeof raw === "string") {
         const parsed = JSON.parse(raw);
