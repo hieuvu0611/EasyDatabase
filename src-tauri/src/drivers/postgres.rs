@@ -1489,6 +1489,19 @@ impl Driver for PostgresDriver {
         }
 
         let col_types = self.get_column_types_in(table, namespace).await;
+        for row in &rows {
+            for (column, value) in columns.iter().zip(row) {
+                if value.as_str().is_some_and(|s| s.trim().is_empty())
+                    && col_types
+                        .get(column)
+                        .is_some_and(|ty| empty_string_binds_as_null(ty))
+                {
+                    return Err(AppError::new(format!(
+                        "Empty text cannot be inserted into typed column '{column}'. Provide an explicit null or a valid value."
+                    )));
+                }
+            }
+        }
         let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let table_quoted = format!(
             "\"{}\".\"{}\"",
@@ -1644,6 +1657,25 @@ fn expected_predicates(cols: &[(&str, bool)], first_param: usize) -> String {
             )
         })
         .collect()
+}
+
+fn empty_string_binds_as_null(column_type: &str) -> bool {
+    let ty = column_type.to_lowercase();
+    [
+        "uuid",
+        "bool",
+        "int",
+        "double",
+        "float8",
+        "real",
+        "float4",
+        "numeric",
+        "decimal",
+        "date",
+        "timestamp",
+    ]
+    .iter()
+    .any(|part| ty.contains(part))
 }
 
 fn bind_postgres_value_typed<'q>(

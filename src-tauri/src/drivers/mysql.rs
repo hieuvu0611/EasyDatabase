@@ -17,12 +17,21 @@ async fn describe_table_on_connection(
     conn: &mut sqlx::MySqlConnection,
     table: &str,
 ) -> Result<Vec<ColumnInfo>, AppError> {
+    describe_table_on_connection_in(conn, None, table).await
+}
+
+async fn describe_table_on_connection_in(
+    conn: &mut sqlx::MySqlConnection,
+    namespace: Option<&str>,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, AppError> {
     let rows = sqlx::query(
         "SELECT column_name, column_type, is_nullable, column_key \
              FROM information_schema.columns \
-             WHERE table_schema = DATABASE() AND table_name = ? \
+             WHERE table_schema = COALESCE(?, DATABASE()) AND table_name = ? \
              ORDER BY ordinal_position",
     )
+    .bind(namespace)
     .bind(table)
     .fetch_all(&mut *conn)
     .await?;
@@ -40,6 +49,14 @@ async fn describe_table_on_connection(
             })
         })
         .collect()
+}
+
+async fn first_mysql_warning(conn: &mut sqlx::MySqlConnection) -> Result<Option<String>, AppError> {
+    let warnings = conn.fetch_all("SHOW WARNINGS LIMIT 1").await?;
+    warnings
+        .first()
+        .map(|row| row_string(row, 2).map_err(AppError::from))
+        .transpose()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -776,6 +793,15 @@ impl Driver for MysqlDriver {
         describe_table_on_connection(&mut conn, table).await
     }
 
+    async fn describe_table_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ColumnInfo>, AppError> {
+        let mut conn = self.pool.acquire().await?;
+        describe_table_on_connection_in(&mut conn, namespace, table).await
+    }
+
     async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
         let rows = sqlx::query(
             "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE, c.COLUMN_KEY \
@@ -1309,11 +1335,24 @@ impl Driver for MysqlDriver {
         columns: &[String],
         rows: Vec<Vec<serde_json::Value>>,
     ) -> Result<(), AppError> {
+        self.bulk_insert_in(None, table, columns, rows).await
+    }
+
+    async fn bulk_insert_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        columns: &[String],
+        rows: Vec<Vec<serde_json::Value>>,
+    ) -> Result<(), AppError> {
         if rows.is_empty() || columns.is_empty() {
             return Ok(());
         }
 
-        let table_quoted = format!("`{}`", table.replace('`', "``"));
+        let table_quoted = match namespace {
+            Some(db) => format!("{}.{}", quote_ident(db), quote_ident(table)),
+            None => quote_ident(table),
+        };
         let col_list = columns
             .iter()
             .map(|c| format!("`{}`", c.replace('`', "``")))
@@ -1369,6 +1408,11 @@ impl Driver for MysqlDriver {
             }
 
             query.execute(&mut *tx).await?;
+            if let Some(message) = first_mysql_warning(&mut tx).await? {
+                return Err(AppError::new(format!(
+                    "MySQL reported a warning while inserting a batch: {message}"
+                )));
+            }
         }
 
         tx.commit().await?;

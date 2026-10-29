@@ -86,13 +86,19 @@ export const getCsvHeadersFromString = (content: string) =>
 export const getJsonKeysFromString = (content: string) =>
   invoke<string[]>("get_json_keys_from_string", { content });
 
+export interface CsvImportOptions {
+  inferColumns: string[];
+  nullMode: "preserve" | "empty" | "literal_null";
+}
+
 export const importCsvData = (
   connId: string,
   table: string,
   filePath: string,
   mapping: Record<string, string>,
-  namespace?: string
-) => invoke<void>("import_csv_data", { connId, table, filePath, mapping, ...(namespace ? { namespace } : {}) });
+  namespace?: string,
+  options?: CsvImportOptions
+) => invoke<void>("import_csv_data", { connId, table, filePath, mapping, options, ...(namespace ? { namespace } : {}) });
 
 export const importJsonData = (
   connId: string,
@@ -107,8 +113,9 @@ export const importRawCsvData = (
   table: string,
   content: string,
   mapping: Record<string, string>,
-  namespace?: string
-) => invoke<void>("import_raw_csv_data", { connId, table, content, mapping, ...(namespace ? { namespace } : {}) });
+  namespace?: string,
+  options?: CsvImportOptions
+) => invoke<void>("import_raw_csv_data", { connId, table, content, mapping, options, ...(namespace ? { namespace } : {}) });
 
 export const importRawJsonData = (
   connId: string,

@@ -9,6 +9,7 @@ pub mod compare_sync;
 pub mod connection;
 pub mod edit;
 pub mod export;
+pub(crate) mod import_data;
 pub mod mock;
 pub mod query;
 pub mod row_changes;
