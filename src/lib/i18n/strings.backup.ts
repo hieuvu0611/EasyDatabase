@@ -38,6 +38,13 @@ export const backupEn = {
   importFailedTitle: "Import failed",
   importConfirmSummary: "{count} columns will be imported into {table}.",
   importUnmappedNote: "{count} columns are skipped and will use their default values.",
+  importPartialWarning: "Imports run in batches and are not atomic. If an import fails, earlier batches and part of the failed batch may already be saved. Check the destination before retrying.",
+  importCsvNullLabel: "Treat CSV values as null",
+  importCsvNullPreserve: "Never (preserve all text)",
+  importCsvNullEmpty: "Empty fields",
+  importCsvNullLiteral: "Exact text NULL",
+  importCsvInferLabel: "Infer numbers and booleans in selected columns",
+  importCsvInferDescription: "Inference may remove leading zeroes or lose numeric precision. Useful for typed MongoDB fields.",
 } as const;
 
 export const backupVi = {
@@ -79,4 +86,11 @@ export const backupVi = {
   importFailedTitle: "Nhập dữ liệu thất bại",
   importConfirmSummary: "{count} cột sẽ được nhập vào {table}.",
   importUnmappedNote: "{count} cột bị bỏ qua và sẽ dùng giá trị mặc định.",
+  importPartialWarning: "Dữ liệu được nhập theo từng lô, không phải một giao dịch duy nhất. Khi có lỗi, các lô trước và một phần lô bị lỗi có thể đã được lưu. Hãy kiểm tra dữ liệu đích trước khi thử lại.",
+  importCsvNullLabel: "Coi giá trị CSV là null",
+  importCsvNullPreserve: "Không (giữ nguyên văn bản)",
+  importCsvNullEmpty: "Trường rỗng",
+  importCsvNullLiteral: "Chính xác văn bản NULL",
+  importCsvInferLabel: "Suy đoán số và giá trị boolean cho các cột được chọn",
+  importCsvInferDescription: "Việc suy đoán có thể bỏ số 0 ở đầu hoặc làm mất độ chính xác của số. Hữu ích cho trường có kiểu trong MongoDB.",
 } as const;

@@ -10,8 +10,9 @@ pub async fn import_csv_data(
     conn_id: String,
     table: String,
     file_path: String,
-    mapping: HashMap<String, String>, // Target DB Column -> Source CSV Header Name
+    mapping: HashMap<String, String>,
     namespace: Option<String>,
+    options: Option<super::import_data::CsvOptions>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     if state.is_read_only(&conn_id) {
@@ -19,73 +20,16 @@ pub async fn import_csv_data(
             "Database connection is in Read-Only mode. Import operations are blocked.",
         ));
     }
-    let file = fs::File::open(&file_path).map_err(|e| AppError::new(e.to_string()))?;
-    let mut rdr = csv::ReaderBuilder::new().from_reader(file);
-
-    // Read headers to map names to indices
-    let headers = rdr
-        .headers()
-        .map_err(|e| AppError::new(e.to_string()))?
-        .clone();
-    let header_map: HashMap<String, usize> = headers
-        .iter()
-        .enumerate()
-        .map(|(i, h)| (h.to_string(), i))
-        .collect();
-
     let driver = state.driver(&conn_id)?;
-    let dest_columns: Vec<String> = mapping.keys().cloned().collect();
-
-    let mut chunk = Vec::new();
-    let batch_size = 1000;
-
-    for result in rdr.records() {
-        let record = result.map_err(|e| AppError::new(e.to_string()))?;
-        let mut row_values = Vec::new();
-
-        for col in &dest_columns {
-            let mut val = serde_json::Value::Null;
-            if let Some(src_header) = mapping.get(col) {
-                if let Some(&idx) = header_map.get(src_header) {
-                    if let Some(raw_str) = record.get(idx) {
-                        // Attempt to parse string to numeric/boolean/null, fallback to String
-                        if raw_str.is_empty() || raw_str.to_uppercase() == "NULL" {
-                            val = serde_json::Value::Null;
-                        } else if let Ok(i) = raw_str.parse::<i64>() {
-                            val = serde_json::Value::Number(i.into());
-                        } else if let Ok(f) = raw_str.parse::<f64>() {
-                            if let Some(num) = serde_json::Number::from_f64(f) {
-                                val = serde_json::Value::Number(num);
-                            } else {
-                                val = serde_json::Value::String(raw_str.to_string());
-                            }
-                        } else if let Ok(b) = raw_str.parse::<bool>() {
-                            val = serde_json::Value::Bool(b);
-                        } else {
-                            val = serde_json::Value::String(raw_str.to_string());
-                        }
-                    }
-                }
-            }
-            row_values.push(val);
-        }
-
-        chunk.push(row_values);
-        if chunk.len() >= batch_size {
-            driver
-                .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, chunk.clone())
-                .await?;
-            chunk.clear();
-        }
-    }
-
-    if !chunk.is_empty() {
-        driver
-            .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, chunk)
-            .await?;
-    }
-
-    Ok(())
+    super::import_data::import_file(
+        driver,
+        namespace,
+        table,
+        file_path,
+        mapping,
+        super::import_data::Format::Csv(options.unwrap_or_default()),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -93,7 +37,7 @@ pub async fn import_json_data(
     conn_id: String,
     table: String,
     file_path: String,
-    mapping: HashMap<String, String>, // Target DB Column -> Source JSON Field Name
+    mapping: HashMap<String, String>,
     namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
@@ -102,104 +46,16 @@ pub async fn import_json_data(
             "Database connection is in Read-Only mode. Import operations are blocked.",
         ));
     }
-
-    let file = fs::File::open(&file_path).map_err(|e| AppError::new(e.to_string()))?;
-    let mut reader = std::io::BufReader::new(file);
-
-    use std::io::BufRead;
-    let mut is_json_array = false;
-    {
-        let buffer = reader
-            .fill_buf()
-            .map_err(|e| AppError::new(e.to_string()))?;
-        for &b in buffer {
-            if !b.is_ascii_whitespace() {
-                if b == b'[' {
-                    is_json_array = true;
-                }
-                break;
-            }
-        }
-    }
-
     let driver = state.driver(&conn_id)?;
-    let dest_columns: Vec<String> = mapping.keys().cloned().collect();
-    let mut chunk = Vec::with_capacity(1000);
-    let batch_size = 1000;
-
-    if is_json_array {
-        let json_val: serde_json::Value =
-            serde_json::from_reader(reader).map_err(|e| AppError::new(e.to_string()))?;
-
-        let items = match json_val {
-            serde_json::Value::Array(arr) => arr,
-            obj @ serde_json::Value::Object(_) => vec![obj],
-            _ => {
-                return Err(AppError::new(
-                    "JSON file must contain an array or a single object",
-                ))
-            }
-        };
-
-        for item in items {
-            if let serde_json::Value::Object(mut obj) = item {
-                let mut row_values = Vec::with_capacity(dest_columns.len());
-                for col in &dest_columns {
-                    let val = if let Some(src_field) = mapping.get(col) {
-                        obj.remove(src_field).unwrap_or(serde_json::Value::Null)
-                    } else {
-                        serde_json::Value::Null
-                    };
-                    row_values.push(val);
-                }
-                chunk.push(row_values);
-            }
-
-            if chunk.len() >= batch_size {
-                let to_insert = std::mem::take(&mut chunk);
-                driver
-                    .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, to_insert)
-                    .await?;
-            }
-        }
-    } else {
-        for line in reader.lines() {
-            let line = line.map_err(|e| AppError::new(e.to_string()))?;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(serde_json::Value::Object(mut obj)) =
-                serde_json::from_str::<serde_json::Value>(trimmed)
-            {
-                let mut row_values = Vec::with_capacity(dest_columns.len());
-                for col in &dest_columns {
-                    let val = if let Some(src_field) = mapping.get(col) {
-                        obj.remove(src_field).unwrap_or(serde_json::Value::Null)
-                    } else {
-                        serde_json::Value::Null
-                    };
-                    row_values.push(val);
-                }
-                chunk.push(row_values);
-            }
-
-            if chunk.len() >= batch_size {
-                let to_insert = std::mem::take(&mut chunk);
-                driver
-                    .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, to_insert)
-                    .await?;
-            }
-        }
-    }
-
-    if !chunk.is_empty() {
-        driver
-            .bulk_insert_in(namespace.as_deref(), &table, &dest_columns, chunk)
-            .await?;
-    }
-
-    Ok(())
+    super::import_data::import_file(
+        driver,
+        namespace,
+        table,
+        file_path,
+        mapping,
+        super::import_data::Format::Json,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -664,74 +520,7 @@ pub async fn get_csv_headers(file_path: String) -> Result<Vec<String>, AppError>
 
 #[tauri::command]
 pub async fn get_json_keys(file_path: String) -> Result<Vec<String>, AppError> {
-    tokio::task::spawn_blocking(move || {
-        use std::io::Read;
-        let file = fs::File::open(&file_path).map_err(|e| AppError::new(e.to_string()))?;
-        // Read up to 64KB to find the first object without loading giant files into RAM
-        let mut handle = file.take(64 * 1024);
-        let mut buf = Vec::new();
-        handle
-            .read_to_end(&mut buf)
-            .map_err(|e| AppError::new(e.to_string()))?;
-
-        if let Some(start) = buf.iter().position(|&b| b == b'{') {
-            let mut depth = 0;
-            let mut in_string = false;
-            let mut escape = false;
-            let mut end = None;
-
-            for (idx, &b) in buf[start..].iter().enumerate() {
-                if escape {
-                    escape = false;
-                    continue;
-                }
-                if b == b'\\' {
-                    escape = true;
-                    continue;
-                }
-                if b == b'"' {
-                    in_string = !in_string;
-                    continue;
-                }
-                if !in_string {
-                    if b == b'{' {
-                        depth += 1;
-                    } else if b == b'}' {
-                        depth -= 1;
-                        if depth == 0 {
-                            end = Some(start + idx + 1);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if let Some(end_idx) = end {
-                if let Ok(serde_json::Value::Object(map)) =
-                    serde_json::from_slice::<serde_json::Value>(&buf[start..end_idx])
-                {
-                    return Ok(map.keys().cloned().collect());
-                }
-            }
-        }
-
-        // Fallback if < 64KB didn't contain full first object or was empty
-        let raw = fs::read_to_string(&file_path).map_err(|e| AppError::new(e.to_string()))?;
-        let json_val: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|e| AppError::new(e.to_string()))?;
-        let first_obj = match json_val {
-            serde_json::Value::Array(arr) => arr.first().cloned(),
-            obj @ serde_json::Value::Object(_) => Some(obj),
-            _ => None,
-        };
-        if let Some(serde_json::Value::Object(map)) = first_obj {
-            Ok(map.keys().cloned().collect())
-        } else {
-            Ok(vec![])
-        }
-    })
-    .await
-    .map_err(|e| AppError::new(e.to_string()))?
+    super::import_data::json_keys(file_path).await
 }
 
 #[tauri::command]
@@ -743,18 +532,7 @@ pub fn get_csv_headers_from_string(content: String) -> Result<Vec<String>, AppEr
 
 #[tauri::command]
 pub fn get_json_keys_from_string(content: String) -> Result<Vec<String>, AppError> {
-    let json_val: serde_json::Value =
-        serde_json::from_str(&content).map_err(|e| AppError::new(e.to_string()))?;
-    let first_obj = match json_val {
-        serde_json::Value::Array(arr) => arr.first().cloned(),
-        obj @ serde_json::Value::Object(_) => Some(obj),
-        _ => None,
-    };
-    if let Some(serde_json::Value::Object(map)) = first_obj {
-        Ok(map.keys().cloned().collect())
-    } else {
-        Ok(vec![])
-    }
+    super::import_data::json_keys_from_content(&content)
 }
 
 #[tauri::command]
@@ -764,6 +542,7 @@ pub async fn import_raw_csv_data(
     content: String,
     mapping: HashMap<String, String>,
     namespace: Option<String>,
+    options: Option<super::import_data::CsvOptions>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let temp_dir = std::env::temp_dir();
@@ -776,6 +555,7 @@ pub async fn import_raw_csv_data(
         temp_file.to_string_lossy().to_string(),
         mapping,
         namespace,
+        options,
         state,
     )
     .await;
