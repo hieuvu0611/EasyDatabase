@@ -26,8 +26,11 @@ export function StructureShell({ object }: { object: OpenObject }) {
     setError("");
     try {
       await ensureMongoDb(object);
-      const columns = await describeTable(object.connId, object.table);
-      const fks = object.engine === "mongodb" ? [] : await listForeignKeys(object.connId, object.table);
+      const columns = await describeTable(object.connId, object.table, object.database);
+      const fks =
+        object.engine === "mongodb"
+          ? []
+          : await listForeignKeys(object.connId, object.table, object.database);
       setCols(columns);
       setForeignKeys(fks);
     } catch (e) {
@@ -159,6 +162,7 @@ export function StructureShell({ object }: { object: OpenObject }) {
         <RefactorModal
           connId={object.connId}
           table={object.table}
+          namespace={object.database}
           column={refactorColumn}
           oldName={refactorColumn}
           onClose={() => setRefactorColumn(null)}

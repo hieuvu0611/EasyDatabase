@@ -169,9 +169,18 @@ function resolveTargetError(call: AgentToolCall): string | null {
   if (call.digest !== computeActionDigest(call.name, args, target)) {
     return "This proposal changed after it was shown. Ask the agent to propose it again.";
   }
-  for (const key of ["conn_id", "database"] as const) {
+  for (const key of ["conn_id", "database", "schema", "namespace"] as const) {
     const given = args[key];
-    const bound = key === "conn_id" ? target.connId : target.database;
+    const bound =
+      key === "conn_id"
+        ? target.connId
+        : key === "schema"
+          ? target.schema
+          : key === "namespace"
+            ? target.dbType === "postgres"
+              ? target.schema
+              : target.database
+            : target.database;
     if (bound && typeof given === "string" && given.trim() && given.trim() !== bound) {
       return `Tool arguments point to a different ${key === "conn_id" ? "connection" : "database"} than the one this action was proposed for (${target.connName}).`;
     }
@@ -183,6 +192,30 @@ function resolveTargetError(call: AgentToolCall): string | null {
     return `Connection "${target.connName}" is no longer connected. Reconnect and ask the agent again.`;
   }
   return null;
+}
+
+function resolveToolNamespace(call: AgentToolCall): string | undefined {
+  const args = call.arguments ?? {};
+  const explicit =
+    typeof args.namespace === "string" && args.namespace.trim()
+      ? args.namespace.trim()
+      : typeof args.schema === "string" && args.schema.trim()
+        ? args.schema.trim()
+        : undefined;
+  if (explicit) return explicit;
+  const target = call.target;
+  if (!target) return undefined;
+  if (target.dbType === "postgres") {
+    return target.schema?.trim() || undefined;
+  }
+  if (target.dbType === "mongodb" || target.dbType === "redis") {
+    const dbArg =
+      typeof args.database === "string" && args.database.trim()
+        ? args.database.trim()
+        : undefined;
+    return dbArg || target.database?.trim() || undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -205,6 +238,7 @@ export async function executeAgentToolCall(
   const connId = call.target?.connId ?? "";
   const dbType: DbType = call.target?.dbType ?? "postgres";
   const database = call.target?.database ?? undefined;
+  const namespace = resolveToolNamespace(call);
 
   try {
     switch (call.name) {
@@ -214,7 +248,7 @@ export async function executeAgentToolCall(
         }
         const tables = filterAllowedTables(
           currentEgressPolicy(),
-          await listTables(connId),
+          await (namespace ? listTables(connId, namespace) : listTables(connId)),
           (t) => t.name
         );
         const names = tables.map((t) => t.name);
@@ -239,11 +273,17 @@ export async function executeAgentToolCall(
           );
         }
         const [columns, indexes, fks] = await Promise.all([
-          Promise.resolve(describeTable(connId, table)).then((r) => r ?? []),
-          Promise.resolve(listIndexes(connId, table))
+          Promise.resolve(
+            namespace ? describeTable(connId, table, namespace) : describeTable(connId, table)
+          ).then((r) => r ?? []),
+          Promise.resolve(
+            namespace ? listIndexes(connId, table, namespace) : listIndexes(connId, table)
+          )
             .then((r) => r ?? [])
             .catch(() => []),
-          Promise.resolve(listForeignKeys(connId, table))
+          Promise.resolve(
+            namespace ? listForeignKeys(connId, table, namespace) : listForeignKeys(connId, table)
+          )
             .then((r) => r ?? [])
             .catch(() => []),
         ]);
@@ -294,7 +334,9 @@ export async function executeAgentToolCall(
         }
         assertNotBlocked(sql);
         const started = performance.now();
-        const res = await runReadOnlyQuery(connId, sql);
+        const res = await (namespace
+          ? runReadOnlyQuery(connId, sql, namespace)
+          : runReadOnlyQuery(connId, sql));
         const durationMs = Math.round(performance.now() - started);
         const allRows = res.rows ?? [];
         const uiRows = allRows.slice(0, 50).map((r) => [...r]);
@@ -328,7 +370,9 @@ export async function executeAgentToolCall(
         }
         assertNotBlocked(sql);
         const started = performance.now();
-        const plan = await explainQuery(connId, sql, args.analyze === true);
+        const plan = await (namespace
+          ? explainQuery(connId, sql, args.analyze === true, namespace)
+          : explainQuery(connId, sql, args.analyze === true));
         const durationMs = Math.round(performance.now() - started);
         const rows = plan.rows ?? [];
         // A plan describes the query, not the data: it is shared regardless of the row-sample setting.
@@ -356,7 +400,7 @@ export async function executeAgentToolCall(
         }
         assertNotBlocked(sql);
         const started = performance.now();
-        const res = await runQuery(connId, sql);
+        const res = await (namespace ? runQuery(connId, sql, namespace) : runQuery(connId, sql));
         const durationMs = Math.round(performance.now() - started);
         const ws = useWorkspaceStore.getState();
         ws.openObjects.forEach((obj) => {
@@ -377,7 +421,7 @@ export async function executeAgentToolCall(
           throw new Error("No active database connection.");
         }
         // `await` so a rejection is caught by this function's try/catch and reported as a tool error.
-        return await proposeRowChanges(connId, args);
+        return await proposeRowChanges(connId, args, namespace);
       }
 
       case "apply_row_changes": {
@@ -399,7 +443,7 @@ export async function executeAgentToolCall(
         const filterArg =
           typeof args.filter === "string" ? args.filter.trim() : "";
 
-        const obj = tableObject({ id: connId, db_type: dbType }, table, database);
+        const obj = tableObject({ id: connId, db_type: dbType }, table, namespace ?? database);
         const ws = useWorkspaceStore.getState();
         ws.openObject(obj);
 
@@ -450,7 +494,7 @@ export async function executeAgentToolCall(
         const obj = consoleObject(
           { id: connId, db_type: dbType },
           title,
-          database
+          namespace ?? database
         );
         const ws = useWorkspaceStore.getState();
         ws.openObject(obj);

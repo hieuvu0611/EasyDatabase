@@ -314,14 +314,16 @@ export function parseKnowledgeFileText(
  */
 export async function buildSafeAgentSchemaContext(
   connId: string,
-  blacklistTables: string[] = []
+  blacklistTables: string[] = [],
+  namespace?: string | null
 ): Promise<string> {
   if (!connId) return "";
   const policy = createEgressPolicy(blacklistTables);
   const isAllowed = (name: string) => isTableAllowed(policy, name);
+  const ns = namespace?.trim() || undefined;
 
   try {
-    const schemaInfos = await describeSchema(connId);
+    const schemaInfos = await (ns ? describeSchema(connId, ns) : describeSchema(connId));
     const filtered = schemaInfos.filter((t) => isAllowed(t.table_name));
     if (filtered.length > 0) {
       const capped = filtered.slice(0, MAX_SCHEMA_TABLES);
@@ -346,7 +348,7 @@ export async function buildSafeAgentSchemaContext(
   }
 
   try {
-    const tables = await listTables(connId);
+    const tables = await (ns ? listTables(connId, ns) : listTables(connId));
     const filtered = tables.filter((t) => isAllowed(t.name));
     const capped = filtered.slice(0, MAX_SCHEMA_TABLES);
     return capped.map((t) => `- ${t.name}`).join("\n");

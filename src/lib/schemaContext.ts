@@ -12,7 +12,8 @@ const MAX_TABLES = 50;
  */
 export async function buildSchemaContext(
   connId: string,
-  allTableNames: string[]
+  allTableNames: string[],
+  namespace?: string
 ): Promise<string> {
   const tableNames = filterAllowedTables(currentEgressPolicy(), allTableNames, (n) => n);
   const capped = tableNames.slice(0, MAX_TABLES);
@@ -21,7 +22,7 @@ export async function buildSchemaContext(
   const lines = await Promise.all(
     capped.map(async (table) => {
       try {
-        const cols = await describeTable(connId, table);
+        const cols = await (namespace ? describeTable(connId, table, namespace) : describeTable(connId, table));
         const colParts = cols.map((c) => {
           let s = `${c.name} ${c.data_type}`;
           if (c.is_pk) s += " [PK]";

@@ -110,6 +110,7 @@ mod tests {
         StoredChangeSet {
             conn_id: conn.into(),
             table: "t".into(),
+            namespace: None,
             pk_column: "id".into(),
             rows: Vec::new(),
             created: Instant::now(),

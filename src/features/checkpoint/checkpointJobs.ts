@@ -1,7 +1,6 @@
 import { join } from "@tauri-apps/api/path";
 import { useBackupStore, type JobType } from "../../stores/backupStore";
 import { startDatabaseBackup, startDatabaseRestore } from "../explorer/backupApi";
-import { switchMongoDb } from "../explorer/schemaApi";
 import { startS3Backup, startS3Restore } from "../cloud/s3Jobs";
 import { addCheckpoint, linkCheckpoint } from "./checkpointApi";
 import { useCheckpointRevision } from "./useCheckpoints";
@@ -26,10 +25,8 @@ export interface CheckpointTarget {
   engine: string;
 }
 
-/** Same pre-step as the Backup/Restore modals: Postgres and MongoDB switch to the target first. */
-export async function switchIfNeeded({ connId, namespace, engine }: CheckpointTarget) {
-  if (engine === "mongodb" || engine === "postgres") await switchMongoDb(connId, namespace);
-}
+/** Retained as a no-op; backup/restore jobs pass `namespace` (`dbName`) directly per operation. */
+export async function switchIfNeeded(_target: CheckpointTarget) {}
 
 export function track(id: string, type: JobType, { connId, namespace }: CheckpointTarget, filePath: string) {
   useBackupStore.getState().addJob({

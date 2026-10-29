@@ -33,6 +33,7 @@ export interface SendMessageParams {
   dbType?: DbType | string | null;
   connId?: string | null;
   database?: string | null;
+  schema?: string | null;
   rulesContext?: string | null;
   agentMode?: AgentMode;
   /** Snapshots the user shared with this message (kept on the run to detect stale data before writes). */
@@ -206,6 +207,7 @@ export const useAgentStore = create<AgentStoreState>()(
         dbType,
         connId,
         database,
+        schema,
         rulesContext,
         agentMode,
         sharedContext,
@@ -244,7 +246,7 @@ export const useAgentStore = create<AgentStoreState>()(
             rulesContext: rulesContext ?? null,
             dbType: dbType ?? null,
             mode: agentMode ?? get().agentMode,
-            target: buildActionTarget({ connId, dbType, database }),
+            target: buildActionTarget({ connId, dbType, database, schema }),
             sharedContext: (sharedContext ?? []).map((c) => ({
               title: c.title,
               objectId: c.objectId,

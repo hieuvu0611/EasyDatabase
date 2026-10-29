@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   quoteIdent,
+  qualifyTable,
   shouldQuotePostgres,
   formatColumnForSql,
   sanitizeFilter,
@@ -13,6 +14,17 @@ import {
 } from "./filterUtils";
 
 describe("filterUtils", () => {
+  describe("qualifyTable", () => {
+    it("schema-qualifies Postgres tables when namespace is provided, including dotted schema names", () => {
+      expect(qualifyTable("users", "postgres", "sales")).toBe('"sales"."users"');
+      expect(qualifyTable("events.v2", "postgres", "schema.with.dot")).toBe(
+        '"schema.with.dot"."events.v2"'
+      );
+      expect(qualifyTable("users", "postgres", "")).toBe('"users"');
+      expect(qualifyTable("users", "mysql", "sales")).toBe("`users`");
+    });
+  });
+
   describe("quoteIdent", () => {
     it("quotes identifiers for Postgres with double quotes", () => {
       expect(quoteIdent("users", "postgres")).toBe('"users"');

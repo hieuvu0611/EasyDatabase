@@ -12,6 +12,7 @@ use tauri::State;
 pub async fn run_query(
     conn_id: String,
     sql: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QueryResult, AppError> {
     if state.is_read_only(&conn_id) {
@@ -22,7 +23,10 @@ pub async fn run_query(
             ));
         }
     }
-    state.driver(&conn_id)?.run_query(&sql).await
+    state
+        .driver(&conn_id)?
+        .run_query_in(namespace.as_deref(), &sql)
+        .await
 }
 
 /// Always enforces read-only classification, regardless of the connection's
@@ -31,6 +35,7 @@ pub async fn run_query(
 pub async fn run_read_only_query(
     conn_id: String,
     sql: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QueryResult, AppError> {
     let engine = state.db_type(&conn_id)?;
@@ -39,7 +44,10 @@ pub async fn run_read_only_query(
             "Statement is not read-only. Use the write tool for INSERT/UPDATE/DELETE/DDL.",
         ));
     }
-    state.driver(&conn_id)?.run_read_only_query(&sql).await
+    state
+        .driver(&conn_id)?
+        .run_read_only_query_in(namespace.as_deref(), &sql)
+        .await
 }
 
 /// Execution plan of a read statement (agent adapter; same planning service as the MCP tool).
@@ -49,6 +57,7 @@ pub async fn explain_query(
     conn_id: String,
     sql: String,
     analyze: bool,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QueryResult, AppError> {
     let engine = state.db_type(&conn_id)?;
@@ -60,7 +69,9 @@ pub async fn explain_query(
             "Only read statements can be explained here. Use the write tool for anything else.",
         ));
     }
-    driver.run_read_only_query(&plan.explain_sql).await
+    driver
+        .run_read_only_query_in(namespace.as_deref(), &plan.explain_sql)
+        .await
 }
 
 #[tauri::command]
@@ -81,9 +92,13 @@ pub async fn apply_batch_edits(
 pub async fn count_rows(
     conn_id: String,
     table: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<u64, AppError> {
-    state.driver(&conn_id)?.count_rows(&table).await
+    state
+        .driver(&conn_id)?
+        .count_rows_in(namespace.as_deref(), &table)
+        .await
 }
 
 #[tauri::command]
@@ -154,11 +169,13 @@ pub async fn query_collection(
     sort_asc: bool,
     limit: i64,
     skip: u64,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QueryResult, AppError> {
     state
         .driver(&conn_id)?
-        .query_collection(
+        .query_collection_in(
+            namespace.as_deref(),
             &collection,
             &filter_json,
             project_json.as_deref(),
@@ -176,10 +193,11 @@ pub async fn count_documents(
     conn_id: String,
     collection: String,
     filter_json: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<u64, AppError> {
     state
         .driver(&conn_id)?
-        .count_documents(&collection, &filter_json)
+        .count_documents_in(namespace.as_deref(), &collection, &filter_json)
         .await
 }

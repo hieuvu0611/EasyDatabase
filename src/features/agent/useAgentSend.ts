@@ -62,9 +62,17 @@ export function useAgentSend({ conn, activeObj, namespace, modelId, mode, prompt
       const content = text.trim();
       if (!content || sending) return;
 
+      const schemaNamespace =
+        conn?.db_type === "postgres"
+          ? activeObj?.database ?? null
+          : activeObj?.database ?? namespace ?? null;
       const schemaContext =
         includeSchemaContext && conn
-          ? await buildSafeAgentSchemaContext(conn.id, settings.ai.context_blacklist_tables)
+          ? await buildSafeAgentSchemaContext(
+              conn.id,
+              settings.ai.context_blacklist_tables,
+              schemaNamespace
+            )
           : null;
       const rulesContext = buildActiveRulesContext(settings.ai.rules ?? [], {
         dbType: conn?.db_type ?? null,
@@ -89,6 +97,7 @@ export function useAgentSend({ conn, activeObj, namespace, modelId, mode, prompt
         dbType: conn?.db_type ?? null,
         connId: conn?.id ?? null,
         database: namespace,
+        schema: conn?.db_type === "postgres" ? activeObj?.database ?? null : null,
         rulesContext: rulesContext || null,
         agentMode: mode,
       });

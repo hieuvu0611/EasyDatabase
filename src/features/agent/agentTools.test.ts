@@ -209,4 +209,52 @@ describe("agent read tool uses the backend read-only path", () => {
     expect(out.status).toBe("error");
     expect(out.error).toContain("Only read statements");
   });
+
+  it("propagates target.schema as explicit namespace across interleaved tool calls", async () => {
+    const listTablesSpy = vi.spyOn(schemaApi, "listTables").mockResolvedValue([
+      { name: "items", table_type: "BASE TABLE" },
+    ] as never);
+    const describeSpy = vi.spyOn(schemaApi, "describeTable").mockResolvedValue([
+      { name: "id", data_type: "int4", nullable: false, is_pk: true, default_value: null, extra: "" },
+    ] as never);
+    const readQuerySpy = vi.spyOn(schemaApi, "runReadOnlyQuery").mockResolvedValue(RESULT as never);
+
+    const targetSpecial: AgentActionTarget = {
+      ...TARGET,
+      schema: "schema.with.dot",
+    };
+    const targetAnalytics: AgentActionTarget = {
+      ...TARGET,
+      schema: "analytics",
+    };
+
+    await executeAgentToolCall({
+      id: "t13",
+      name: "list_tables",
+      arguments: {},
+      status: "running",
+      target: targetSpecial,
+      digest: computeActionDigest("list_tables", {}, targetSpecial),
+    });
+    await executeAgentToolCall({
+      id: "t14",
+      name: "describe_table",
+      arguments: { table: "items" },
+      status: "running",
+      target: targetAnalytics,
+      digest: computeActionDigest("describe_table", { table: "items" }, targetAnalytics),
+    });
+    await executeAgentToolCall({
+      id: "t15",
+      name: "run_read_query",
+      arguments: { sql: "SELECT 1" },
+      status: "running",
+      target: targetSpecial,
+      digest: computeActionDigest("run_read_query", { sql: "SELECT 1" }, targetSpecial),
+    });
+
+    expect(listTablesSpy).toHaveBeenCalledWith("conn-a", "schema.with.dot");
+    expect(describeSpy).toHaveBeenCalledWith("conn-a", "items", "analytics");
+    expect(readQuerySpy).toHaveBeenCalledWith("conn-a", "SELECT 1", "schema.with.dot");
+  });
 });

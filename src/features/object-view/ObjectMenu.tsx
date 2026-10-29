@@ -54,7 +54,13 @@ export function ObjectMenu({ object, extraItems }: Props) {
         />
       )}
       {modal === "mock" && (
-        <MockDataModal connId={object.connId} table={object.table} onClose={close} onSuccess={reload} />
+        <MockDataModal
+          connId={object.connId}
+          table={object.table}
+          database={object.database}
+          onClose={close}
+          onSuccess={reload}
+        />
       )}
     </>
   );

@@ -21,7 +21,7 @@ export function IndexesShell({ object }: { object: OpenObject }) {
     setIdx(null);
     setError("");
     ensureMongoDb(object)
-      .then(() => listIndexes(object.connId, object.table))
+      .then(() => listIndexes(object.connId, object.table, object.database))
       .then(setIdx)
       .catch((e) => setError(String(e)));
   }, [object.connId, object.table, object.engine, object.database, dataVersion]);

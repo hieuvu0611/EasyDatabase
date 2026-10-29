@@ -52,7 +52,7 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
   useEffect(() => {
     setLoadingSchema(true);
     (database && engine ? ensureMongoDb({ connId, engine, database }) : Promise.resolve())
-      .then(() => describeTable(connId, table))
+      .then(() => describeTable(connId, table, database))
       .then((cols) => {
         setDbColumns(cols);
         // Initialize empty mappings
@@ -166,15 +166,15 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
       }
       if (importSource === "file") {
         if (fileType === "csv") {
-          await importCsvData(connId, table, filePath, activeMappings);
+          await importCsvData(connId, table, filePath, activeMappings, database);
         } else {
-          await importJsonData(connId, table, filePath, activeMappings);
+          await importJsonData(connId, table, filePath, activeMappings, database);
         }
       } else {
         if (fileType === "csv") {
-          await importRawCsvData(connId, table, directContent, activeMappings);
+          await importRawCsvData(connId, table, directContent, activeMappings, database);
         } else {
-          await importRawJsonData(connId, table, directContent, activeMappings);
+          await importRawJsonData(connId, table, directContent, activeMappings, database);
         }
       }
 

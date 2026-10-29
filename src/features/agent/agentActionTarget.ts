@@ -6,6 +6,7 @@ interface TargetInput {
   connId?: string | null;
   dbType?: DbType | string | null;
   database?: string | null;
+  schema?: string | null;
 }
 
 /**
@@ -22,7 +23,7 @@ export function buildActionTarget(input: TargetInput): AgentActionTarget | null 
     connId,
     dbType: (input.dbType as DbType) || active?.db_type || "postgres",
     database: input.database ?? null,
-    schema: null,
+    schema: input.schema ?? null,
     environment: saved?.advanced?.environment_tag ?? "development",
     connName: active?.name ?? saved?.name ?? connId,
   };

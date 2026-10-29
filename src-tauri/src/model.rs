@@ -265,6 +265,8 @@ pub struct ConnectionMeta {
 #[derive(Deserialize, Clone)]
 pub struct InsertRowInput {
     pub table: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub values: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -272,6 +274,8 @@ pub struct InsertRowInput {
 #[derive(Deserialize, Clone)]
 pub struct UpdateRowInput {
     pub table: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub pk_column: String,
     pub pk_value: serde_json::Value,
     pub values: serde_json::Map<String, serde_json::Value>,
@@ -285,6 +289,8 @@ pub struct UpdateRowInput {
 #[derive(Deserialize, Clone)]
 pub struct DeleteRowInput {
     pub table: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub pk_column: String,
     pub pk_value: serde_json::Value,
 }
@@ -300,6 +306,8 @@ pub struct ExecResult {
 #[derive(Deserialize)]
 pub struct InsertDocumentInput {
     pub collection: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub document: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -307,6 +315,8 @@ pub struct InsertDocumentInput {
 #[derive(Deserialize)]
 pub struct UpdateDocumentInput {
     pub collection: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub update: serde_json::Map<String, serde_json::Value>,
     #[allow(dead_code)]
@@ -317,6 +327,8 @@ pub struct UpdateDocumentInput {
 #[derive(Deserialize)]
 pub struct DeleteDocumentInput {
     pub collection: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub filter: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -324,6 +336,8 @@ pub struct DeleteDocumentInput {
 #[derive(Deserialize)]
 pub struct ReplaceDocumentInput {
     pub collection: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub replacement: serde_json::Map<String, serde_json::Value>,
     #[allow(dead_code)]
@@ -334,6 +348,8 @@ pub struct ReplaceDocumentInput {
 #[derive(Deserialize, Clone)]
 pub struct BatchEditInput {
     pub table: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub updates: Vec<UpdateRowInput>,
     pub inserts: Vec<InsertRowInput>,
     pub deletes: Vec<DeleteRowInput>,

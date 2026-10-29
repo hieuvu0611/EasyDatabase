@@ -18,7 +18,6 @@ import {
   listForeignKeys,
   listIndexes,
   listTables,
-  switchMongoDb,
 } from "../explorer/schemaApi";
 import { aiArrangeErLayout, loadErLayout, saveErLayout } from "./erApi";
 import { currentEgressPolicy, filterAllowedTables, isTableAllowed } from "../../lib/egressPolicy";
@@ -313,13 +312,7 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
         }
       }
 
-      if (activeDb) {
-        try {
-          await switchMongoDb(connId, activeDb);
-        } catch {
-          // Non-fatal if engine doesn't support switching
-        }
-      }
+      const activeNamespace = activeDb || undefined;
 
       // 1. Fetch tables, columns, and foreign keys in bulk when relational
       let schemaTables: { table_name: string; columns: ColumnInfo[] }[] = [];
@@ -330,7 +323,7 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
         const fetchBulkFks = async (): Promise<Record<string, ForeignKeyInfo[]> | null> => {
           try {
             if (typeof listAllForeignKeys === "function") {
-              const res = await listAllForeignKeys(connId);
+              const res = await listAllForeignKeys(connId, activeNamespace);
               if (res && typeof res === "object") return res;
             }
           } catch {
@@ -340,7 +333,7 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
         };
 
         const [schemaRes, fksRes] = await Promise.all([
-          describeSchema(connId).catch((err) => {
+          describeSchema(connId, activeNamespace).catch((err) => {
             console.warn("Failed to describeSchema in one call, falling back:", err);
             return [] as { table_name: string; columns: ColumnInfo[] }[];
           }),
@@ -353,15 +346,14 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
       let tableInfos =
         schemaTables.length > 0
           ? schemaTables.map((t) => ({ name: t.table_name }))
-          : await listTables(connId);
+          : await listTables(connId, activeNamespace);
 
       // If MongoDB returned 0 collections on the initial DB and other DBs exist, try finding a non-empty DB
       if (!database && tableInfos.length === 0 && availableDbs.length > 1 && dbType === "mongodb") {
         for (const candidateDb of availableDbs) {
           if (candidateDb === activeDb) continue;
           try {
-            await switchMongoDb(connId, candidateDb);
-            const candidateTables = await listTables(connId);
+            const candidateTables = await listTables(connId, candidateDb);
             if (candidateTables.length > 0) {
               activeDb = candidateDb;
               tableInfos = candidateTables;
@@ -373,6 +365,7 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
         }
       }
 
+      const finalNamespace = activeDb || undefined;
       const columnsMap = new Map(schemaTables.map((t) => [t.table_name, t.columns]));
       const tables: TableSchema[] = [];
       // Skip per-table index introspection on large schemas (>20 tables) to avoid N redundant IPC & DB queries
@@ -387,13 +380,13 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
             const colsPromise =
               cachedCols && cachedCols.length > 0
                 ? Promise.resolve({ status: "fulfilled" as const, value: cachedCols })
-                : describeTable(connId, info.name).then(
+                : describeTable(connId, info.name, finalNamespace).then(
                     (v) => ({ status: "fulfilled" as const, value: v }),
                     (e) => ({ status: "rejected" as const, reason: e })
                   );
 
             const indexesPromise = shouldFetchIndexes
-              ? listIndexes(connId, info.name).then(
+              ? listIndexes(connId, info.name, finalNamespace).then(
                   (v) => ({ status: "fulfilled" as const, value: v }),
                   (e) => ({ status: "rejected" as const, reason: e })
                 )
@@ -406,7 +399,7 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
                   status: "fulfilled" as const,
                   value: bulkFksMap[info.name] ?? [],
                 })
-              : listForeignKeys(connId, info.name).then(
+              : listForeignKeys(connId, info.name, finalNamespace).then(
                   (v) => ({ status: "fulfilled" as const, value: v }),
                   (e) => ({ status: "rejected" as const, reason: e })
                 );

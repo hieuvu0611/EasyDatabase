@@ -278,10 +278,191 @@ pub trait Driver: Send + Sync {
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<ScriptOutcome, AppError> {
+        self.execute_script_in(None, statements, continue_on_error, on_progress)
+            .await
+    }
+
+    /// Return the connection's currently selected namespace (schema for PostgreSQL,
+    /// database for MongoDB, logical DB index string for Redis), if any.
+    fn current_namespace(&self) -> Option<String> {
+        None
+    }
+
+    async fn list_schemas_in(&self, _namespace: Option<&str>) -> Result<Vec<SchemaInfo>, AppError> {
+        self.list_schemas().await
+    }
+
+    async fn list_tables_in(&self, _namespace: Option<&str>) -> Result<Vec<TableInfo>, AppError> {
+        self.list_tables().await
+    }
+
+    async fn describe_table_in(
+        &self,
+        _namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ColumnInfo>, AppError> {
+        self.describe_table(table).await
+    }
+
+    async fn describe_schema_in(
+        &self,
+        _namespace: Option<&str>,
+    ) -> Result<Vec<TableSchemaInfo>, AppError> {
+        self.describe_schema().await
+    }
+
+    async fn get_refactor_preview_in(
+        &self,
+        _namespace: Option<&str>,
+        table: &str,
+        column: Option<&str>,
+        new_name: &str,
+    ) -> Result<RefactorPreview, AppError> {
+        self.get_refactor_preview(table, column, new_name).await
+    }
+
+    async fn list_indexes_in(
+        &self,
+        _namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<IndexInfo>, AppError> {
+        self.list_indexes(table).await
+    }
+
+    async fn list_foreign_keys_in(
+        &self,
+        _namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ForeignKeyInfo>, AppError> {
+        self.list_foreign_keys(table).await
+    }
+
+    async fn list_all_foreign_keys_in(
+        &self,
+        _namespace: Option<&str>,
+    ) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, AppError> {
+        self.list_all_foreign_keys().await
+    }
+
+    async fn count_rows_in(&self, _namespace: Option<&str>, table: &str) -> Result<u64, AppError> {
+        self.count_rows(table).await
+    }
+
+    async fn run_query_in(
+        &self,
+        _namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_query(sql).await
+    }
+
+    async fn run_read_only_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        match namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ns) => self.run_query_in(Some(ns), sql).await,
+            None => self.run_read_only_query(sql).await,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn query_collection_in(
+        &self,
+        _namespace: Option<&str>,
+        collection: &str,
+        filter_json: &str,
+        project_json: Option<&str>,
+        sort_json: Option<&str>,
+        sort_field: Option<&str>,
+        sort_asc: bool,
+        limit: i64,
+        skip: u64,
+    ) -> Result<QueryResult, AppError> {
+        self.query_collection(
+            collection,
+            filter_json,
+            project_json,
+            sort_json,
+            sort_field,
+            sort_asc,
+            limit,
+            skip,
+        )
+        .await
+    }
+
+    async fn count_documents_in(
+        &self,
+        _namespace: Option<&str>,
+        table: &str,
+        filter_json: &str,
+    ) -> Result<u64, AppError> {
+        self.count_documents(table, filter_json).await
+    }
+
+    async fn aggregate_in(
+        &self,
+        _namespace: Option<&str>,
+        collection: &str,
+        pipeline_json: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.aggregate(collection, pipeline_json).await
+    }
+
+    async fn bulk_insert_in(
+        &self,
+        _namespace: Option<&str>,
+        table: &str,
+        columns: &[String],
+        rows: Vec<Vec<serde_json::Value>>,
+    ) -> Result<(), AppError> {
+        self.bulk_insert(table, columns, rows).await
+    }
+
+    async fn fetch_rows_by_pk_in(
+        &self,
+        _namespace: Option<&str>,
+        table: &str,
+        pk_column: &str,
+        pk_values: &[serde_json::Value],
+    ) -> Result<QueryResult, AppError> {
+        self.fetch_rows_by_pk(table, pk_column, pk_values).await
+    }
+
+    async fn generate_logical_dump_in(&self, _namespace: Option<&str>) -> Result<String, AppError> {
+        self.generate_logical_dump().await
+    }
+
+    async fn backup_to_path_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+    ) -> Result<(), AppError> {
+        if namespace.is_none() {
+            return self.backup_to_path(output_path).await;
+        }
+        let dump = self.generate_logical_dump_in(namespace).await?;
+        let file = std::fs::File::create(output_path).map_err(|e| AppError::new(e.to_string()))?;
+        let mut writer = std::io::BufWriter::new(file);
+        std::io::Write::write_all(&mut writer, dump.as_bytes())
+            .map_err(|e| AppError::new(e.to_string()))?;
+        std::io::Write::flush(&mut writer).map_err(|e| AppError::new(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn execute_script_in(
+        &self,
+        namespace: Option<&str>,
+        statements: &[String],
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> Result<ScriptOutcome, AppError> {
         let total = statements.len();
         let mut outcome = ScriptOutcome::default();
         for (i, stmt) in statements.iter().enumerate() {
-            if let Err(e) = self.run_query(stmt).await {
+            if let Err(e) = self.run_query_in(namespace, stmt).await {
                 let message = format!("Error at statement {}/{}: {}", i + 1, total, e);
                 if !continue_on_error {
                     return Err(AppError::new(message));
