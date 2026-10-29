@@ -57,6 +57,14 @@ function unsafeTokens(tokens: Token[]): "UPDATE" | "DELETE" | null {
     const previous = tokens[i - 1];
     const beginsStatement = !previous || previous.word === ";";
     const cteBody = previous?.word === "(" && ["AS", "MATERIALIZED"].includes(tokens[i - 2]?.word);
+    let statementStart = i;
+    while (statementStart > 0 && tokens[statementStart - 1].word !== ";") statementStart--;
+    const prefix = tokens.slice(statementStart, i);
+    const explainBody = prefix[0]?.word === "EXPLAIN" && depth === 0 &&
+      prefix.slice(1).every((token) => token.depth > 0 ||
+        ["(", ")", "ANALYZE", "ANALYSE", "VERBOSE", "FORMAT", "JSON", "TRADITIONAL", "TREE"].includes(token.word));
+    const copyBody = prefix[0]?.word === "COPY" && previous?.word === "(" && depth === 1 && prefix.length === 2;
+    const preparedBody = prefix[0]?.word === "PREPARE" && previous?.word === "AS" && depth === 0;
     // A WITH statement can itself end with UPDATE/DELETE after its CTE definitions.
     let afterCte = false;
     if (previous?.word === ")" && previous.depth === depth) {
@@ -66,7 +74,7 @@ function unsafeTokens(tokens: Token[]): "UPDATE" | "DELETE" | null {
         if (token.depth === depth && token.word === "WITH") { afterCte = true; break; }
       }
     }
-    if (!beginsStatement && !cteBody && !afterCte) continue;
+    if (!beginsStatement && !cteBody && !afterCte && !explainBody && !copyBody && !preparedBody) continue;
     let hasWhere = false;
     for (let j = i + 1; j < tokens.length; j++) {
       const next = tokens[j];
