@@ -11,8 +11,9 @@
 //! 2. Raw TCP line-based JSON-RPC (Netcat, direct sockets):
 //!    - Line-delimited JSON-RPC 2.0 requests
 
+pub(crate) mod approval;
 pub mod audit;
-mod tools;
+pub(crate) mod tools;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

@@ -69,6 +69,9 @@ fn parse_db_index(namespace: Option<&str>, fallback: u32) -> Result<u32, AppErro
 
 #[async_trait]
 impl Driver for RedisDriver {
+    fn supports_mcp_write_approval(&self) -> bool {
+        true
+    }
     #[allow(clippy::unwrap_used)]
     fn current_namespace(&self) -> Option<String> {
         Some(self.db_index.read().unwrap().to_string())

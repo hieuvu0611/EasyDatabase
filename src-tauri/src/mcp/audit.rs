@@ -1,6 +1,6 @@
-//! Audit log for MCP-executed queries.
-//! Appends one JSON line per query to ~/.config/tool-sql/audit.jsonl
-//! Format: {"timestamp":"<RFC3339>","conn_id":"<id>","sql":"<sql>"}
+//! Privacy-preserving audit log for MCP write attempts.
+//! Entries contain only a request ID, tool name, outcome and timestamp; arguments,
+//! SQL, database identifiers and returned errors are deliberately excluded.
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -25,33 +25,46 @@ fn audit_path() -> Result<PathBuf, AppError> {
     Ok(dir.join("audit.jsonl"))
 }
 
-/// Append one entry (called from a spawned task — uses spawn_blocking for file I/O).
-/// Temporarily disabled to prevent redundant local disk logging.
-pub async fn append(_conn_id: &str, _sql: &str) -> Result<(), AppError> {
-    // Disabled: skip writing audit logs to disk
-    Ok(())
+pub async fn append(request_id: &str, tool: &str, outcome: &str) -> Result<(), AppError> {
+    let entry = audit_entry(request_id, tool, outcome);
+    tokio::task::spawn_blocking(move || append_to_path(&audit_path()?, &entry))
+        .await
+        .map_err(|e| AppError::new(e.to_string()))?
 }
 
-#[allow(dead_code)]
-async fn append_internal(conn_id: &str, sql: &str) -> Result<(), AppError> {
-    let path = audit_path()?;
-    let entry = AuditEntry {
+fn audit_entry(request_id: &str, tool: &str, outcome: &str) -> AuditEntry {
+    AuditEntry {
         timestamp: now_rfc3339(),
-        conn_id: conn_id.to_string(),
-        sql: sql.to_string(),
-    };
-    let line = serde_json::to_string(&entry).map_err(|e| AppError::new(e.to_string()))?;
+        conn_id: String::new(),
+        sql: format!("MCP {tool} {outcome} [{request_id}]"),
+    }
+}
 
-    tokio::task::spawn_blocking(move || {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
+fn append_to_path(path: &std::path::Path, entry: &AuditEntry) -> Result<(), AppError> {
+    // Serialize writes to avoid interleaving records from concurrent requests.
+    static AUDIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = AUDIT_LOCK
+        .lock()
+        .map_err(|e| AppError::new(e.to_string()))?;
+    let line = serde_json::to_string(entry).map_err(|e| AppError::new(e.to_string()))?;
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| AppError::new(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|e| AppError::new(e.to_string()))?;
-        writeln!(f, "{}", line).map_err(|e| AppError::new(e.to_string()))
-    })
-    .await
-    .map_err(|e| AppError::new(e.to_string()))?
+    }
+    writeln!(file, "{line}").map_err(|e| AppError::new(e.to_string()))?;
+    file.sync_data().map_err(|e| AppError::new(e.to_string()))
 }
 
 /// Read the most-recent `limit` entries (newest first).
@@ -105,4 +118,36 @@ fn csv_field(s: &str) -> String {
 
 fn now_rfc3339() -> String {
     Utc::now().to_rfc3339()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_writes_separate_json_records_and_reports_errors() {
+        let dir = std::env::temp_dir().join(format!("easydatabase-audit-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("audit.jsonl");
+        let entry = audit_entry("test-id", "delete_row", "requested");
+        append_to_path(&path, &entry).unwrap();
+        append_to_path(&path, &entry).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert_eq!(content.lines().count(), 2);
+        for line in content.lines() {
+            let parsed: AuditEntry = serde_json::from_str(line).unwrap();
+            assert_eq!(parsed.sql, entry.sql);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert!(append_to_path(&dir, &entry).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

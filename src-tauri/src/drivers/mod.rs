@@ -288,6 +288,11 @@ pub trait Driver: Send + Sync {
         None
     }
 
+    /// Whether MCP can safely bind an approved write to its displayed target.
+    fn supports_mcp_write_approval(&self) -> bool {
+        false
+    }
+
     async fn list_schemas_in(&self, _namespace: Option<&str>) -> Result<Vec<SchemaInfo>, AppError> {
         self.list_schemas().await
     }
@@ -1858,6 +1863,35 @@ mod tests {
             .read_only_called
             .load(std::sync::atomic::Ordering::Relaxed));
         assert!(!driver
+            .write_called
+            .load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn mcp_query_dispatch_uses_driver_read_only_path() {
+        let driver = ReadOnlyTrackingDriver {
+            read_only_called: std::sync::atomic::AtomicBool::new(false),
+            write_called: std::sync::atomic::AtomicBool::new(false),
+        };
+        crate::mcp::tools::execute_classified_query(&driver, Some("analytics"), "SELECT 1", true)
+            .await
+            .unwrap();
+        assert!(driver
+            .read_only_called
+            .load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!driver
+            .write_called
+            .load(std::sync::atomic::Ordering::Relaxed));
+
+        crate::mcp::tools::execute_classified_query(
+            &driver,
+            Some("analytics"),
+            "DELETE FROM t",
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(driver
             .write_called
             .load(std::sync::atomic::Ordering::Relaxed));
     }

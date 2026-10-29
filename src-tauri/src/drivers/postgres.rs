@@ -435,6 +435,9 @@ async fn run_statements(
 
 #[async_trait]
 impl Driver for PostgresDriver {
+    fn supports_mcp_write_approval(&self) -> bool {
+        true
+    }
     fn sql_renderer(&self) -> Option<Arc<dyn crate::drivers::export_stream::SqlRenderer>> {
         Some(Arc::new(crate::drivers::sql_render::PgRenderer))
     }

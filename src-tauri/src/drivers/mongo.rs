@@ -285,6 +285,9 @@ impl MongoDriver {
 
 #[async_trait]
 impl Driver for MongoDriver {
+    fn supports_mcp_write_approval(&self) -> bool {
+        true
+    }
     fn current_namespace(&self) -> Option<String> {
         Some(self.current_db())
     }
