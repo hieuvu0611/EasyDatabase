@@ -16,6 +16,7 @@ import { useConnectionStore } from "../connection/connectionStore";
 import type { ConnectionMeta } from "../../shared/types";
 import { registerUnsavedWork } from "../workspace/unsavedWork";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { CellExpandModal } from "../../shared/ui/CellExpandModal";
 
 describe("ConfirmCloseModal", () => {
   const onClose = vi.fn();
@@ -41,6 +42,18 @@ describe("ConfirmCloseModal", () => {
     expect(screen.getByTestId("confirm-close-unsaved-warning")).toBeInTheDocument();
     view.unmount();
     cleanup();
+    useWorkspaceStore.setState({ openObjects: [] });
+  });
+
+  it("warns when a JSON cell editor has an unsaved draft", () => {
+    useWorkspaceStore.setState({ openObjects: [{ id: "draft", connId: "c", table: "t", label: "t", engine: "postgres" }] });
+    const editor = render(<CellExpandModal objectId="draft" column="data" value={{ a: 1 }} onClose={vi.fn()} onSave={vi.fn()} />);
+    fireEvent.click(screen.getByRole("radio", { name: /raw/i }));
+    fireEvent.change(screen.getByLabelText(/raw/i), { target: { value: "{" } });
+    const dialog = render(<ConfirmCloseModal onClose={onClose} />);
+    expect(screen.getByTestId("confirm-close-unsaved-warning")).toBeInTheDocument();
+    dialog.unmount();
+    editor.unmount();
     useWorkspaceStore.setState({ openObjects: [] });
   });
 

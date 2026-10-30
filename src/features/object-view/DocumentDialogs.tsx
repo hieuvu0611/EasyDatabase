@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, ConfirmDialog, Modal, Textarea } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
+import { useUnsavedDraft } from "../workspace/unsavedWork";
 
 const EMPTY_DOC = "{\n  \n}";
 const EDIT_ROWS = 16;
@@ -115,7 +116,8 @@ export function EditDocumentModal({ doc, pkValue, onSave, onCancel }: {
   );
 }
 
-export function InsertDocumentForm({ onInsert, onCancel }: {
+export function InsertDocumentForm({ objectId, onInsert, onCancel }: {
+  objectId: string;
   onInsert: (json: string) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -124,6 +126,7 @@ export function InsertDocumentForm({ onInsert, onCancel }: {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const isValid = isValidJson(json);
+  useUnsavedDraft(objectId, json !== EMPTY_DOC);
 
   useEffect(() => setError(null), [json]);
 

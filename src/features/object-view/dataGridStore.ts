@@ -366,6 +366,7 @@ export const createDataGridStore = () => createStore<DataGridState>(storeCreator
 
 
 export const DataGridStoreContext = createContext<ReturnType<typeof createDataGridStore> | null>(null);
+export const DataGridObjectIdContext = createContext<string | undefined>(undefined);
 
 export function DataGridStoreProvider({ children, objectId }: { children: ReactNode; objectId: string }) {
   const storeRef = useRef<ReturnType<typeof createDataGridStore>>(null);
@@ -377,7 +378,8 @@ export function DataGridStoreProvider({ children, objectId }: { children: ReactN
     const state = store.getState();
     return state.editingCell !== null || state.dirtyCells.size > 0 || state.stagedInsertions.length > 0 || state.stagedDeletions.size > 0;
   }), [objectId, store]);
-  return createElement(DataGridStoreContext.Provider, { value: storeRef.current }, children);
+  return createElement(DataGridObjectIdContext.Provider, { value: objectId },
+    createElement(DataGridStoreContext.Provider, { value: storeRef.current }, children));
 }
 
 export function useDataGridStore<T = DataGridState>(selector?: (state: DataGridState) => T): T {

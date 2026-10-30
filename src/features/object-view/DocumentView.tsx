@@ -23,6 +23,7 @@ export function DocumentView({ object }: { object: OpenObject }) {
   const insertLabel = isMongo ? t("docInsertDocument") : t("docInsertRow");
   const insertForm = (
     <InsertDocumentForm
+      objectId={object.id}
       onInsert={async (json) => { await d.handleInsert(json); setShowInsert(false); }}
       onCancel={() => setShowInsert(false)}
     />
