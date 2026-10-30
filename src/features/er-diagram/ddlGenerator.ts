@@ -150,6 +150,7 @@ export function generateSql(diff: SchemaDiff, dialect: "postgres" | "mysql"): st
     const unsigned = normalized.endsWith(" UNSIGNED");
     const base = unsigned ? normalized.slice(0, -9) : normalized;
     const match = base.match(/^([A-Z][A-Z0-9]*(?: [A-Z][A-Z0-9]*)*)(?:\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\))?(\[\])*$/);
+    const tzPrecision = !unsigned && /^(TIME|TIMESTAMP)\s*\(\s*\d+\s*\)\s+(WITH|WITHOUT) TIME ZONE(\[\])*$/.test(base);
     const allowed = new Set([
       "SMALLINT", "INT", "INTEGER", "BIGINT", "INT2", "INT4", "INT8", "TINYINT", "MEDIUMINT",
       "SMALLSERIAL", "SERIAL", "BIGSERIAL", "SERIAL2", "SERIAL4", "SERIAL8", "DECIMAL", "NUMERIC",
@@ -160,7 +161,7 @@ export function generateSql(diff: SchemaDiff, dialect: "postgres" | "mysql"): st
       "TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITHOUT TIME ZONE", "TIMESTAMPTZ", "DATETIME", "YEAR",
       "JSON", "JSONB", "BIT", "BIT VARYING", "INET", "CIDR", "MACADDR", "MONEY", "XML",
     ]);
-    if (!match || !allowed.has(match[1]) || (unsigned && dialect !== "mysql")) throw new SchemaGenerationError("Unsupported SQL data type");
+    if ((!tzPrecision && (!match || !allowed.has(match[1]))) || (unsigned && dialect !== "mysql")) throw new SchemaGenerationError("Unsupported SQL data type");
     return normalized;
   };
   const actionSql = (value: string) => {

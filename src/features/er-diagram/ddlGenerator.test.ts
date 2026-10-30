@@ -46,6 +46,56 @@ describe("generateSql identifier quoting", () => {
     expect(generateSql(diff, "postgres")).toContain('"value" FLOAT8');
     expect(generateSql({ ...diff, tablesToCreate: [{ ...table, columns: [{ ...table.columns[0], data_type: "bigint unsigned" }] }] }, "mysql")).toContain("BIGINT UNSIGNED");
   });
+
+  it("accepts PostgreSQL precision time and timestamp types with time zone modifiers", () => {
+    const types = [
+      ["timestamp(3) without time zone", "TIMESTAMP(3) WITHOUT TIME ZONE"],
+      ["timestamp(6) with time zone", "TIMESTAMP(6) WITH TIME ZONE"],
+      ["time(6) with time zone", "TIME(6) WITH TIME ZONE"],
+      ["time(0) without time zone", "TIME(0) WITHOUT TIME ZONE"],
+      ["timestamp(3) with time zone[]", "TIMESTAMP(3) WITH TIME ZONE[]"],
+    ] as const;
+
+    for (const [rawType, expectedType] of types) {
+      const col = { name: "created_at", data_type: rawType, nullable: false, is_pk: false };
+      const createSql = generateSql(
+        {
+          tablesToCreate: [{ name: "events", columns: [col], foreignKeys: [], indexes: [] }],
+          tablesToDrop: [],
+          tablesToAlter: [],
+        },
+        "postgres",
+      );
+      expect(createSql).toContain(`"created_at" ${expectedType} NOT NULL`);
+
+      const alterSql = generateSql(
+        {
+          tablesToCreate: [],
+          tablesToDrop: [],
+          tablesToAlter: [
+            {
+              tableName: "events",
+              columnsToAdd: [{ ...col, name: "added_at" }],
+              columnsToDrop: [],
+              columnsToModify: [
+                {
+                  columnName: "created_at",
+                  from: col,
+                  to: { ...col, nullable: true },
+                },
+              ],
+              foreignKeysToAdd: [],
+              foreignKeysToDrop: [],
+            },
+          ],
+        },
+        "postgres",
+      );
+      expect(alterSql).toContain(`ALTER TABLE "events" ADD COLUMN "added_at" ${expectedType} NOT NULL;`);
+      expect(alterSql).toContain(`ALTER TABLE "events" ALTER COLUMN "created_at" TYPE ${expectedType};`);
+      expect(alterSql).toContain('ALTER TABLE "events" ALTER COLUMN "created_at" DROP NOT NULL;');
+    }
+  });
 });
 
 describe("toPrismaModelName", () => {
