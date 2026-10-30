@@ -1,5 +1,6 @@
 import { create, createStore, useStore, type StateCreator } from "zustand";
-import { createContext, useContext, useRef, type ReactNode, createElement } from "react";
+import { createContext, useContext, useEffect, useRef, type ReactNode, createElement } from "react";
+import { registerUnsavedWork } from "../workspace/unsavedWork";
 
 /**
  * Represents a cell being edited
@@ -366,11 +367,16 @@ export const createDataGridStore = () => createStore<DataGridState>(storeCreator
 
 export const DataGridStoreContext = createContext<ReturnType<typeof createDataGridStore> | null>(null);
 
-export function DataGridStoreProvider({ children }: { children: ReactNode }) {
+export function DataGridStoreProvider({ children, objectId }: { children: ReactNode; objectId: string }) {
   const storeRef = useRef<ReturnType<typeof createDataGridStore>>(null);
   if (!storeRef.current) {
     storeRef.current = createDataGridStore();
   }
+  const store = storeRef.current;
+  useEffect(() => registerUnsavedWork(objectId, () => {
+    const state = store.getState();
+    return state.editingCell !== null || state.dirtyCells.size > 0 || state.stagedInsertions.length > 0 || state.stagedDeletions.size > 0;
+  }), [objectId, store]);
   return createElement(DataGridStoreContext.Provider, { value: storeRef.current }, children);
 }
 

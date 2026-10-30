@@ -14,6 +14,8 @@ import { ConfirmCloseModal } from "./ConfirmCloseModal";
 import { useBackupStore } from "../../stores/backupStore";
 import { useConnectionStore } from "../connection/connectionStore";
 import type { ConnectionMeta } from "../../shared/types";
+import { registerUnsavedWork } from "../workspace/unsavedWork";
+import { useWorkspaceStore } from "../../stores/workspaceStore";
 
 describe("ConfirmCloseModal", () => {
   const onClose = vi.fn();
@@ -30,6 +32,16 @@ describe("ConfirmCloseModal", () => {
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Quit Application" })).toBeInTheDocument();
+  });
+
+  it("warns about unsaved work when quitting", () => {
+    useWorkspaceStore.setState({ openObjects: [{ id: "dirty", connId: "c", table: "t", label: "t", engine: "postgres" }] });
+    const cleanup = registerUnsavedWork("dirty", () => true);
+    const view = render(<ConfirmCloseModal onClose={onClose} />);
+    expect(screen.getByTestId("confirm-close-unsaved-warning")).toBeInTheDocument();
+    view.unmount();
+    cleanup();
+    useWorkspaceStore.setState({ openObjects: [] });
   });
 
   it("calls onClose when Cancel button is clicked", () => {
