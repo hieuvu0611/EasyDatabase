@@ -642,14 +642,27 @@ impl Driver for MysqlDriver {
     ) -> Result<(), AppError> {
         let statements = crate::drivers::schema_script_statements(sql)?;
         let database = self.schema_script_database(namespace)?;
-        let timeout: (u64,) = sqlx::query_as("SELECT @@SESSION.max_execution_time")
+        let timeout: Option<(u64,)> = match sqlx::query_as("SELECT @@SESSION.max_execution_time")
             .fetch_one(&self.pool)
-            .await?;
+            .await
+        {
+            Ok(timeout) => Some(timeout),
+            Err(sqlx::Error::Database(error))
+                if error
+                    .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+                    .is_some_and(|error| error.number() == 1193) =>
+            {
+                None
+            }
+            Err(error) => return Err(error.into()),
+        };
         // Use a fresh session so USE and temporary tables cannot leak across operations.
         let mut conn = sqlx::MySqlConnection::connect_with(&self.pool.connect_options()).await?;
-        sqlx::query(&format!("SET SESSION max_execution_time = {}", timeout.0))
-            .execute(&mut conn)
-            .await?;
+        if let Some((timeout,)) = timeout {
+            sqlx::query(&format!("SET SESSION max_execution_time = {timeout}"))
+                .execute(&mut conn)
+                .await?;
+        }
         select_schema_on_connection(&mut conn, &database).await?;
         for (index, statement) in statements.iter().enumerate() {
             if let Err(error) = sqlx::query(statement).execute(&mut conn).await {

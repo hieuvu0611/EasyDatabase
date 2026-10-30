@@ -100,6 +100,30 @@ async fn postgres_schema_safety_live() {
 }
 
 #[tokio::test]
+async fn mariadb_schema_script_live() {
+    let Ok(url) = std::env::var("TOOLSQL_REVIEW09_MARIADB_URL") else {
+        return;
+    };
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let driver = super::mysql::MysqlDriver { pool: pool.clone() };
+    driver
+        .execute_schema_script_in(None, "CREATE TABLE review09_mariadb (id int); ALTER TABLE review09_mariadb ADD COLUMN name text;")
+        .await
+        .unwrap();
+    let columns: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'review09_mariadb'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(columns.0, 2);
+    sqlx::query("DROP TABLE review09_mariadb")
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn mysql_schema_safety_live() {
     let Ok(url) = std::env::var("TOOLSQL_REVIEW09_MYSQL_URL") else {
         return;
