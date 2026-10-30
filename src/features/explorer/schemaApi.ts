@@ -115,6 +115,6 @@ export const getRefactorPreview = (
     ...(namespace ? { namespace } : {}),
   });
 
-export const executeRefactor = (connId: string, ddl: string, namespace?: string) =>
-  invoke<any>("execute_refactor", { connId, ddl, ...(namespace ? { namespace } : {}) });
+export const executeRefactor = (connId: string, ddl: string, table: string, column: string | null, newName: string, namespace?: string) =>
+  invoke<void>("execute_refactor", { connId, ddl, table, column, newName, ...(namespace ? { namespace } : {}) });
 

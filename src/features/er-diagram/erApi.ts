@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { QueryResult } from "../../shared/types";
 
 export const loadErLayout = (connId: string, database?: string) =>
   invoke<string | null>("load_er_layout", { connId, database });
@@ -9,7 +8,7 @@ export const saveErLayout = (connId: string, layoutJson: string, database?: stri
   invoke<void>("save_er_layout", { connId, layoutJson, database });
 
 export const executeErSql = (connId: string, sql: string, namespace?: string) =>
-  invoke<QueryResult>("run_query", { connId, sql, ...(namespace ? { namespace } : {}) });
+  invoke<void>("execute_schema_script", { connId, sql, ...(namespace ? { namespace } : {}) });
 
 export const aiArrangeErLayout = (schemaJson: string, customPrompt?: string) =>
   invoke<string>("ai_arrange_er_layout", {

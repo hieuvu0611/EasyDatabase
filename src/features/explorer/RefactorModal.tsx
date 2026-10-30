@@ -56,7 +56,7 @@ export function RefactorModal({
     if (!ddl.trim()) return;
     setExecuting(true);
     try {
-      await executeRefactor(connId, ddl, namespace);
+      await executeRefactor(connId, ddl, table, column, newName.trim(), namespace);
       toast(
         isColumn
           ? t("toastRefactorSuccessColumn")
@@ -151,7 +151,7 @@ export function RefactorModal({
             </section>
             <section className="flex flex-col gap-2">
               <SectionLabel>{t("refactoringSqlScriptLabel")}</SectionLabel>
-              <Textarea mono rows={8} value={ddl} onChange={(e) => setDdl(e.target.value)} aria-label={t("refactoringSqlScriptLabel")} />
+              <Textarea mono rows={8} value={ddl} readOnly aria-label={t("refactoringSqlScriptLabel")} />
             </section>
           </>
         )}

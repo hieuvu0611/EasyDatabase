@@ -6,6 +6,7 @@ import {
   generateSql,
   generateMongooseCode,
   generatePrismaCode,
+  SchemaGenerationError,
 } from "./ddlGenerator";
 import {
   Alert,
@@ -37,6 +38,7 @@ export function ForwardEngineeringModal({ onClose }: ForwardEngineeringModalProp
   const [executing, setExecuting] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [generationError, setGenerationError] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   const diff = generateDiff(initialSchema, currentSchema);
@@ -46,16 +48,23 @@ export function ForwardEngineeringModal({ onClose }: ForwardEngineeringModalProp
   }, [isMongo]);
 
   useEffect(() => {
-    if (isMongo) {
-      if (activeTab === "mongoose" && currentSchema) {
-        setCode(generateMongooseCode(currentSchema));
+    try {
+      if (isMongo) {
+        if (activeTab === "mongoose" && currentSchema) {
+          setCode(generateMongooseCode(currentSchema));
+        } else if (activeTab === "prisma" && currentSchema) {
+          setCode(generatePrismaCode(currentSchema, "mongodb"));
+        }
+      } else if (activeTab === "sql") {
+        setCode(generateSql(diff, dbType as "postgres" | "mysql"));
       } else if (activeTab === "prisma" && currentSchema) {
-        setCode(generatePrismaCode(currentSchema, "mongodb"));
+        setCode(generatePrismaCode(currentSchema, dbType as "postgres" | "mysql"));
       }
-    } else if (activeTab === "sql") {
-      setCode(generateSql(diff, dbType as "postgres" | "mysql"));
-    } else if (activeTab === "prisma" && currentSchema) {
-      setCode(generatePrismaCode(currentSchema, dbType as "postgres" | "mysql"));
+      setGenerationError(false);
+    } catch (error) {
+      if (!(error instanceof SchemaGenerationError)) throw error;
+      setCode("");
+      setGenerationError(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, currentSchema, dbType, isMongo]);
@@ -83,7 +92,7 @@ export function ForwardEngineeringModal({ onClose }: ForwardEngineeringModalProp
         onClose();
       }, RELOAD_DELAY_MS);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : t("feFailedMsg"));
+      setError(e instanceof Error ? e.message : typeof e === "string" ? e : t("feFailedMsg"));
       setExecuting(false);
     }
   };
@@ -93,7 +102,7 @@ export function ForwardEngineeringModal({ onClose }: ForwardEngineeringModalProp
     diff.tablesToDrop.length > 0 ||
     diff.tablesToAlter.length > 0;
   const isSqlTab = !isMongo && activeTab === "sql";
-  const canApply = isSqlTab && hasChanges && !success;
+  const canApply = isSqlTab && hasChanges && !!code && !success && !generationError;
   const hasDrops =
     diff.tablesToDrop.length > 0 ||
     diff.tablesToAlter.some((a) => a.columnsToDrop.length > 0);
@@ -191,6 +200,7 @@ export function ForwardEngineeringModal({ onClose }: ForwardEngineeringModalProp
 
           {renderBody()}
 
+          {generationError ? <Alert tone="destructive">{t("feUnsupportedDefinition")}</Alert> : null}
           {error ? <Alert tone="destructive">{error}</Alert> : null}
           {success ? <Alert tone="success">{success}</Alert> : null}
         </div>

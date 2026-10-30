@@ -1,6 +1,8 @@
 import type { DbSchema, TableSchema } from "./erStore";
 import type { ColumnInfo, ForeignKeyInfo } from "../../shared/types";
 
+export class SchemaGenerationError extends Error {}
+
 export interface SchemaDiff {
   tablesToCreate: TableSchema[];
   tablesToDrop: string[];
@@ -142,12 +144,38 @@ export function generateDiff(initial: DbSchema | null, current: DbSchema | null)
 export function generateSql(diff: SchemaDiff, dialect: "postgres" | "mysql"): string {
   const sqlCommands: string[] = [];
 
+  // Restrict types to known SQL type syntax; catalog-provided text is not SQL code.
+  const typeSql = (value: string) => {
+    const normalized = value.trim().replace(/\s+/g, " ").toUpperCase();
+    const unsigned = normalized.endsWith(" UNSIGNED");
+    const base = unsigned ? normalized.slice(0, -9) : normalized;
+    const match = base.match(/^([A-Z][A-Z0-9]*(?: [A-Z][A-Z0-9]*)*)(?:\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\))?(\[\])*$/);
+    const tzPrecision = !unsigned && /^(TIME|TIMESTAMP)\s*\(\s*\d+\s*\)\s+(WITH|WITHOUT) TIME ZONE(\[\])*$/.test(base);
+    const allowed = new Set([
+      "SMALLINT", "INT", "INTEGER", "BIGINT", "INT2", "INT4", "INT8", "TINYINT", "MEDIUMINT",
+      "SMALLSERIAL", "SERIAL", "BIGSERIAL", "SERIAL2", "SERIAL4", "SERIAL8", "DECIMAL", "NUMERIC",
+      "REAL", "FLOAT", "FLOAT4", "FLOAT8", "DOUBLE", "DOUBLE PRECISION", "BOOL", "BOOLEAN",
+      "CHAR", "CHARACTER", "VARCHAR", "CHARACTER VARYING", "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT",
+      "BINARY", "VARBINARY", "BYTEA", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "UUID",
+      "DATE", "TIME", "TIME WITH TIME ZONE", "TIME WITHOUT TIME ZONE", "TIMESTAMP",
+      "TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITHOUT TIME ZONE", "TIMESTAMPTZ", "DATETIME", "YEAR",
+      "JSON", "JSONB", "BIT", "BIT VARYING", "INET", "CIDR", "MACADDR", "MONEY", "XML",
+    ]);
+    if ((!tzPrecision && (!match || !allowed.has(match[1]))) || (unsigned && dialect !== "mysql")) throw new SchemaGenerationError("Unsupported SQL data type");
+    return normalized;
+  };
+  const actionSql = (value: string) => {
+    const normalized = value.trim().replace(/\s+/g, " ").toUpperCase();
+    if (!["CASCADE", "RESTRICT", "NO ACTION", "SET NULL", "SET DEFAULT"].includes(normalized)) {
+      throw new SchemaGenerationError("Unsupported foreign key action");
+    }
+    return normalized;
+  };
+
   const q = (name: string) => {
     if (dialect === "postgres") {
-      if (name.startsWith('"') && name.endsWith('"') && name.length >= 2) return name;
       return `"${name.replace(/"/g, '""')}"`;
     }
-    if (name.startsWith("`") && name.endsWith("`") && name.length >= 2) return name;
     return `\`${name.replace(/`/g, "``")}\``;
   };
 
@@ -164,11 +192,7 @@ export function generateSql(diff: SchemaDiff, dialect: "postgres" | "mysql"): st
 
   // 2. Drop tables
   for (const name of diff.tablesToDrop) {
-    if (dialect === "postgres") {
-      sqlCommands.push(`DROP TABLE ${q(name)} CASCADE;`);
-    } else {
-      sqlCommands.push(`DROP TABLE ${q(name)};`);
-    }
+    sqlCommands.push(`DROP TABLE ${q(name)};`);
   }
 
   // 3. Drop columns
@@ -181,17 +205,16 @@ export function generateSql(diff: SchemaDiff, dialect: "postgres" | "mysql"): st
   // 4. Create new tables (columns + primary keys, foreign keys added in step 6)
   for (const table of diff.tablesToCreate) {
     const colDefinitions: string[] = [];
+    const primaryKeys = table.columns.filter((col) => col.is_pk).map((col) => q(col.name));
     
     for (const col of table.columns) {
-      let def = `${q(col.name)} ${col.data_type}`;
+      let def = `${q(col.name)} ${typeSql(col.data_type)}`;
       if (!col.nullable) {
         def += " NOT NULL";
       }
-      if (col.is_pk) {
-        def += " PRIMARY KEY";
-      }
       colDefinitions.push(def);
     }
+    if (primaryKeys.length) colDefinitions.push(`PRIMARY KEY (${primaryKeys.join(", ")})`);
 
     sqlCommands.push(`CREATE TABLE ${q(table.name)} (\n  ${colDefinitions.join(",\n  ")}\n);`);
   }
@@ -202,7 +225,7 @@ export function generateSql(diff: SchemaDiff, dialect: "postgres" | "mysql"): st
 
     // Add Columns
     for (const col of alter.columnsToAdd) {
-      let def = `ALTER TABLE ${q(tableName)} ADD COLUMN ${q(col.name)} ${col.data_type}`;
+      let def = `ALTER TABLE ${q(tableName)} ADD COLUMN ${q(col.name)} ${typeSql(col.data_type)}`;
       if (!col.nullable) {
         def += " NOT NULL";
       }
@@ -216,10 +239,13 @@ export function generateSql(diff: SchemaDiff, dialect: "postgres" | "mysql"): st
     for (const mod of alter.columnsToModify) {
       const colName = mod.columnName;
       const to = mod.to;
+      if (mod.from.is_pk !== to.is_pk) {
+        throw new SchemaGenerationError("Changing a primary key is not supported");
+      }
 
       if (dialect === "postgres") {
         // Postgres: alter type
-        sqlCommands.push(`ALTER TABLE ${q(tableName)} ALTER COLUMN ${q(colName)} TYPE ${to.data_type};`);
+        sqlCommands.push(`ALTER TABLE ${q(tableName)} ALTER COLUMN ${q(colName)} TYPE ${typeSql(to.data_type)};`);
         
         // Postgres: alter nullability
         if (to.nullable) {
@@ -229,12 +255,9 @@ export function generateSql(diff: SchemaDiff, dialect: "postgres" | "mysql"): st
         }
       } else {
         // MySQL: Modify column syntax does both type and nullability in one command
-        let def = `ALTER TABLE ${q(tableName)} MODIFY COLUMN ${q(colName)} ${to.data_type}`;
+        let def = `ALTER TABLE ${q(tableName)} MODIFY COLUMN ${q(colName)} ${typeSql(to.data_type)}`;
         if (!to.nullable) {
           def += " NOT NULL";
-        }
-        if (to.is_pk) {
-          def += " PRIMARY KEY";
         }
         sqlCommands.push(`${def};`);
       }
@@ -250,10 +273,10 @@ export function generateSql(diff: SchemaDiff, dialect: "postgres" | "mysql"): st
         `  REFERENCES ${q(fk.referenced_table)} (${fk.referenced_columns.split(",").map(c => q(c.trim())).join(", ")})`;
       
       if (fk.on_update) {
-        stmt += ` ON UPDATE ${fk.on_update}`;
+        stmt += ` ON UPDATE ${actionSql(fk.on_update)}`;
       }
       if (fk.on_delete) {
-        stmt += ` ON DELETE ${fk.on_delete}`;
+        stmt += ` ON DELETE ${actionSql(fk.on_delete)}`;
       }
       sqlCommands.push(`${stmt};`);
     }
