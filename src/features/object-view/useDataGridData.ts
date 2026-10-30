@@ -391,18 +391,42 @@ export function useDataGridData(object: OpenObject) {
       const deletes: any[] = [];
       const inserts: any[] = [];
 
-      // 1. Process Updates
+      // 1. Process Updates (coalesce multiple cell edits on the same row into one UpdateRowInput)
+      const isMongo = object.engine === "mongodb";
       const colIdx = buildColumnIndex(result.columns);
+      const rowUpdatesMap = new Map<
+        number,
+        {
+          pkValue: unknown;
+          values: Record<string, unknown>;
+          expected: Record<string, unknown>;
+        }
+      >();
       Array.from(dirtyCells.values()).forEach((edit) => {
         const row = result.rows[edit.rowIndex];
         if (!row || !primaryKey) return;
-        const pkValue = cellByName(row, colIdx, primaryKey);
+        let entry = rowUpdatesMap.get(edit.rowIndex);
+        if (!entry) {
+          entry = {
+            pkValue: cellByName(row, colIdx, primaryKey),
+            values: {},
+            expected: {},
+          };
+          rowUpdatesMap.set(edit.rowIndex, entry);
+        }
+        entry.values[edit.column] = edit.newValue;
+        if (isMongo) {
+          entry.expected[edit.column] = edit.originalValue ?? null;
+        }
+      });
+      rowUpdatesMap.forEach((entry) => {
         updates.push({
           table: object.table,
           namespace: object.database,
           pk_column: primaryKey,
-          pk_value: pkValue,
-          values: { [edit.column]: edit.newValue },
+          pk_value: entry.pkValue,
+          values: entry.values,
+          ...(isMongo ? { expected: entry.expected } : {}),
         });
       });
 
@@ -433,13 +457,17 @@ export function useDataGridData(object: OpenObject) {
       });
 
       // Execute single batch save operation
-      await applyBatchEdits(object.connId, {
+      const batchRes = await applyBatchEdits(object.connId, {
         table: object.table,
         namespace: object.database,
         updates,
         inserts,
         deletes,
       });
+      const warnLog = batchRes?.execution_log?.find((l) => l.status === "warning");
+      if (warnLog?.sql) {
+        toast(warnLog.sql, "info");
+      }
 
       // Anything the agent was shown from this table is now out of date.
       useWorkspaceStore.getState().bumpDataVersion(object.id);

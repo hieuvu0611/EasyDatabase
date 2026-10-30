@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, memo } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, memo } from "react";
 import { Maximize2, Link2, Copy, Check } from "lucide-react";
 import { Input, Select, Textarea } from "../../shared/ds";
 import { CellExpandModal } from "../../shared/ui/CellExpandModal";
@@ -7,6 +7,10 @@ import { useDataGridStore, type DirtyCell, type DataGridState } from "./dataGrid
 import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { useTranslation } from "../../hooks/useTranslation";
 import { CELL_CONTENT_HEIGHT_CLASS } from "./gridLayout";
+import {
+  rebuildExtendedJsonScalar,
+  unwrapExtendedJsonScalar,
+} from "../../shared/bsonExtendedJson";
 
 const MAX_CELL_LEN = 80;
 
@@ -70,6 +74,10 @@ export const DataGridCell = memo(function DataGridCell({
     : stagedRow && column in stagedRow
     ? stagedRow[column]
     : value;
+  const currentExtScalar = useMemo(
+    () => unwrapExtendedJsonScalar(currentValue),
+    [currentValue]
+  );
 
   const handleCopyCell = useCallback(
     (e: React.MouseEvent) => {
@@ -77,6 +85,8 @@ export const DataGridCell = memo(function DataGridCell({
       const textToCopy =
         currentValue === null || currentValue === undefined
           ? "NULL"
+          : currentExtScalar
+          ? currentExtScalar.displayValue
           : typeof currentValue === "object"
           ? JSON.stringify(currentValue, null, 2)
           : String(currentValue);
@@ -85,7 +95,7 @@ export const DataGridCell = memo(function DataGridCell({
       setCopied(true);
       scheduleTimeout(() => setCopied(false), 1500);
     },
-    [currentValue, scheduleTimeout]
+    [currentValue, currentExtScalar, scheduleTimeout]
   );
 
   const cancellingRef = useRef(false);
@@ -110,13 +120,15 @@ export const DataGridCell = memo(function DataGridCell({
       setEditValue(
         currentValue === null || currentValue === undefined
           ? ""
+          : currentExtScalar
+          ? currentExtScalar.editValue
           : typeof currentValue === "object"
           ? JSON.stringify(currentValue)
           : String(currentValue)
       );
       setError(null);
     }
-  }, [isEditing, currentValue, clearBlurTimeout]);
+  }, [isEditing, currentValue, currentExtScalar, clearBlurTimeout]);
 
   const validateValue = useCallback((_val: string): string | null => {
     // Allow empty string "" so users can clear nullable columns to NULL
@@ -144,6 +156,23 @@ export const DataGridCell = memo(function DataGridCell({
     }
 
     cancellingRef.current = true;
+    const origExtScalar = unwrapExtendedJsonScalar(value);
+    if (origExtScalar) {
+      const rebuilt =
+        editValue === "NULL" || editValue === ""
+          ? null
+          : rebuildExtendedJsonScalar(value, editValue);
+      const isChanged =
+        hasDirty ||
+        rowIndex >= rowsOffset ||
+        JSON.stringify(rebuilt) !== JSON.stringify(value);
+      if (isChanged) {
+        commitValue(rebuilt);
+      }
+      stopEditing();
+      return;
+    }
+
     const lowerType = (dataType || "").toLowerCase();
     const isUntyped = lowerType === "" || lowerType === "mixed" || lowerType === "any";
     const isNumericType =
@@ -195,13 +224,15 @@ export const DataGridCell = memo(function DataGridCell({
     setEditValue(
       currentValue === null || currentValue === undefined
         ? ""
+        : currentExtScalar
+        ? currentExtScalar.editValue
         : typeof currentValue === "object"
         ? JSON.stringify(currentValue)
         : String(currentValue)
     );
     setError(null);
     stopEditing();
-  }, [currentValue, stopEditing, clearBlurTimeout]);
+  }, [currentValue, currentExtScalar, stopEditing, clearBlurTimeout]);
 
   const isLongText = editValue.length > 50 || editValue.includes("\n");
 
@@ -328,7 +359,7 @@ export const DataGridCell = memo(function DataGridCell({
       </button>
     );
 
-    if (typeof currentValue === "object" && currentValue !== null) {
+    if (typeof currentValue === "object" && currentValue !== null && !currentExtScalar) {
       const isArr = Array.isArray(currentValue);
       const count = isArr ? (currentValue as unknown[]).length : Object.keys(currentValue as object).length;
       const label = isArr ? `Array(${count})` : `Object(${count})`;
@@ -359,7 +390,7 @@ export const DataGridCell = memo(function DataGridCell({
       );
     }
 
-    const str = String(currentValue);
+    const str = currentExtScalar ? currentExtScalar.displayValue : String(currentValue);
     const isLongContent = str.length > MAX_CELL_LEN;
 
     if (!isLongContent) {

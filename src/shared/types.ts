@@ -115,7 +115,7 @@ export interface StatementLog {
   rows_affected: number | null;
   rows_count: number | null;
   elapsed_ms: number;
-  status: "success" | "error";
+  status: "success" | "error" | "warning";
   error?: string;
 }
 
@@ -169,6 +169,7 @@ export interface UpdateRowInput {
   pk_column: string;
   pk_value: unknown;
   values: Record<string, unknown>;
+  expected?: Record<string, unknown>;
 }
 
 export interface DeleteRowInput {

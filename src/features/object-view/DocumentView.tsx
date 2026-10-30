@@ -8,6 +8,7 @@ import { DocumentCard } from "./DocumentCard";
 import { DocumentFilterField } from "./DocumentFilterField";
 import { BulkDeleteDialog, InsertDocumentForm } from "./DocumentDialogs";
 import { ObjectViewToolbar } from "./ObjectViewToolbar";
+import { serializeDocPkKey } from "./documentFieldTypes";
 
 /** Minimum card width; cards fill the row (auto-fill) so wide windows show 2-3 columns. */
 const CARD_MIN_WIDTH = 280;
@@ -47,8 +48,14 @@ export function DocumentView({ object }: { object: OpenObject }) {
       <div className="flex flex-col gap-3">
         <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}px, 1fr))`, alignItems: "start" }}>
           {d.docs.slice(0, d.renderedCount).map((doc, i) => {
-            const pk = doc[d.primaryKey];
-            const rowId = pk !== undefined ? String(pk) : (doc._id !== undefined ? String(doc._id) : (doc.id !== undefined ? String(doc.id) : String(i)));
+            const pk =
+              doc[d.primaryKey] !== undefined
+                ? doc[d.primaryKey]
+                : doc._id !== undefined
+                ? doc._id
+                : doc.id;
+            const serializedPk = pk !== undefined && pk !== null ? serializeDocPkKey(pk) : "";
+            const rowId = serializedPk || String(i);
             return (
               <DocumentCard
                 key={rowId}
@@ -58,7 +65,7 @@ export function DocumentView({ object }: { object: OpenObject }) {
                 onDelete={d.handleDelete}
                 onEdit={d.handleEdit}
                 onUpdateField={d.handleUpdateField}
-                isSelected={pk !== undefined ? d.selectedIds.has(String(pk)) : false}
+                isSelected={serializedPk ? d.selectedIds.has(serializedPk) : false}
                 onToggleSelect={d.onToggleSelect}
                 isMongo={isMongo}
               />
