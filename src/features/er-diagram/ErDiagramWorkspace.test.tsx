@@ -399,11 +399,7 @@ describe("ErDiagramWorkspace UI & Features", () => {
   });
 
   it("passes the active ER diagram namespace to executeErSql in ForwardEngineeringModal", async () => {
-    vi.mocked(erApi.executeErSql).mockResolvedValue({
-      columns: [],
-      rows: [],
-      rows_affected: 0,
-    });
+    vi.mocked(erApi.executeErSql).mockResolvedValue();
     render(<ErDiagramWorkspace connId="conn-1" dbType="postgres" database="sales" />);
     await waitFor(() => {
       expect(screen.getByText("users")).toBeTruthy();
