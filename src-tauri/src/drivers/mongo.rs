@@ -751,11 +751,13 @@ impl Driver for MongoDriver {
             .collection(&input.collection);
 
         let filter = json_map_to_doc(&input.filter)?;
-        let replacement = json_map_to_doc(&input.replacement)?;
+        let mut replacement = json_map_to_doc(&input.replacement)?;
+        let upsert = input.upsert.unwrap_or(false);
+        strip_matching_id_for_replace(&filter, &mut replacement, upsert);
 
         let result = collection
             .replace_one(filter, replacement)
-            .upsert(input.upsert.unwrap_or(false))
+            .upsert(upsert)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
 
@@ -948,18 +950,20 @@ impl Driver for MongoDriver {
             .database(&self.resolve_db(input.namespace.as_deref()))
             .collection(&input.table);
 
-        // Build filter for the primary key
-        let pk_bson = coerce_pk_bson(&input.pk_column, json_to_bson(&input.pk_value));
-        let filter = mongodb::bson::doc! { input.pk_column: pk_bson };
-
-        // Build update document from values
-        let update_doc = json_map_to_doc(&input.values)?;
-        let update = mongodb::bson::doc! { "$set": update_doc };
+        let filter = crate::drivers::mongo_batch::build_mongo_update_filter(&input)?;
+        let update = crate::drivers::mongo_batch::build_mongo_update_doc(&input)?;
 
         let result = collection
             .update_one(filter, update)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
+
+        if !input.expected.is_empty() && result.matched_count != 1 {
+            return Err(AppError::new(format!(
+                "Row {}={} changed since the preview (expected 1 row, matched {}).",
+                input.pk_column, input.pk_value, result.matched_count
+            )));
+        }
 
         Ok(QueryResult {
             columns: vec!["matched_count".to_string(), "modified_count".to_string()],
@@ -967,7 +971,11 @@ impl Driver for MongoDriver {
                 serde_json::json!(result.matched_count),
                 serde_json::json!(result.modified_count),
             ]],
-            rows_affected: Some(result.modified_count),
+            rows_affected: Some(if input.expected.is_empty() {
+                result.modified_count
+            } else {
+                result.matched_count
+            }),
             execution_log: None,
         })
     }
@@ -981,9 +989,7 @@ impl Driver for MongoDriver {
             .database(&self.resolve_db(input.namespace.as_deref()))
             .collection(&input.table);
 
-        // Build filter for the primary key
-        let pk_bson = coerce_pk_bson(&input.pk_column, json_to_bson(&input.pk_value));
-        let filter = mongodb::bson::doc! { input.pk_column: pk_bson };
+        let filter = crate::drivers::mongo_batch::build_mongo_delete_filter(&input)?;
 
         let result = collection
             .delete_one(filter)
@@ -998,53 +1004,86 @@ impl Driver for MongoDriver {
     }
 
     async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
-        let database = self
-            .client
-            .database(&self.resolve_db(input.namespace.as_deref()));
-        let mut rows_affected = 0u64;
+        let db_name = self.resolve_db(input.namespace.as_deref());
+        let table = input.table.clone();
+        crate::drivers::mongo_batch::execute_mongo_batch_edits(
+            &self.client,
+            &db_name,
+            &table,
+            input,
+        )
+        .await
+    }
 
-        // 1. Updates
-        for update in input.updates {
-            let collection: mongodb::Collection<Document> = database.collection(&update.table);
-            let pk_bson = coerce_pk_bson(&update.pk_column, json_to_bson(&update.pk_value));
-            let filter = mongodb::bson::doc! { &update.pk_column: pk_bson };
-            let update_doc = json_map_to_doc(&update.values)?;
-            let update_op = mongodb::bson::doc! { "$set": update_doc };
-            let res = collection
-                .update_one(filter, update_op)
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
-            rows_affected += res.modified_count;
+    async fn fetch_rows_by_pk(
+        &self,
+        table: &str,
+        pk_column: &str,
+        pk_values: &[serde_json::Value],
+    ) -> Result<QueryResult, AppError> {
+        self.fetch_rows_by_pk_in(None, table, pk_column, pk_values)
+            .await
+    }
+
+    async fn fetch_rows_by_pk_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        pk_column: &str,
+        pk_values: &[serde_json::Value],
+    ) -> Result<QueryResult, AppError> {
+        use futures_util::StreamExt;
+        if pk_values.is_empty() {
+            return Ok(QueryResult {
+                columns: vec![pk_column.to_string()],
+                rows: vec![],
+                rows_affected: None,
+                execution_log: None,
+            });
         }
 
-        // 2. Deletes
-        for delete in input.deletes {
-            let collection: mongodb::Collection<Document> = database.collection(&delete.table);
-            let pk_bson = coerce_pk_bson(&delete.pk_column, json_to_bson(&delete.pk_value));
-            let filter = mongodb::bson::doc! { &delete.pk_column: pk_bson };
-            let res = collection
-                .delete_one(filter)
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
-            rows_affected += res.deleted_count;
+        let db_name = self.resolve_db(namespace);
+        let collection: mongodb::Collection<Document> =
+            self.client.database(&db_name).collection(table);
+
+        let mut bson_pks = Vec::with_capacity(pk_values.len());
+        for v in pk_values {
+            let b = try_json_to_bson(v)?;
+            bson_pks.push(coerce_pk_bson(pk_column, b));
         }
 
-        // 3. Inserts
-        for insert in input.inserts {
-            let collection: mongodb::Collection<Document> = database.collection(&insert.table);
-            let doc = json_map_to_doc(&insert.values)?;
-            let _res = collection
-                .insert_one(doc)
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
-            rows_affected += 1;
+        let filter = mongodb::bson::doc! {
+            pk_column: { "$in": bson_pks }
+        };
+
+        let mut cursor = collection
+            .find(filter)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+
+        let mut docs = Vec::new();
+        while let Some(doc) = cursor.next().await {
+            docs.push(doc.map_err(|e| AppError::new(e.to_string()))?);
         }
 
-        Ok(QueryResult::single(
-            "rows_affected",
-            serde_json::json!(rows_affected),
-            Some(rows_affected),
-        ))
+        let mut res = docs_to_result(docs);
+        if !res.columns.iter().any(|c| c == pk_column) {
+            res.columns.insert(0, pk_column.to_string());
+            for row in &mut res.rows {
+                row.insert(0, serde_json::Value::Null);
+            }
+        }
+        if let Ok(schema_cols) = self.describe_table_in(namespace, table).await {
+            for col in schema_cols {
+                if !res.columns.iter().any(|c| c == &col.name) {
+                    res.columns.push(col.name);
+                    for row in &mut res.rows {
+                        row.push(serde_json::Value::Null);
+                    }
+                }
+            }
+        }
+        Ok(res)
     }
 
     async fn bulk_insert(
@@ -1077,8 +1116,13 @@ impl Driver for MongoDriver {
             let mut doc = Document::new();
             for (i, col) in columns.iter().enumerate() {
                 if i < row.len() {
-                    let bson_val = json_to_bson(&row[i]);
-                    doc.insert(col, bson_val);
+                    let bson_val = try_json_to_bson(&row[i])?;
+                    let coerced = if col == "_id" {
+                        coerce_pk_bson(col, bson_val)
+                    } else {
+                        bson_val
+                    };
+                    doc.insert(col, coerced);
                 }
             }
             docs.push(doc);

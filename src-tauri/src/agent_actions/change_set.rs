@@ -78,15 +78,48 @@ pub struct StoredChangeSet {
     pub created: Instant,
 }
 
-/// Equality that tolerates the number-vs-string drift between model JSON and database cells.
+/// Equality that tolerates the number-vs-string drift between model JSON and database cells,
+/// as well as MongoDB Extended JSON scalar wrappers (`$oid`, `$numberLong`, `$numberDecimal`, etc.).
 fn same_value(a: &Value, b: &Value) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_null() || b.is_null() {
+        return false;
+    }
     fn norm(v: &Value) -> String {
         match v {
             Value::String(s) => s.clone(),
+            Value::Object(map) if map.len() == 1 => {
+                for key in [
+                    "$oid",
+                    "$numberInt",
+                    "$numberLong",
+                    "$numberDouble",
+                    "$numberDecimal",
+                    "$uuid",
+                    "$symbol",
+                ] {
+                    if let Some(inner) = map.get(key) {
+                        return norm(inner);
+                    }
+                }
+                v.to_string()
+            }
             other => other.to_string(),
         }
     }
-    norm(a) == norm(b)
+    let na = norm(a);
+    let nb = norm(b);
+    if na == nb {
+        return true;
+    }
+    if let (Ok(fa), Ok(fb)) = (na.parse::<f64>(), nb.parse::<f64>()) {
+        if fa.is_finite() && fb.is_finite() && (fa - fb).abs() == 0.0 {
+            return true;
+        }
+    }
+    false
 }
 
 fn column_index(result: &QueryResult, name: &str) -> Option<usize> {
@@ -544,5 +577,50 @@ mod tests {
             ]
         );
         assert_eq!(applied_ns, vec![Some("schema.with.dot".to_string())]);
+    }
+
+    #[test]
+    fn diff_and_mismatches_handle_extended_json_object_id_and_decimal() {
+        let current = QueryResult {
+            columns: vec!["_id".into(), "status".into(), "price".into()],
+            rows: vec![vec![
+                json!({ "$oid": "507f1f77bcf86cd799439011" }),
+                json!("pending"),
+                json!({ "$numberDecimal": "19.99" }),
+            ]],
+            ..Default::default()
+        };
+        let r = RowChangeRequest {
+            table: "orders".into(),
+            namespace: None,
+            pk_column: "_id".into(),
+            changes: vec![change(
+                json!("507f1f77bcf86cd799439011"),
+                json!({
+                    "status": "paid",
+                    "price": { "$numberDecimal": "19.99" }
+                }),
+            )],
+        };
+        let d = diffs(&r, &current);
+        assert_eq!(d.rows.len(), 1);
+        assert_eq!(
+            d.rows[0].pk_value,
+            json!({ "$oid": "507f1f77bcf86cd799439011" })
+        );
+        assert_eq!(d.rows[0].before.len(), 1);
+        assert_eq!(d.rows[0].before["status"], json!("pending"));
+        assert_eq!(d.rows[0].after["status"], json!("paid"));
+
+        let after_read = QueryResult {
+            columns: vec!["_id".into(), "status".into(), "price".into()],
+            rows: vec![vec![
+                json!({ "$oid": "507f1f77bcf86cd799439011" }),
+                json!("paid"),
+                json!({ "$numberDecimal": "19.99" }),
+            ]],
+            ..Default::default()
+        };
+        assert!(find_mismatches("_id", &d.rows, &after_read).is_empty());
     }
 }

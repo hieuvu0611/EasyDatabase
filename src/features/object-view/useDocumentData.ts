@@ -10,6 +10,7 @@ import { useTranslation } from "../../hooks/useTranslation";
 import { parseMongoQuery } from "../../lib/mongoQueryParser";
 import { useProgressiveCount } from "./useProgressiveCount";
 import { qualifyTable } from "./filter/filterUtils";
+import { deserializeDocPkKey, serializeDocPkKey } from "./documentFieldTypes";
 
 /** Cards mounted per task: a 500-doc page mounted at once is one ~40k-node, ~65ms+ long task. */
 const CARD_RENDER_CHUNK = 50;
@@ -246,34 +247,38 @@ export function useDocumentData(object: OpenObject) {
     setRefreshKey(k => k + 1);
   };
 
-  const handleEdit = useCallback(async (idHex: string, json: string) => {
+  const handleEdit = useCallback(async (pkValue: unknown, json: string) => {
     const replacement = JSON.parse(json);
     if (isMongo) {
-      await replaceDocument(object.connId, {
+      const res = await replaceDocument(object.connId, {
         collection: object.table,
         namespace: object.database,
-        filter: { _id: idHex },
+        filter: { _id: pkValue },
         replacement,
       });
+      const matched = cellAt(res.rows?.[0], 0);
+      if (matched === 0) {
+        throw new Error(`No matching document found for _id=${JSON.stringify(pkValue)}`);
+      }
     } else {
       await updateRow(object.connId, {
         table: object.table,
         namespace: object.database,
         pk_column: primaryKey,
-        pk_value: idHex,
+        pk_value: pkValue,
         values: replacement,
       });
     }
     setRefreshKey(k => k + 1);
   }, [isMongo, object.connId, object.table, object.database, primaryKey]);
 
-  const handleUpdateField = useCallback(async (idHex: string, key: string, newValue: unknown) => {
+  const handleUpdateField = useCallback(async (pkValue: unknown, key: string, newValue: unknown) => {
     if (isMongo) {
       await updateRow(object.connId, {
         table: object.table,
         namespace: object.database,
         pk_column: "_id",
-        pk_value: idHex,
+        pk_value: pkValue,
         values: { [key]: newValue },
       });
     } else {
@@ -281,37 +286,43 @@ export function useDocumentData(object: OpenObject) {
         table: object.table,
         namespace: object.database,
         pk_column: primaryKey,
-        pk_value: idHex,
+        pk_value: pkValue,
         values: { [key]: newValue },
       });
     }
+    const targetKey = serializeDocPkKey(pkValue);
     setResult((prev) => {
       if (!prev) return prev;
       const index = buildColumnIndex(prev.columns);
       const rowIndex = prev.rows.findIndex((row) => {
         const idVal =
-          cellByName(row, index, primaryKey) ?? cellByName(row, index, "_id") ?? cellByName(row, index, "id") ?? "";
-        return String(idVal) === idHex;
+          cellByName(row, index, primaryKey) ?? cellByName(row, index, "_id") ?? cellByName(row, index, "id");
+        return serializeDocPkKey(idVal) === targetKey;
       });
       return rowIndex === -1 ? prev : withCellUpdated(prev, rowIndex, key, newValue);
     });
   }, [isMongo, object.connId, object.table, object.database, primaryKey]);
 
   const handleDelete = useCallback(async (doc: Record<string, unknown>) => {
-    const idHex = doc[primaryKey] !== undefined && doc[primaryKey] !== null ? String(doc[primaryKey]) : "";
-    if (!idHex) return;
+    const pkValue =
+      doc[primaryKey] !== undefined
+        ? doc[primaryKey]
+        : doc._id !== undefined
+        ? doc._id
+        : doc.id;
+    if (pkValue === undefined || pkValue === null) return;
     if (isMongo) {
       await deleteDocuments(object.connId, {
         collection: object.table,
         namespace: object.database,
-        filter: { _id: idHex },
+        filter: { _id: pkValue },
       });
     } else {
       await deleteRow(object.connId, {
         table: object.table,
         namespace: object.database,
         pk_column: primaryKey,
-        pk_value: idHex,
+        pk_value: pkValue,
       });
     }
     setRefreshKey(k => k + 1);
@@ -321,19 +332,20 @@ export function useDocumentData(object: OpenObject) {
     if (selectedIds.size === 0) return;
     setLoading(true);
     try {
-      const promises = Array.from(selectedIds).map(async (idHex) => {
+      const promises = Array.from(selectedIds).map(async (serializedId) => {
+        const pkValue = deserializeDocPkKey(serializedId);
         if (isMongo) {
           await deleteDocuments(object.connId, {
             collection: object.table,
             namespace: object.database,
-            filter: { _id: idHex },
+            filter: { _id: pkValue },
           });
         } else {
           await deleteRow(object.connId, {
             table: object.table,
             namespace: object.database,
             pk_column: primaryKey,
-            pk_value: idHex,
+            pk_value: pkValue,
           });
         }
       });
@@ -380,8 +392,11 @@ export function useDocumentData(object: OpenObject) {
     setAppliedLimit(0);
   };
   const allPageIds = docs
-    .map((r) => (r[primaryKey] !== undefined ? String(r[primaryKey]) : null))
-    .filter((id): id is string => id !== null);
+    .map((r) => {
+      const pk = r[primaryKey] !== undefined ? r[primaryKey] : r._id !== undefined ? r._id : r.id;
+      return pk !== undefined && pk !== null ? serializeDocPkKey(pk) : null;
+    })
+    .filter((id): id is string => id !== null && id !== "");
   const isAllSelected = allPageIds.length > 0 && selectedIds.size === allPageIds.length;
 
   return {

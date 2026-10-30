@@ -1,6 +1,10 @@
 pub(crate) mod catalog;
 pub mod export_stream;
 pub mod mongo;
+pub(crate) mod mongo_batch;
+#[cfg(test)]
+mod mongo_batch_live_tests;
+pub(crate) mod mongo_bson;
 pub(crate) mod mongo_utils;
 pub mod mysql;
 pub mod postgres;

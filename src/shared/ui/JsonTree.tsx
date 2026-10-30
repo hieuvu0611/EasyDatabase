@@ -2,6 +2,10 @@ import { useState } from "react";
 import { ChevronRight, ChevronDown } from "lucide-react";
 import { Button, IconButton, Spinner, Input } from "../ds";
 import { useTranslation } from "../../hooks/useTranslation";
+import {
+  rebuildExtendedJsonScalar,
+  unwrapExtendedJsonScalar,
+} from "../bsonExtendedJson";
 
 const tone = (token: string) => ({ color: `var(--${token})` });
 const STR = tone("syntax-string");
@@ -12,6 +16,8 @@ const IDENT = tone("syntax-ident");
 // ── JSON tree ─────────────────────────────────────────────────────────────────
 
 export function detectBsonType(value: unknown): string | null {
+  const extScalar = unwrapExtendedJsonScalar(value);
+  if (extScalar) return extScalar.bsonType;
   if (typeof value === "string") {
     if (/^[0-9a-f]{24}$/.test(value)) return "ObjectId";
     if (/^\d{4}-\d{2}-\d{2}T[\d:.]+Z?$/.test(value)) return "Date";
@@ -39,16 +45,22 @@ export function JsonNode({
   const [isEditing, setIsEditing] = useState(false);
   const [editValueText, setEditValueText] = useState("");
   const [updating, setUpdating] = useState(false);
+  const extScalar = unwrapExtendedJsonScalar(value);
 
   const handleSaveLocal = async () => {
     let parsedVal: unknown;
-    try {
-      parsedVal = JSON.parse(editValueText);
-    } catch {
-      if (editValueText === "true") parsedVal = true;
-      else if (editValueText === "false") parsedVal = false;
-      else if (!isNaN(Number(editValueText)) && editValueText.trim() !== "") parsedVal = Number(editValueText);
-      else parsedVal = editValueText;
+    if (extScalar) {
+      parsedVal = rebuildExtendedJsonScalar(value, editValueText);
+    } else {
+      try {
+        parsedVal = JSON.parse(editValueText);
+      } catch {
+        if (editValueText === "true") parsedVal = true;
+        else if (editValueText === "false") parsedVal = false;
+        else if (!isNaN(Number(editValueText)) && editValueText.trim() !== "")
+          parsedVal = Number(editValueText);
+        else parsedVal = editValueText;
+      }
     }
     setUpdating(true);
     try {
@@ -67,7 +79,40 @@ export function JsonNode({
     let element: React.ReactNode;
     if (value === null || value === undefined)
       element = <span className="text-muted italic select-none">null</span>;
-    else if (typeof value === "boolean")
+    else if (extScalar) {
+      if (extScalar.bsonType === "ObjectId") {
+        element = (
+          <span className="font-mono break-all">
+            <span className="font-medium" style={IDENT}>ObjectId</span>
+            <span className="text-muted">(</span>
+            <span style={STR}>&quot;{extScalar.displayValue}&quot;</span>
+            <span className="text-muted">)</span>
+          </span>
+        );
+      } else if (extScalar.bsonType === "Date") {
+        element = (
+          <span className="font-mono break-all">
+            <span className="font-medium" style={IDENT}>ISODate</span>
+            <span className="text-muted">(</span>
+            <span style={STR}>&quot;{extScalar.displayValue}&quot;</span>
+            <span className="text-muted">)</span>
+          </span>
+        );
+      } else if (
+        extScalar.bsonType === "Decimal128" ||
+        extScalar.bsonType === "Int64" ||
+        extScalar.bsonType === "Int32" ||
+        extScalar.bsonType === "Double"
+      ) {
+        element = <span className="font-mono" style={NUM}>{extScalar.displayValue}</span>;
+      } else {
+        element = (
+          <span className="font-mono break-all" style={STR}>
+            {extScalar.displayValue}
+          </span>
+        );
+      }
+    } else if (typeof value === "boolean")
       element = <span className="font-mono" style={KW}>{String(value)}</span>;
     else if (typeof value === "number")
       element = <span className="font-mono" style={NUM}>{value}</span>;
@@ -105,7 +150,13 @@ export function JsonNode({
           onDoubleClick={(e) => {
             e.stopPropagation();
             setIsEditing(true);
-            setEditValueText(typeof value === "object" ? JSON.stringify(value) : String(value));
+            setEditValueText(
+              extScalar
+                ? extScalar.editValue
+                : typeof value === "object"
+                ? JSON.stringify(value)
+                : String(value)
+            );
           }}
           className="cursor-pointer hover:bg-hover px-1 rounded transition-colors"
           title={t("docEditValue")}
@@ -146,7 +197,7 @@ export function JsonNode({
     );
   }
 
-  if (value === null || value === undefined || typeof value !== "object") {
+  if (value === null || value === undefined || typeof value !== "object" || extScalar !== null) {
     return renderPrimitive();
   }
 
@@ -173,7 +224,7 @@ export function JsonNode({
                   value={item}
                   depth={depth + 1}
                   isEditable={isEditable}
-                initialOpen={initialOpen}
+                  initialOpen={initialOpen}
                   onChange={(childNewValue) => {
                     const updatedValue = [...value];
                     updatedValue[i] = childNewValue;
