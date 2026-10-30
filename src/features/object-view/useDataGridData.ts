@@ -392,6 +392,7 @@ export function useDataGridData(object: OpenObject) {
       const inserts: any[] = [];
 
       // 1. Process Updates (coalesce multiple cell edits on the same row into one UpdateRowInput)
+      const isMongo = object.engine === "mongodb";
       const colIdx = buildColumnIndex(result.columns);
       const rowUpdatesMap = new Map<
         number,
@@ -414,7 +415,9 @@ export function useDataGridData(object: OpenObject) {
           rowUpdatesMap.set(edit.rowIndex, entry);
         }
         entry.values[edit.column] = edit.newValue;
-        entry.expected[edit.column] = edit.originalValue ?? null;
+        if (isMongo) {
+          entry.expected[edit.column] = edit.originalValue ?? null;
+        }
       });
       rowUpdatesMap.forEach((entry) => {
         updates.push({
@@ -423,7 +426,7 @@ export function useDataGridData(object: OpenObject) {
           pk_column: primaryKey,
           pk_value: entry.pkValue,
           values: entry.values,
-          expected: entry.expected,
+          ...(isMongo ? { expected: entry.expected } : {}),
         });
       });
 

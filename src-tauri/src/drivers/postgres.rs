@@ -1322,53 +1322,7 @@ impl Driver for PostgresDriver {
             if upd.values.is_empty() {
                 continue;
             }
-            let pk_column_quoted = format!("\"{}\"", upd.pk_column.replace('"', "\"\""));
-            let mut set_clauses = Vec::new();
-            let mut param_index = 1;
-            for col in upd.values.keys() {
-                let col_type = col_types.get(col).map(|s| s.as_str()).unwrap_or("");
-                let placeholder = if col_type.to_lowercase().contains("uuid") {
-                    format!("${}::uuid", param_index)
-                } else {
-                    format!("${}", param_index)
-                };
-                set_clauses.push(format!(
-                    "\"{}\" = {}",
-                    col.replace('"', "\"\""),
-                    placeholder
-                ));
-                param_index += 1;
-            }
-            let set_list = set_clauses.join(", ");
-
-            let pk_type = col_types
-                .get(&upd.pk_column)
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
-                format!("${}::uuid", param_index)
-            } else {
-                format!("${}", param_index)
-            };
-
-            let expected_cols: Vec<(&str, bool)> = upd
-                .expected
-                .keys()
-                .map(|col| {
-                    let is_uuid = col_types
-                        .get(col)
-                        .is_some_and(|t| t.to_lowercase().contains("uuid"));
-                    (col.as_str(), is_uuid)
-                })
-                .collect();
-            let sql = format!(
-                "UPDATE {} SET {} WHERE {} = {}{}",
-                table_quoted,
-                set_list,
-                pk_column_quoted,
-                pk_placeholder,
-                expected_predicates(&expected_cols, param_index + 1)
-            );
+            let sql = build_batch_update_sql(&table_quoted, &upd, &col_types);
 
             let mut query = sqlx::query(&sql);
             for col in upd.values.keys() {
@@ -1638,23 +1592,81 @@ impl Driver for PostgresDriver {
     }
 }
 
-/// ` AND "col" IS NOT DISTINCT FROM $n` for every expected column (NULL-safe), numbering
-/// placeholders from `first_param`. `(name, is_uuid)`: uuid columns need an explicit cast.
+/// Builds the `UPDATE ... SET ... WHERE ...` statement for a single row in `apply_batch_edits`,
+/// including NULL-safe optimistic lock predicates for every column in `upd.expected`.
 #[must_use]
-fn expected_predicates(cols: &[(&str, bool)], first_param: usize) -> String {
+fn build_batch_update_sql(
+    table_quoted: &str,
+    upd: &crate::model::UpdateRowInput,
+    col_types: &HashMap<String, String>,
+) -> String {
+    let pk_column_quoted = format!("\"{}\"", upd.pk_column.replace('"', "\"\""));
+    let mut set_clauses = Vec::new();
+    let mut param_index = 1;
+    for col in upd.values.keys() {
+        let col_type = col_types.get(col).map(|s| s.as_str()).unwrap_or("");
+        let placeholder = if col_type.to_lowercase().contains("uuid") {
+            format!("${}::uuid", param_index)
+        } else {
+            format!("${}", param_index)
+        };
+        set_clauses.push(format!(
+            "\"{}\" = {}",
+            col.replace('"', "\"\""),
+            placeholder
+        ));
+        param_index += 1;
+    }
+    let set_list = set_clauses.join(", ");
+
+    let pk_type = col_types
+        .get(&upd.pk_column)
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
+        format!("${}::uuid", param_index)
+    } else {
+        format!("${}", param_index)
+    };
+
+    let expected_cols: Vec<(&str, Option<&str>)> = upd
+        .expected
+        .keys()
+        .map(|col| (col.as_str(), col_types.get(col).map(String::as_str)))
+        .collect();
+    format!(
+        "UPDATE {} SET {} WHERE {} = {}{}",
+        table_quoted,
+        set_list,
+        pk_column_quoted,
+        pk_placeholder,
+        expected_predicates(&expected_cols, param_index + 1)
+    )
+}
+
+/// ` AND "col" IS NOT DISTINCT FROM $n` for every expected column (NULL-safe), numbering
+/// placeholders from `first_param`. Columns whose PostgreSQL type lacks a direct `=`
+/// operator (`json`, `xml`, and geometric types) are cast to a comparable representation.
+#[must_use]
+fn expected_predicates(cols: &[(&str, Option<&str>)], first_param: usize) -> String {
     cols.iter()
         .enumerate()
-        .map(|(i, (name, is_uuid))| {
+        .map(|(i, (name, col_type))| {
             let n = first_param + i;
-            let placeholder = if *is_uuid {
-                format!("${n}::uuid")
+            let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+            let ty = col_type.unwrap_or("").trim().to_ascii_lowercase();
+            if ty.contains("uuid") {
+                format!(" AND {quoted} IS NOT DISTINCT FROM ${n}::uuid")
+            } else if ty == "json" {
+                format!(" AND {quoted}::jsonb IS NOT DISTINCT FROM ${n}::jsonb")
+            } else if matches!(
+                ty.as_str(),
+                "xml" | "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle"
+            ) {
+                format!(" AND {quoted}::text IS NOT DISTINCT FROM ${n}::text")
             } else {
-                format!("${n}")
-            };
-            format!(
-                " AND \"{}\" IS NOT DISTINCT FROM {placeholder}",
-                name.replace('"', "\"\"")
-            )
+                format!(" AND {quoted} IS NOT DISTINCT FROM ${n}")
+            }
         })
         .collect()
 }
@@ -1996,9 +2008,64 @@ mod tests {
     fn expected_predicates_are_null_safe_numbered_and_quoted() {
         assert_eq!(expected_predicates(&[], 3), "");
         assert_eq!(
-            expected_predicates(&[("status", false), ("owner\"id", true)], 3),
-            " AND \"status\" IS NOT DISTINCT FROM $3 AND \"owner\"\"id\" IS NOT DISTINCT FROM $4::uuid"
+            expected_predicates(
+                &[
+                    ("status", Some("text")),
+                    ("owner\"id", Some("uuid")),
+                    ("payload", Some("json")),
+                    ("meta", Some("jsonb")),
+                    ("doc", Some("xml")),
+                    ("coords", Some("point")),
+                ],
+                3
+            ),
+            " AND \"status\" IS NOT DISTINCT FROM $3 \
+             AND \"owner\"\"id\" IS NOT DISTINCT FROM $4::uuid \
+             AND \"payload\"::jsonb IS NOT DISTINCT FROM $5::jsonb \
+             AND \"meta\" IS NOT DISTINCT FROM $6 \
+             AND \"doc\"::text IS NOT DISTINCT FROM $7::text \
+             AND \"coords\"::text IS NOT DISTINCT FROM $8::text"
         );
+    }
+
+    #[test]
+    fn build_batch_update_sql_casts_json_expected_column_to_jsonb() {
+        let mut values = serde_json::Map::new();
+        values.insert("payload".into(), serde_json::json!({"a": 2}));
+        let mut expected = serde_json::Map::new();
+        expected.insert("payload".into(), serde_json::json!({"a": 1}));
+
+        let upd = crate::model::UpdateRowInput {
+            table: "events".into(),
+            namespace: Some("public".into()),
+            pk_column: "id".into(),
+            pk_value: serde_json::json!(1),
+            values,
+            expected,
+        };
+        let col_types = HashMap::from([
+            ("id".to_string(), "integer".to_string()),
+            ("payload".to_string(), "json".to_string()),
+        ]);
+
+        let sql = build_batch_update_sql("\"public\".\"events\"", &upd, &col_types);
+        assert_eq!(
+            sql,
+            "UPDATE \"public\".\"events\" SET \"payload\" = $1 WHERE \"id\" = $2 AND \"payload\"::jsonb IS NOT DISTINCT FROM $3::jsonb"
+        );
+
+        let mut query = sqlx::query(&sql);
+        for (col, val) in &upd.values {
+            query = bind_postgres_value_typed(query, val, col_types.get(col).map(String::as_str));
+        }
+        query = bind_postgres_value_typed(
+            query,
+            &upd.pk_value,
+            col_types.get(&upd.pk_column).map(String::as_str),
+        );
+        for (col, val) in &upd.expected {
+            query = bind_postgres_value_typed(query, val, col_types.get(col).map(String::as_str));
+        }
     }
 
     use super::*;
@@ -2328,5 +2395,83 @@ mod live_tests {
             .run_query("DROP SCHEMA IF EXISTS \"schema.with.dot\" CASCADE")
             .await
             .expect("cleanup special schema");
+    }
+
+    #[tokio::test]
+    async fn postgres_live_batch_edit_json_column_with_expected() {
+        if std::env::var("TOOLSQL_TEST_PG").is_err() {
+            eprintln!(
+                "SKIP postgres_live_batch_edit_json_column_with_expected (set TOOLSQL_TEST_PG=1 to run)"
+            );
+            return;
+        }
+
+        let driver = connect(&demo_config()).await.expect("connect failed");
+        driver
+            .run_query(
+                "CREATE TABLE IF NOT EXISTS json_batch_test (id INT PRIMARY KEY, payload JSON, meta JSONB)",
+            )
+            .await
+            .expect("create json_batch_test table");
+        driver
+            .run_query("TRUNCATE TABLE json_batch_test")
+            .await
+            .expect("truncate json_batch_test");
+        driver
+            .run_query(
+                "INSERT INTO json_batch_test (id, payload, meta) VALUES (1, '{\"a\":1}', '{\"b\":2}')",
+            )
+            .await
+            .expect("seed json_batch_test");
+
+        let mut values = serde_json::Map::new();
+        values.insert("payload".into(), serde_json::json!({"a": 2}));
+        let mut expected = serde_json::Map::new();
+        expected.insert("payload".into(), serde_json::json!({"a": 1}));
+
+        let res = driver
+            .apply_batch_edits(crate::model::BatchEditInput {
+                table: "json_batch_test".into(),
+                namespace: Some("public".into()),
+                updates: vec![crate::model::UpdateRowInput {
+                    table: "json_batch_test".into(),
+                    namespace: Some("public".into()),
+                    pk_column: "id".into(),
+                    pk_value: serde_json::json!(1),
+                    values: values.clone(),
+                    expected: expected.clone(),
+                }],
+                inserts: vec![],
+                deletes: vec![],
+            })
+            .await
+            .expect("apply_batch_edits on json column with expected should succeed");
+        assert_eq!(res.rows_affected, Some(1));
+
+        // Stale expected value should fail and roll back
+        let stale_err = driver
+            .apply_batch_edits(crate::model::BatchEditInput {
+                table: "json_batch_test".into(),
+                namespace: Some("public".into()),
+                updates: vec![crate::model::UpdateRowInput {
+                    table: "json_batch_test".into(),
+                    namespace: Some("public".into()),
+                    pk_column: "id".into(),
+                    pk_value: serde_json::json!(1),
+                    values,
+                    expected,
+                }],
+                inserts: vec![],
+                deletes: vec![],
+            })
+            .await
+            .err()
+            .expect("stale expected on json column must fail");
+        assert!(stale_err.0.contains("changed since the preview"));
+
+        driver
+            .run_query("DROP TABLE IF EXISTS json_batch_test")
+            .await
+            .expect("cleanup json_batch_test");
     }
 }

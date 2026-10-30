@@ -222,4 +222,67 @@ describe("MongoDB BSON frontend preservation", () => {
       deletes: [],
     });
   });
+
+  it("omits expected optimistic lock values on SQL grid batch saves so Postgres json edits do not fail", async () => {
+    vi.spyOn(objectApi, "describeTable").mockResolvedValue([
+      { name: "id", data_type: "integer", nullable: false, is_pk: true },
+      { name: "payload", data_type: "json", nullable: true, is_pk: false },
+    ]);
+    vi.spyOn(objectApi, "listForeignKeys").mockResolvedValue([]);
+    vi.spyOn(objectApi, "countRows").mockResolvedValue(1);
+    vi.spyOn(objectApi, "runQuery").mockResolvedValue({
+      columns: ["id", "payload"],
+      rows: [[1, { a: 1 }]],
+      rows_affected: null,
+    });
+    const applyBatchSpy = vi.spyOn(objectApi, "applyBatchEdits").mockResolvedValue({
+      columns: [],
+      rows: [],
+      rows_affected: 1,
+    });
+
+    const { result } = renderHook(() =>
+      useDataGridData({
+        id: "postgres:conn-pg:public:table:events",
+        kind: "table",
+        connId: "conn-pg",
+        engine: "postgres",
+        database: "public",
+        table: "events",
+        title: "events",
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.primaryKey).toBe("id");
+      expect(result.current.result?.rows.length).toBe(1);
+    });
+
+    act(() => {
+      const state = useDataGridStoreGlobal.getState();
+      state.updateDirtyValue(0, "payload", { a: 1 }, { a: 2 });
+    });
+
+    await act(async () => {
+      await result.current.handleSaveBatch();
+    });
+
+    expect(applyBatchSpy).toHaveBeenCalledWith("conn-pg", {
+      table: "events",
+      namespace: "public",
+      updates: [
+        {
+          table: "events",
+          namespace: "public",
+          pk_column: "id",
+          pk_value: 1,
+          values: {
+            payload: { a: 2 },
+          },
+        },
+      ],
+      inserts: [],
+      deletes: [],
+    });
+  });
 });
