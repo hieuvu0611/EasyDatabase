@@ -114,12 +114,22 @@ fn same_value(a: &Value, b: &Value) -> bool {
     if na == nb {
         return true;
     }
-    if let (Ok(fa), Ok(fb)) = (na.parse::<f64>(), nb.parse::<f64>()) {
-        if fa.is_finite() && fb.is_finite() && (fa - fb).abs() == 0.0 {
-            return true;
-        }
+    fn is_numeric(v: &Value) -> bool {
+        v.is_number()
+            || v.as_object().is_some_and(|map| {
+                map.len() == 1
+                    && [
+                        "$numberInt",
+                        "$numberLong",
+                        "$numberDouble",
+                        "$numberDecimal",
+                    ]
+                    .iter()
+                    .any(|key| map.contains_key(*key))
+            })
     }
-    false
+    (is_numeric(a) || is_numeric(b))
+        && matches!((na.parse::<f64>(), nb.parse::<f64>()), (Ok(fa), Ok(fb)) if fa.is_finite() && fb.is_finite() && fa == fb)
 }
 
 fn column_index(result: &QueryResult, name: &str) -> Option<usize> {
@@ -357,6 +367,27 @@ mod tests {
             json!(1),
             "the stored key keeps the database type"
         );
+    }
+
+    #[test]
+    fn numeric_text_changes_are_detected_and_verified() {
+        let current = QueryResult {
+            columns: vec!["id".into(), "note".into()],
+            rows: vec![vec![json!(1), json!("007")]],
+            ..Default::default()
+        };
+        let outcome = diffs(&req(vec![change(json!(1), json!({"note": "7"}))]), &current);
+        assert_eq!(outcome.rows.len(), 1);
+        assert_eq!(
+            find_mismatches("id", &outcome.rows, &current),
+            vec![json!(1)]
+        );
+        assert!(!same_value(&json!("1.50"), &json!("1.5")));
+        assert!(same_value(&json!(1.5), &json!("1.50")));
+        assert!(same_value(
+            &json!({"$numberDecimal": "1.50"}),
+            &json!("1.5")
+        ));
     }
 
     #[test]
