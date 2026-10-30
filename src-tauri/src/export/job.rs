@@ -99,7 +99,13 @@ pub async fn run_export(
             report,
         )
         .await
-        .map_err(|e| AppError::new(format!("Table \"{table}\": {e}")))?;
+        .map_err(|e| {
+            if e.0 == CANCELLED {
+                e
+            } else {
+                AppError::new(format!("Table \"{table}\": {e}"))
+            }
+        })?;
 
         summary = ExportSummary {
             tables: summary.tables + 1,
@@ -525,6 +531,38 @@ mod tests {
 
         assert_eq!(err.0, CANCELLED);
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_table_starts_preserves_cancelled_status_and_cleans_up() {
+        let dir = temp_dir("cancel-in-progress");
+        let path = dir.join("t.csv");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress_cancel = Arc::clone(&cancel);
+        let report: ProgressFn = Arc::new(move |_| {
+            progress_cancel.store(true, Ordering::Relaxed);
+        });
+
+        let err = run_export(
+            Arc::new(FakeDriver {
+                rows: 10,
+                fail_after: None,
+            }),
+            ExportRequest {
+                namespace: None,
+                tables: vec!["t".into()],
+                options: csv_options(),
+                output_path: path.clone(),
+            },
+            cancel,
+            report,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.0, CANCELLED);
+        assert!(!path.exists());
+        assert!(!part_path(&path).exists());
     }
 
     #[tokio::test]
