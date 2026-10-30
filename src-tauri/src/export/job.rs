@@ -337,6 +337,7 @@ mod tests {
     struct FakeDriver {
         rows: i64,
         fail_after: Option<i64>,
+        stream_started: Option<Arc<tokio::sync::Notify>>,
     }
 
     #[async_trait]
@@ -385,6 +386,10 @@ mod tests {
         ) -> Result<u64, AppError> {
             let mut batcher = RecordBatcher::new(tx, batch_size);
             batcher.send_columns(vec![Arc::from("id")]).await?;
+            if let Some(started) = &self.stream_started {
+                started.notify_one();
+                std::future::pending::<()>().await;
+            }
             for n in 0..self.rows {
                 if self.fail_after == Some(n) {
                     return Err(AppError::new("connection lost"));
@@ -442,6 +447,7 @@ mod tests {
             FakeDriver {
                 rows: 12_345,
                 fail_after: None,
+                stream_started: None,
             },
             &["big"],
             path.clone(),
@@ -464,6 +470,7 @@ mod tests {
             Arc::new(FakeDriver {
                 rows: 10,
                 fail_after: None,
+                stream_started: None,
             }),
             ExportRequest {
                 namespace: None,
@@ -494,6 +501,7 @@ mod tests {
             FakeDriver {
                 rows: 5_000,
                 fail_after: Some(2_500),
+                stream_started: None,
             },
             &["t"],
             path.clone(),
@@ -516,6 +524,7 @@ mod tests {
             Arc::new(FakeDriver {
                 rows: 10,
                 fail_after: None,
+                stream_started: None,
             }),
             ExportRequest {
                 namespace: None,
@@ -538,15 +547,12 @@ mod tests {
         let dir = temp_dir("cancel-in-progress");
         let path = dir.join("t.csv");
         let cancel = Arc::new(AtomicBool::new(false));
-        let progress_cancel = Arc::clone(&cancel);
-        let report: ProgressFn = Arc::new(move |_| {
-            progress_cancel.store(true, Ordering::Relaxed);
-        });
-
-        let err = run_export(
+        let started = Arc::new(tokio::sync::Notify::new());
+        let task = tokio::spawn(run_export(
             Arc::new(FakeDriver {
                 rows: 10,
                 fail_after: None,
+                stream_started: Some(Arc::clone(&started)),
             }),
             ExportRequest {
                 namespace: None,
@@ -554,11 +560,19 @@ mod tests {
                 options: csv_options(),
                 output_path: path.clone(),
             },
-            cancel,
-            report,
-        )
-        .await
-        .unwrap_err();
+            Arc::clone(&cancel),
+            no_progress(),
+        ));
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("producer did not start");
+        assert!(part_path(&path).exists());
+        cancel.store(true, Ordering::Relaxed);
+        let err = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("cancelled export did not finish")
+            .expect("export task panicked")
+            .unwrap_err();
 
         assert_eq!(err.0, CANCELLED);
         assert!(!path.exists());
@@ -573,6 +587,7 @@ mod tests {
             FakeDriver {
                 rows: 3,
                 fail_after: None,
+                stream_started: None,
             },
             &["users", "orders"],
             dir.clone(),
@@ -665,6 +680,7 @@ mod tests {
             Arc::new(FakeDriver {
                 rows: 3,
                 fail_after: None,
+                stream_started: None,
             }),
             None,
             "t",
