@@ -45,6 +45,11 @@ export function track(id: string, type: JobType, { connId, namespace }: Checkpoi
 /** Resolve once job `id` leaves "running", even if the modal that started it has closed. */
 export function whenJobDone(id: string) {
   return new Promise<boolean>((resolve) => {
+    const current = useBackupStore.getState().jobs.find((job) => job.id === id);
+    if (current && current.status !== "running") {
+      resolve(current.status === "completed");
+      return;
+    }
     const unsubscribe = useBackupStore.subscribe((s) => {
       const job = s.jobs.find((j) => j.id === id);
       if (job && job.status !== "running") {
