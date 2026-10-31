@@ -2,7 +2,7 @@ use crate::{
     error::AppError,
     model::{
         CatalogEntry, ColumnInfo, ForeignKeyInfo, IndexInfo, RefactorPreview, SchemaInfo,
-        TableInfo, TableSchemaInfo,
+        TableInfo, TableListing, TableSchemaInfo,
     },
     state::AppState,
 };
@@ -35,6 +35,18 @@ pub async fn list_tables(
     state
         .driver(&conn_id)?
         .list_tables_in(namespace.as_deref())
+        .await
+}
+/// Tables for the explorer, with a flag when the engine capped the list (Redis SCAN).
+#[tauri::command]
+pub async fn list_table_listing(
+    conn_id: String,
+    namespace: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<TableListing, AppError> {
+    state
+        .driver(&conn_id)?
+        .list_table_listing_in(namespace.as_deref())
         .await
 }
 #[tauri::command]

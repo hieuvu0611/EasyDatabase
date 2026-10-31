@@ -77,6 +77,12 @@ export interface TableInfo {
   name: string;
 }
 
+/** Tables plus whether the engine stopped listing early (Redis caps its key SCAN). */
+export interface TableListing {
+  tables: TableInfo[];
+  truncated: boolean;
+}
+
 export type CatalogKind = "table" | "view" | "collection";
 
 export interface CatalogEntry {

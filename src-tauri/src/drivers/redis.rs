@@ -6,11 +6,57 @@ mod cancellation;
 use crate::drivers::{Driver, ScriptOutcome};
 use crate::error::AppError;
 use crate::model::{
-    ColumnInfo, IndexInfo, QueryResult, RefactorPreview, SchemaInfo, TableInfo, TableSchemaInfo,
+    ColumnInfo, IndexInfo, QueryResult, RefactorPreview, SchemaInfo, TableInfo, TableListing,
+    TableSchemaInfo,
 };
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::Mutex;
+
+/// Keys shown in the explorer; larger keyspaces are reported as truncated.
+const EXPLORER_KEY_LIMIT: usize = 1_000;
+/// Keys schema compare will read. Comparing a partial keyspace would turn every unscanned
+/// key into a phantom ADD/DROP (and a `DEL` in the sync script), so compare refuses instead.
+const COMPARE_KEY_LIMIT: usize = 10_000;
+const SCAN_BATCH: &str = "500";
+
+struct KeyScan {
+    keys: Vec<String>,
+    truncated: bool,
+}
+
+/// Cursor `SCAN` (non-blocking) that stops after `limit` distinct keys. `truncated` is true
+/// only when keys remain unscanned, so a keyspace of exactly `limit` keys is complete.
+async fn scan_keys<C>(conn: &mut C, limit: usize) -> Result<KeyScan, AppError>
+where
+    C: ::redis::aio::ConnectionLike + Send,
+{
+    let mut keys = std::collections::BTreeSet::new();
+    let mut cursor = "0".to_string();
+    loop {
+        let (next_cursor, batch): (String, Vec<String>) = ::redis::cmd("SCAN")
+            .arg(&cursor)
+            .arg("COUNT")
+            .arg(SCAN_BATCH)
+            .query_async(conn)
+            .await
+            .map_err(|e| AppError::new(e.to_string()))?;
+        // SCAN may return a key more than once; the set keeps each key once.
+        keys.extend(batch);
+        cursor = next_cursor;
+        if cursor == "0" {
+            break;
+        }
+        if keys.len() >= limit {
+            break;
+        }
+    }
+    let truncated = cursor != "0" || keys.len() > limit;
+    Ok(KeyScan {
+        keys: keys.into_iter().take(limit).collect(),
+        truncated,
+    })
+}
 
 pub struct RedisConnection {
     connection: ::redis::aio::MultiplexedConnection,
@@ -227,31 +273,23 @@ impl Driver for RedisDriver {
     }
 
     async fn list_tables_in(&self, namespace: Option<&str>) -> Result<Vec<TableInfo>, AppError> {
+        Ok(self.list_table_listing_in(namespace).await?.tables)
+    }
+
+    async fn list_table_listing_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<TableListing, AppError> {
         let mut conn = self.get_connection(namespace).await?;
-        let mut keys = Vec::new();
-        let mut cursor = "0".to_string();
-
-        // Safe cursor SCAN to prevent blocking on production instances
-        loop {
-            let (next_cursor, batch): (String, Vec<String>) = ::redis::cmd("SCAN")
-                .arg(&cursor)
-                .arg("COUNT")
-                .arg("500")
-                .query_async(&mut *conn)
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
-
-            keys.extend(batch);
-            cursor = next_cursor;
-
-            if cursor == "0" || keys.len() >= 1000 {
-                break;
-            }
-        }
-
-        // Sort keys alphabetically
-        keys.sort();
-        Ok(keys.into_iter().map(|name| TableInfo { name }).collect())
+        let scan = scan_keys(&mut *conn, EXPLORER_KEY_LIMIT).await?;
+        Ok(TableListing {
+            tables: scan
+                .keys
+                .into_iter()
+                .map(|name| TableInfo { name })
+                .collect(),
+            truncated: scan.truncated,
+        })
     }
 
     async fn describe_table(&self, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
@@ -336,15 +374,16 @@ impl Driver for RedisDriver {
         &self,
         namespace: Option<&str>,
     ) -> Result<Vec<TableSchemaInfo>, AppError> {
-        let tables = self.list_tables_in(namespace).await?;
-        if tables.is_empty() {
-            return Ok(Vec::new());
-        }
         let mut conn = self.get_connection(namespace).await?;
-        let mut result = Vec::with_capacity(tables.len());
+        let scan = scan_keys(&mut *conn, COMPARE_KEY_LIMIT).await?;
+        if scan.truncated {
+            return Err(AppError::new(format!(
+                "Redis database has more than {COMPARE_KEY_LIMIT} keys; schema compare reads at most {COMPARE_KEY_LIMIT} keys so it cannot compare this keyspace safely"
+            )));
+        }
+        let mut result = Vec::with_capacity(scan.keys.len());
 
-        for t in tables {
-            let key = &t.name;
+        for key in &scan.keys {
             let key_type: String = ::redis::cmd("TYPE")
                 .arg(key)
                 .query_async(&mut *conn)
@@ -479,7 +518,7 @@ impl Driver for RedisDriver {
             };
 
             result.push(TableSchemaInfo {
-                table_name: t.name,
+                table_name: key.clone(),
                 columns,
                 indexes: Vec::new(),
                 foreign_keys: Vec::new(),
@@ -941,5 +980,74 @@ mod tests {
         assert_eq!(parse_db_index(Some("db3"), 2).unwrap(), 3);
         assert_eq!(parse_db_index(Some("DB15"), 2).unwrap(), 15);
         assert!(parse_db_index(Some("invalid"), 0).is_err());
+    }
+
+    /// Disposable Redis whose logical DB 15 may be flushed by the test.
+    async fn live_driver() -> RedisDriver {
+        let url = std::env::var("TOOLSQL_TEST_REDIS_URL").expect("TOOLSQL_TEST_REDIS_URL");
+        let client = ::redis::Client::open(url).expect("client");
+        let manager = RedisConnection::connect(&client).await.expect("connect");
+        RedisDriver::new(client, manager).await
+    }
+
+    async fn seed(driver: &RedisDriver, db: &str, count: usize) {
+        driver
+            .run_query_in(Some(db), "FLUSHDB")
+            .await
+            .expect("flush");
+        let mut conn = driver.get_connection(Some(db)).await.expect("conn");
+        for chunk in (0..count).collect::<Vec<_>>().chunks(500) {
+            let mut cmd = ::redis::cmd("MSET");
+            for i in chunk {
+                cmd.arg(format!("k{i}")).arg("v");
+            }
+            let _: () = cmd.query_async(&mut *conn).await.expect("mset");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable Redis in TOOLSQL_TEST_REDIS_URL (DB 15 is flushed)"]
+    async fn listing_reports_truncation_and_compare_refuses_partial_keyspace() {
+        let driver = live_driver().await;
+
+        seed(&driver, "15", EXPLORER_KEY_LIMIT).await;
+        let exact = driver
+            .list_table_listing_in(Some("15"))
+            .await
+            .expect("listing");
+        assert_eq!(exact.tables.len(), EXPLORER_KEY_LIMIT);
+        assert!(
+            !exact.truncated,
+            "a keyspace of exactly the limit is complete"
+        );
+
+        seed(&driver, "15", EXPLORER_KEY_LIMIT + 500).await;
+        let capped = driver
+            .list_table_listing_in(Some("15"))
+            .await
+            .expect("listing");
+        assert_eq!(capped.tables.len(), EXPLORER_KEY_LIMIT);
+        assert!(capped.truncated);
+        let schema = driver
+            .describe_schema_in(Some("15"))
+            .await
+            .expect("compare under limit");
+        assert_eq!(
+            schema.len(),
+            EXPLORER_KEY_LIMIT + 500,
+            "compare reads every key"
+        );
+
+        seed(&driver, "15", COMPARE_KEY_LIMIT + 1).await;
+        let err = match driver.describe_schema_in(Some("15")).await {
+            Ok(_) => panic!("compare must refuse a keyspace over the limit"),
+            Err(e) => e,
+        };
+        assert!(err.0.contains("more than"), "{}", err.0);
+
+        driver
+            .run_query_in(Some("15"), "FLUSHDB")
+            .await
+            .expect("cleanup");
     }
 }

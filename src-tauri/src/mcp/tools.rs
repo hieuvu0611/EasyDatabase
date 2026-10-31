@@ -951,12 +951,27 @@ async fn tool_list_tables(args: Value, state: &AppState) -> Result<String, Strin
     let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let tables = driver
-        .list_tables_in(namespace.as_deref())
+    let listing = driver
+        .list_table_listing_in(namespace.as_deref())
         .await
         .map_err(|e| e.0)?;
-    let names: Vec<&str> = tables.iter().map(|t| t.name.as_str()).collect();
-    Ok(serde_json::to_string(&names).unwrap_or_default())
+    Ok(table_listing_json(&listing))
+}
+
+/// The plain name array, or an object with a note when the engine capped the list so the
+/// caller does not treat a partial list as complete.
+fn table_listing_json(listing: &crate::model::TableListing) -> String {
+    let names: Vec<&str> = listing.tables.iter().map(|t| t.name.as_str()).collect();
+    let value = if listing.truncated {
+        json!({
+            "tables": names,
+            "truncated": true,
+            "note": format!("Only the first {} names are listed; more exist.", names.len()),
+        })
+    } else {
+        json!(names)
+    };
+    value.to_string()
 }
 
 async fn tool_describe_table(args: Value, state: &AppState) -> Result<String, String> {
@@ -1694,6 +1709,22 @@ fn render_query_result(result: &QueryResult, max_rows: usize) -> Result<String, 
 mod tests {
     use super::*;
 
+    #[test]
+    fn table_listing_json_flags_truncated_lists_only() {
+        use crate::model::{TableInfo, TableListing};
+        let full = TableListing {
+            tables: vec![TableInfo { name: "a".into() }],
+            truncated: false,
+        };
+        assert_eq!(table_listing_json(&full), r#"["a"]"#);
+        let partial = TableListing {
+            tables: vec![TableInfo { name: "a".into() }],
+            truncated: true,
+        };
+        let value: Value = serde_json::from_str(&table_listing_json(&partial)).unwrap();
+        assert_eq!(value["tables"], json!(["a"]));
+        assert_eq!(value["truncated"], json!(true));
+    }
     #[test]
     fn static_write_permissions_fail_closed_and_allow_only_all_enabled() {
         let mut settings = crate::commands::settings::Settings::default();

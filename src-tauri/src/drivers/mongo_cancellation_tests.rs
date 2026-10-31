@@ -171,3 +171,65 @@ async fn stop_interrupts_find_without_affecting_other_sessions() {
     );
     client.database(&db).drop().await.expect("cleanup");
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable MongoDB in TOOLSQL_TEST_MONGO_URI"]
+async fn refactor_renames_field_and_collection_on_both_paths() {
+    let uri = std::env::var("TOOLSQL_TEST_MONGO_URI").expect("test MongoDB URI");
+    let options = crate::db::mongo_options(&uri).await.expect("options");
+    let client = mongodb::Client::with_options(options.clone()).expect("client");
+    let db = format!("ed_refactor_{}", uuid::Uuid::new_v4().simple());
+    let driver = MongoDriver::with_cancellation_options(client.clone(), db.clone(), options);
+    client
+        .database(&db)
+        .collection::<Document>("audit.logs")
+        .insert_one(doc! { "old": 1 })
+        .await
+        .expect("seed");
+
+    let field = driver
+        .get_refactor_preview("audit.logs", Some("old"), "new")
+        .await
+        .expect("field preview");
+    driver
+        .execute_schema_script_in(Some(&db), &field.generated_ddl)
+        .await
+        .expect("field rename");
+    let renamed = client
+        .database(&db)
+        .collection::<Document>("audit.logs")
+        .find_one(doc! {})
+        .await
+        .expect("find")
+        .expect("document");
+    assert_eq!(renamed.get_i32("new").expect("renamed field"), 1);
+    assert!(renamed.get("old").is_none());
+
+    let coll = driver
+        .get_refactor_preview("audit.logs", None, "audit.archive")
+        .await
+        .expect("collection preview");
+    driver
+        .execute_schema_script_in(Some(&db), &coll.generated_ddl)
+        .await
+        .expect("collection rename");
+
+    let (_sender, receiver) = tokio::sync::watch::channel(false);
+    driver
+        .run_cancellable_query_in(
+            Some(&db),
+            r#"db.getCollection("audit.archive").renameCollection("final")"#,
+            false,
+            receiver,
+            Arc::new(|error| panic!("{error}")),
+        )
+        .await
+        .expect("cancellable rename");
+    let names = client
+        .database(&db)
+        .list_collection_names()
+        .await
+        .expect("list collections");
+    assert_eq!(names, vec!["final".to_string()]);
+    client.database(&db).drop().await.expect("cleanup");
+}

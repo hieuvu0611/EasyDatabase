@@ -36,7 +36,7 @@ interface Props {
 
 export function ExplorerConnectionNode({ conn, baseDepth, state, actions, onDismissError }: Props) {
   const { t } = useTranslation();
-  const { isActive, isOpen, isBusy, error, isLoadingChildren, databases, tables, openDbs, dbBusy, activeObjectId } = state;
+  const { isActive, isOpen, isBusy, error, isLoadingChildren, databases, tables, truncatedKeys, openDbs, dbBusy, activeObjectId } = state;
   const env = conn.advanced?.environment_tag ?? "development";
   const menu = useMemo(() => buildConnectionMenu(conn, isActive, actions, t), [conn, isActive, actions, t]);
   const hasDbLevel = hasDatabaseLevel(conn.db_type);
@@ -49,6 +49,15 @@ export function ExplorerConnectionNode({ conn, baseDepth, state, actions, onDism
     (tables[key]?.length ?? 0) === 0 ? (
       <ChildNote depth={depth}>{t(emptyTableKey)}</ChildNote>
     ) : (
+      <>
+        {renderTableRows(key, depth, db)}
+        {truncatedKeys.has(key) && (
+          <ChildNote depth={depth}>{t("exListTruncated").replace("{count}", String(tables[key]!.length))}</ChildNote>
+        )}
+      </>
+    );
+
+  const renderTableRows = (key: string, depth: number, db?: string) =>
       tables[key]!.map((tbl) => {
         const objId = db ? `${conn.id}:${db}:${tbl.name}` : `${conn.id}:${tbl.name}`;
         return (
@@ -64,8 +73,7 @@ export function ExplorerConnectionNode({ conn, baseDepth, state, actions, onDism
             actions={actions}
           />
         );
-      })
-    );
+      });
 
   const loading = <ChildNote depth={baseDepth + 1}><Spinner size={14} /> {t("exLoadingChildren")}</ChildNote>;
 

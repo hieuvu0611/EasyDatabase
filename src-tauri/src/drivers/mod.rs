@@ -26,7 +26,7 @@ use crate::error::AppError;
 use crate::model::{
     BatchEditInput, CatalogEntry, ColumnInfo, ConnectionConfig, DeleteDocumentInput,
     DeleteRowInput, ForeignKeyInfo, IndexInfo, InsertDocumentInput, InsertRowInput, QueryResult,
-    RefactorPreview, ReplaceDocumentInput, SchemaInfo, TableInfo, TableSchemaInfo,
+    RefactorPreview, ReplaceDocumentInput, SchemaInfo, TableInfo, TableListing, TableSchemaInfo,
     UpdateDocumentInput, UpdateRowInput,
 };
 
@@ -337,6 +337,18 @@ pub trait Driver: Send + Sync {
 
     async fn list_tables_in(&self, _namespace: Option<&str>) -> Result<Vec<TableInfo>, AppError> {
         self.list_tables().await
+    }
+
+    /// Like `list_tables_in`, but says whether the list was cut short. Engines that always
+    /// return every table keep this default.
+    async fn list_table_listing_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<TableListing, AppError> {
+        Ok(TableListing {
+            tables: self.list_tables_in(namespace).await?,
+            truncated: false,
+        })
     }
 
     async fn describe_table_in(
@@ -1310,6 +1322,19 @@ fn append_query_param(url: &str, key: &str, value: &str) -> String {
     format!("{}{}{}={}", url, separator, key, percent_encode(value))
 }
 
+/// This build's Redis client has no TLS support, so a connection that asks for TLS must fail
+/// instead of silently falling back to plaintext `redis://`.
+fn ensure_redis_tls_supported(config: &ConnectionConfig) -> Result<(), AppError> {
+    let wants_tls = config.ssl.as_ref().is_some_and(|ssl| ssl.enabled)
+        || config.connection_string.starts_with("rediss://");
+    if wants_tls {
+        return Err(AppError::new(
+            "TLS (rediss://) is not supported for Redis connections yet",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether connection setup consumes the configured URI instead of only its fields.
 pub(crate) fn uses_connection_string(engine: &str) -> bool {
     !matches!(engine, "postgres" | "mysql")
@@ -1523,6 +1548,7 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppEr
             )))
         }
         "redis" => {
+            ensure_redis_tls_supported(config)?;
             let conn_url = if config.connection_string.is_empty()
                 || (!config.connection_string.starts_with("redis://")
                     && !config.connection_string.starts_with("rediss://"))
@@ -1572,6 +1598,31 @@ mod tests {
 
     struct HiddenTableDriver;
 
+    #[test]
+    fn redis_tls_requests_are_refused_instead_of_downgraded() {
+        let plain = ConnectionConfig {
+            db_type: "redis".into(),
+            ..Default::default()
+        };
+        assert!(ensure_redis_tls_supported(&plain).is_ok());
+        let by_uri = ConnectionConfig {
+            connection_string: "rediss://cache:6380/0".into(),
+            ..plain.clone()
+        };
+        assert!(ensure_redis_tls_supported(&by_uri).is_err());
+        let by_flag = ConnectionConfig {
+            ssl: Some(crate::model::SslConfig {
+                enabled: true,
+                mode: "require".into(),
+                ca_cert_path: None,
+                client_cert_path: None,
+                client_key_path: None,
+                skip_verify: false,
+            }),
+            ..plain
+        };
+        assert!(ensure_redis_tls_supported(&by_flag).is_err());
+    }
     #[async_trait]
     impl Driver for HiddenTableDriver {
         async fn ping(&self) -> Result<(), AppError> {

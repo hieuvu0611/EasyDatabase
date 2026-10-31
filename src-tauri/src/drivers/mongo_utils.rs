@@ -124,6 +124,11 @@ pub enum MqlOp {
     DropCollection {
         collection: String,
     },
+    /// Rename a collection within the same database.
+    RenameCollection {
+        collection: String,
+        new_name: String,
+    },
     UpdateOne {
         collection: String,
         filter: Document,
@@ -152,6 +157,41 @@ pub enum MqlOp {
         collection: String,
         name: String,
     },
+}
+
+fn json_string(value: &str) -> String {
+    serde_json::Value::String(value.to_string()).to_string()
+}
+
+/// MQL for renaming a field (`column`) or the whole collection. Names are JSON-escaped so the
+/// statement round-trips through `parse_mql` whatever characters they contain.
+#[must_use]
+pub fn refactor_mql(collection: &str, column: Option<&str>, new_name: &str) -> String {
+    let coll = json_string(collection);
+    match column {
+        Some(field) => {
+            let mut rename = serde_json::Map::new();
+            rename.insert(
+                field.to_string(),
+                serde_json::Value::String(new_name.to_string()),
+            );
+            let update = serde_json::json!({ "$rename": rename });
+            format!("db.getCollection({coll}).updateMany({{}}, {update})")
+        }
+        None => format!(
+            "db.getCollection({coll}).renameCollection({})",
+            json_string(new_name)
+        ),
+    }
+}
+
+/// Admin command that renames `collection` to `new_name` inside `database`.
+#[must_use]
+pub fn rename_collection_command(database: &str, collection: &str, new_name: &str) -> Document {
+    let mut cmd = Document::new();
+    cmd.insert("renameCollection", format!("{database}.{collection}"));
+    cmd.insert("to", format!("{database}.{new_name}"));
+    cmd
 }
 
 /// Extract the contents of a balanced `(...)` that `s` starts with.
@@ -443,6 +483,23 @@ pub fn parse_mql(input: &str) -> Result<MqlOp, AppError> {
                 unique,
             })
         }
+        "renameCollection" => {
+            if calls.len() > 1 {
+                return Err(unsupported());
+            }
+            let new_name: String = serde_json::from_str(first.args.trim()).map_err(|e| {
+                AppError::new(format!(
+                    "renameCollection expects a double-quoted collection name string: {e}"
+                ))
+            })?;
+            if new_name.trim().is_empty() {
+                return Err(AppError::new("New collection name cannot be empty"));
+            }
+            Ok(MqlOp::RenameCollection {
+                collection,
+                new_name,
+            })
+        }
         "dropIndex" => {
             if calls.len() > 1 {
                 return Err(unsupported());
@@ -630,6 +687,60 @@ mod tests {
             }
             _ => panic!("expected Count"),
         }
+    }
+
+    #[test]
+    fn parses_rename_collection_with_escaped_names() {
+        let op = parse_mql(r#"db.getCollection("audit.logs").renameCollection("audit \"old\"");"#)
+            .expect("parse failed");
+        match op {
+            MqlOp::RenameCollection {
+                collection,
+                new_name,
+            } => {
+                assert_eq!(collection, "audit.logs");
+                assert_eq!(new_name, "audit \"old\"");
+            }
+            _ => panic!("expected RenameCollection"),
+        }
+        assert!(parse_mql(r#"db.users.renameCollection(people)"#).is_err());
+        assert!(parse_mql(r#"db.users.renameCollection("")"#).is_err());
+    }
+
+    #[test]
+    fn refactor_mql_round_trips_through_parser() {
+        let field = parse_mql(&refactor_mql(
+            "audit.logs",
+            Some("old \"name\""),
+            "new.name",
+        ))
+        .expect("field rename must parse");
+        match field {
+            MqlOp::UpdateMany {
+                collection,
+                filter,
+                update,
+            } => {
+                assert_eq!(collection, "audit.logs");
+                assert!(filter.is_empty());
+                let rename = update.get_document("$rename").unwrap();
+                assert_eq!(rename.get_str("old \"name\"").unwrap(), "new.name");
+            }
+            _ => panic!("expected UpdateMany"),
+        }
+        let coll = parse_mql(&refactor_mql("users", None, "people")).expect("rename must parse");
+        assert!(matches!(
+            coll,
+            MqlOp::RenameCollection { ref collection, ref new_name }
+                if collection == "users" && new_name == "people"
+        ));
+    }
+
+    #[test]
+    fn rename_collection_command_targets_same_database() {
+        let cmd = rename_collection_command("app", "users", "people");
+        assert_eq!(cmd.get_str("renameCollection").unwrap(), "app.users");
+        assert_eq!(cmd.get_str("to").unwrap(), "app.people");
     }
 
     #[test]

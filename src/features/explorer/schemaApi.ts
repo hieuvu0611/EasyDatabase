@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { TableInfo, ColumnInfo, ForeignKeyInfo, SchemaInfo, IndexInfo, CatalogEntry, QueryResult } from "../../shared/types";
+import type { TableInfo, TableListing, ColumnInfo, ForeignKeyInfo, SchemaInfo, IndexInfo, CatalogEntry, QueryResult } from "../../shared/types";
 
 export const listDatabases = (connId: string) =>
   invoke<string[]>("list_databases", { connId });
@@ -61,6 +61,10 @@ export const listSchemas = (connId: string, namespace?: string) =>
 
 export const listTables = (connId: string, namespace?: string) =>
   invoke<TableInfo[]>("list_tables", { connId, ...(namespace ? { namespace } : {}) });
+
+/** Explorer listing: same tables as `listTables`, plus whether the engine capped the list. */
+export const listTableListing = (connId: string, namespace?: string) =>
+  invoke<TableListing>("list_table_listing", { connId, ...(namespace ? { namespace } : {}) });
 
 export const listCatalog = (connId: string) =>
   invoke<CatalogEntry[]>("list_catalog", { connId });
