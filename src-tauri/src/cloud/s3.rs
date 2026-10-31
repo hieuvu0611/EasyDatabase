@@ -290,6 +290,87 @@ mod tests {
     use super::*;
     use object_store::memory::InMemory;
 
+    #[derive(Debug)]
+    struct AbortProbe {
+        active: Arc<std::sync::atomic::AtomicBool>,
+        called: Arc<std::sync::atomic::AtomicBool>,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl MultipartUpload for AbortProbe {
+        fn put_part(&mut self, _data: object_store::PutPayload) -> object_store::UploadPart {
+            unreachable!("test starts the in-flight part separately")
+        }
+
+        async fn complete(&mut self) -> object_store::Result<object_store::PutResult> {
+            unreachable!("test exercises abort only")
+        }
+
+        async fn abort(&mut self) -> object_store::Result<()> {
+            assert!(!self.active.load(std::sync::atomic::Ordering::SeqCst));
+            self.called.store(true, std::sync::atomic::Ordering::SeqCst);
+            if self.fail {
+                Err(object_store::Error::Generic {
+                    store: "test",
+                    source: Box::new(std::io::Error::other("abort refused")),
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn abort_stops_inflight_parts_and_preserves_cleanup_and_transfer_errors() {
+        struct ActivePart(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ActivePart {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut upload = AbortProbe {
+            active: active.clone(),
+            called: called.clone(),
+            fail: true,
+        };
+        let mut parts = tokio::task::JoinSet::new();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let part_active = active.clone();
+        parts.spawn(async move {
+            part_active.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _guard = ActivePart(part_active);
+            started.send(()).unwrap();
+            std::future::pending::<object_store::Result<()>>().await
+        });
+        ready.await.unwrap();
+        let result =
+            abort_upload(&mut upload, &mut parts, Some(AppError::new("part failed"))).await;
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("part failed"));
+        assert!(message.contains("failed to abort multipart upload"));
+        assert!(message.contains("abort refused"));
+        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(parts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn abort_failure_is_not_reported_as_successful_cancellation() {
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut upload = AbortProbe {
+            active,
+            called: called.clone(),
+            fail: true,
+        };
+        let result = abort_upload(&mut upload, &mut tokio::task::JoinSet::new(), None).await;
+        assert!(result.unwrap_err().to_string().contains("abort refused"));
+        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
     #[tokio::test]
     async fn uploads_lists_downloads_and_deletes_round_trip() {
         let store = InMemory::new();
