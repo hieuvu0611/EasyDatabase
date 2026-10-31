@@ -1,30 +1,101 @@
 use async_trait::async_trait;
 
+#[path = "redis_cancellation.rs"]
+mod cancellation;
+
 use crate::drivers::{Driver, ScriptOutcome};
 use crate::error::AppError;
 use crate::model::{
     ColumnInfo, IndexInfo, QueryResult, RefactorPreview, SchemaInfo, TableInfo, TableSchemaInfo,
 };
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::Mutex;
+
+pub struct RedisConnection {
+    connection: ::redis::aio::MultiplexedConnection,
+    // Aborting the driver drops its socket even when a blocking command is in flight.
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RedisConnection {
+    pub async fn connect(client: &::redis::Client) -> ::redis::RedisResult<Self> {
+        let (connection, driver) = client.create_multiplexed_tokio_connection().await?;
+        Ok(Self {
+            connection,
+            task: tokio::spawn(driver),
+        })
+    }
+}
+
+impl Drop for RedisConnection {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl ::redis::aio::ConnectionLike for RedisConnection {
+    fn req_packed_command<'a>(
+        &'a mut self,
+        cmd: &'a ::redis::Cmd,
+    ) -> ::redis::RedisFuture<'a, ::redis::Value> {
+        self.connection.req_packed_command(cmd)
+    }
+
+    fn req_packed_commands<'a>(
+        &'a mut self,
+        cmd: &'a ::redis::Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> ::redis::RedisFuture<'a, Vec<::redis::Value>> {
+        self.connection.req_packed_commands(cmd, offset, count)
+    }
+
+    fn get_db(&self) -> i64 {
+        self.connection.get_db()
+    }
+}
 
 pub struct RedisDriver {
     #[allow(dead_code)]
     pub client: ::redis::Client,
-    pub manager: Mutex<::redis::aio::ConnectionManager>,
+    pub manager: Mutex<RedisConnection>,
     pub db_index: std::sync::RwLock<u32>,
     pub current_conn_db: AtomicU32,
+    cancellation_identity: std::sync::RwLock<Result<(u64, String, String), String>>,
+    cancellation_quarantined: AtomicBool,
 }
 
 impl RedisDriver {
-    pub fn new(client: ::redis::Client, manager: ::redis::aio::ConnectionManager) -> Self {
+    pub async fn new(client: ::redis::Client, mut manager: RedisConnection) -> Self {
+        let cancellation_identity = Self::identify_connection(&mut manager).await;
         Self {
             client,
             manager: Mutex::new(manager),
             db_index: std::sync::RwLock::new(0),
             current_conn_db: AtomicU32::new(0),
+            cancellation_identity: std::sync::RwLock::new(cancellation_identity),
+            cancellation_quarantined: AtomicBool::new(false),
         }
+    }
+
+    async fn identify_connection(
+        manager: &mut RedisConnection,
+    ) -> Result<(u64, String, String), String> {
+        let identity = match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            cancellation::identify(manager),
+        )
+        .await
+        {
+            Ok(Ok(identity)) => Ok(identity),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("Timed out identifying the Redis client".to_string()),
+        };
+        if let Err(error) = &identity {
+            eprintln!("Redis query cancellation is unavailable: {error}");
+        }
+        identity
     }
 
     #[allow(clippy::unwrap_used)]
@@ -36,18 +107,56 @@ impl RedisDriver {
     async fn get_connection(
         &self,
         namespace: Option<&str>,
-    ) -> Result<tokio::sync::MutexGuard<'_, ::redis::aio::ConnectionManager>, AppError> {
+    ) -> Result<tokio::sync::MutexGuard<'_, RedisConnection>, AppError> {
+        self.ensure_not_quarantined()?;
         let db = self.resolve_db_index(namespace)?;
         let mut manager = self.manager.lock().await;
+        self.ensure_not_quarantined()?;
+        self.reconnect_if_closed(&mut manager).await?;
+        self.select_database(&mut manager, db).await?;
+        Ok(manager)
+    }
+
+    async fn reconnect_if_closed(&self, manager: &mut RedisConnection) -> Result<(), AppError> {
+        if manager.task.is_finished() {
+            let mut replacement = RedisConnection::connect(&self.client)
+                .await
+                .map_err(|error| AppError::new(format!("Cannot reconnect to Redis: {error}")))?;
+            let identity = Self::identify_connection(&mut replacement).await;
+            let db = u32::try_from(self.client.get_connection_info().redis.db)
+                .map_err(|error| AppError::new(format!("Invalid Redis database index: {error}")))?;
+            let mut stored_identity = self
+                .cancellation_identity
+                .write()
+                .map_err(|_| AppError::new("Redis cancellation identity lock is poisoned"))?;
+            *manager = replacement;
+            *stored_identity = identity;
+            self.current_conn_db.store(db, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn ensure_not_quarantined(&self) -> Result<(), AppError> {
+        if self.cancellation_quarantined.load(Ordering::Acquire) {
+            return Err(AppError::new("Redis connection cannot be safely reused after an uncertain stop request. Disconnect and reconnect."));
+        }
+        Ok(())
+    }
+
+    async fn select_database(
+        &self,
+        manager: &mut RedisConnection,
+        db: u32,
+    ) -> Result<(), AppError> {
         if self.current_conn_db.load(Ordering::Relaxed) != db {
             let _: () = ::redis::cmd("SELECT")
                 .arg(db)
-                .query_async(&mut *manager)
+                .query_async(manager)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
             self.current_conn_db.store(db, Ordering::Relaxed);
         }
-        Ok(manager)
+        Ok(())
     }
 }
 
@@ -69,6 +178,24 @@ fn parse_db_index(namespace: Option<&str>, fallback: u32) -> Result<u32, AppErro
 
 #[async_trait]
 impl Driver for RedisDriver {
+    fn supports_query_cancellation(&self, sql: &str, _read_only: bool) -> bool {
+        self.cancellation_identity
+            .read()
+            .is_ok_and(|identity| identity.is_ok())
+            && !self.cancellation_quarantined.load(Ordering::Acquire)
+            && cancellation::supports(sql)
+    }
+
+    async fn run_cancellable_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+        _read_only: bool,
+        cancel: tokio::sync::watch::Receiver<bool>,
+        report_error: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<QueryResult, AppError> {
+        cancellation::run(self, namespace, sql, cancel, report_error).await
+    }
     fn supports_mcp_write_approval(&self) -> bool {
         true
     }
@@ -465,10 +592,36 @@ impl Driver for RedisDriver {
             cmd.arg(arg);
         }
 
+        let renames_client = args[0].eq_ignore_ascii_case("CLIENT")
+            && args
+                .get(1)
+                .is_some_and(|arg| arg.eq_ignore_ascii_case("SETNAME"));
+        let previous_identity = if renames_client {
+            let mut identity = self
+                .cancellation_identity
+                .write()
+                .map_err(|_| AppError::new("Redis cancellation identity lock is poisoned"))?;
+            Some(std::mem::replace(
+                &mut *identity,
+                Err("Redis client name may have changed; reconnect to enable Stop".into()),
+            ))
+        } else {
+            None
+        };
         let res_val: ::redis::Value = cmd
             .query_async(&mut *conn)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
+
+        if let (Some(Ok((id, run_id, _))), ::redis::Value::Okay, Some(name)) =
+            (previous_identity, &res_val, args.get(2))
+        {
+            *self
+                .cancellation_identity
+                .write()
+                .map_err(|_| AppError::new("Redis cancellation identity lock is poisoned"))? =
+                Ok((id, run_id, name.clone()));
+        }
 
         if args[0].eq_ignore_ascii_case("SELECT") {
             if let Some(Ok(db_idx)) = args.get(1).map(|s| s.parse::<u32>()) {

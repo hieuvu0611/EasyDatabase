@@ -10,6 +10,7 @@ mod error;
 mod export;
 mod mcp;
 mod model;
+mod query_cancellation;
 mod state;
 
 use state::AppState;
@@ -84,6 +85,8 @@ pub fn run() {
             commands::compare_sync::generate_data_sync_script,
             commands::compare_sync::execute_sync_sql,
             commands::query::run_query,
+            commands::query::run_console_query,
+            commands::query::cancel_console_query,
             commands::query::run_read_only_query,
             commands::query::explain_query,
             commands::query::count_rows,

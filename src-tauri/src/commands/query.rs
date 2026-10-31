@@ -6,7 +6,93 @@ use crate::{
     },
     state::AppState,
 };
-use tauri::State;
+use tauri::{Emitter, State};
+
+#[derive(Clone, serde::Serialize)]
+struct QueryCancellationError {
+    request_id: String,
+    message: String,
+}
+
+#[tauri::command]
+pub async fn run_console_query(
+    conn_id: String,
+    sql: String,
+    namespace: Option<String>,
+    request_id: String,
+    read_only: bool,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+) -> Result<QueryResult, AppError> {
+    if read_only || state.is_read_only(&conn_id) {
+        let engine = state.db_type(&conn_id)?;
+        if !crate::drivers::is_read_only_query(&engine, &sql) {
+            return Err(AppError::new(if read_only {
+                "Statement is not read-only. Use the write tool for INSERT/UPDATE/DELETE/DDL."
+            } else {
+                "Database connection is in Read-Only mode. Modify/Delete operations are blocked."
+            }));
+        }
+    }
+    let driver = state.driver(&conn_id)?;
+    if !driver.supports_query_cancellation(&sql, read_only) {
+        return run_console_without_cancellation(
+            driver.as_ref(),
+            namespace.as_deref(),
+            &sql,
+            read_only,
+        )
+        .await;
+    }
+    let (registration, cancel, sender) = state.query_cancellations.register(&request_id)?;
+    window
+        .emit("console-query-ready", &request_id)
+        .map_err(|error| {
+            AppError::new(format!("Failed to register query cancellation: {error}"))
+        })?;
+    let report_error = std::sync::Arc::new(move |message| {
+        if let Err(error) = window.emit(
+            "console-query-cancel-error",
+            QueryCancellationError {
+                request_id: request_id.clone(),
+                message,
+            },
+        ) {
+            eprintln!("Failed to report query cancellation error: {error}");
+        }
+    });
+    crate::query_cancellation::run_managed(registration, sender, async move {
+        driver
+            .run_cancellable_query_in(namespace.as_deref(), &sql, read_only, cancel, report_error)
+            .await
+    })
+    .await
+}
+
+pub(crate) async fn run_console_without_cancellation(
+    driver: &dyn crate::drivers::Driver,
+    namespace: Option<&str>,
+    sql: &str,
+    read_only: bool,
+) -> Result<QueryResult, AppError> {
+    if read_only {
+        driver.run_read_only_query_in(namespace, sql).await
+    } else {
+        driver.run_query_in(namespace, sql).await
+    }
+}
+
+#[tauri::command]
+pub fn cancel_console_query(
+    request_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    if state.query_cancellations.cancel(&request_id) {
+        Ok(())
+    } else {
+        Err(AppError::new("Query is no longer running"))
+    }
+}
 
 #[tauri::command]
 pub async fn run_query(

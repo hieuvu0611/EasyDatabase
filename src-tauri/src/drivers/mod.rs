@@ -64,6 +64,22 @@ pub trait Driver: Send + Sync {
     /// Total rows (SQL) / documents (Mongo) in a table or collection.
     async fn count_rows(&self, table: &str) -> Result<u64, AppError>;
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError>;
+    /// Whether this driver can interrupt an active console query on the server.
+    fn supports_query_cancellation(&self, _sql: &str, _read_only: bool) -> bool {
+        false
+    }
+    async fn run_cancellable_query_in(
+        &self,
+        _namespace: Option<&str>,
+        _sql: &str,
+        _read_only: bool,
+        _cancel: tokio::sync::watch::Receiver<bool>,
+        _report_error: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<QueryResult, AppError> {
+        Err(AppError::new(
+            "Query cancellation is not supported by this driver",
+        ))
+    }
     /// Execute schema changes with engine-specific atomicity and error reporting.
     async fn execute_schema_script_in(
         &self,
@@ -1496,11 +1512,10 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppEr
             };
             let client =
                 ::redis::Client::open(conn_url).map_err(|e| AppError::new(e.to_string()))?;
-            let manager = client
-                .get_connection_manager()
+            let manager = redis::RedisConnection::connect(&client)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
-            let driver = Arc::new(redis::RedisDriver::new(client, manager));
+            let driver = Arc::new(redis::RedisDriver::new(client, manager).await);
             if !config.database.is_empty() {
                 let _ = driver.set_database(&config.database).await;
             }
@@ -1895,6 +1910,28 @@ mod tests {
             .run_read_only_query_in(Some("analytics"), "SELECT 1")
             .await
             .unwrap();
+        assert!(driver
+            .read_only_called
+            .load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!driver
+            .write_called
+            .load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn noncancellable_console_read_preserves_the_read_only_driver_path() {
+        let driver = ReadOnlyTrackingDriver {
+            read_only_called: std::sync::atomic::AtomicBool::new(false),
+            write_called: std::sync::atomic::AtomicBool::new(false),
+        };
+        crate::commands::query::run_console_without_cancellation(
+            &driver,
+            Some("analytics"),
+            "SELECT 1",
+            true,
+        )
+        .await
+        .unwrap();
         assert!(driver
             .read_only_called
             .load(std::sync::atomic::Ordering::Relaxed));

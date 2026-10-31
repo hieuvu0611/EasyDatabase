@@ -22,6 +22,7 @@ pub struct AppState {
     export_jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// Previewed agent change sets awaiting approval, keyed by single-use token.
     change_sets: Arc<Mutex<HashMap<String, StoredChangeSet>>>,
+    pub(crate) query_cancellations: crate::query_cancellation::QueryCancellations,
     pub(crate) mcp_approvals: Arc<crate::mcp::approval::Approvals>,
 }
 
@@ -31,6 +32,7 @@ impl AppState {
             connections: Arc::new(Mutex::new(HashMap::new())),
             export_jobs: Arc::new(Mutex::new(HashMap::new())),
             change_sets: Arc::new(Mutex::new(HashMap::new())),
+            query_cancellations: crate::query_cancellation::QueryCancellations::default(),
             mcp_approvals: Arc::new(crate::mcp::approval::Approvals::default()),
         }
     }

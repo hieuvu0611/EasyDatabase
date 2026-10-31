@@ -613,6 +613,7 @@ export const translations = {
 
     // SQL Console
     runQueryBtn: "Run",
+    sqlStopQuery: "Stop query",
     runAllBtn: "Run All",
     messagesTab: "Messages",
     resultsTab: "Results",
@@ -1746,6 +1747,7 @@ export const translations = {
 
     // SQL Console
     runQueryBtn: "Chạy",
+    sqlStopQuery: "Dừng truy vấn",
     runAllBtn: "Chạy tất cả",
     messagesTab: "Nhật ký lệnh",
     resultsTab: "Kết quả",
