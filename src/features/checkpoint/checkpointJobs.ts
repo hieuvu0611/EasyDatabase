@@ -1,5 +1,5 @@
 import { join } from "@tauri-apps/api/path";
-import { useBackupStore, type JobType } from "../../stores/backupStore";
+import { useBackupStore, type JobStatus, type JobType } from "../../stores/backupStore";
 import { startDatabaseBackup, startDatabaseRestore } from "../explorer/backupApi";
 import { startS3Backup, startS3Restore } from "../cloud/s3Jobs";
 import { addCheckpoint, linkCheckpoint } from "./checkpointApi";
@@ -43,21 +43,25 @@ export function track(id: string, type: JobType, { connId, namespace }: Checkpoi
 }
 
 /** Resolve once job `id` leaves "running", even if the modal that started it has closed. */
-export function whenJobDone(id: string) {
-  return new Promise<boolean>((resolve) => {
+export function whenJobStatus(id: string) {
+  return new Promise<Exclude<JobStatus, "running">>((resolve) => {
     const current = useBackupStore.getState().jobs.find((job) => job.id === id);
     if (current && current.status !== "running") {
-      resolve(current.status === "completed");
+      resolve(current.status);
       return;
     }
     const unsubscribe = useBackupStore.subscribe((s) => {
       const job = s.jobs.find((j) => j.id === id);
       if (job && job.status !== "running") {
         unsubscribe();
-        resolve(job.status === "completed");
+        resolve(job.status);
       }
     });
   });
+}
+
+export async function whenJobDone(id: string) {
+  return (await whenJobStatus(id)) === "completed";
 }
 
 /** Run a regular backup job, then record it as a named version when it completes. */
@@ -75,7 +79,7 @@ export async function startCheckpointBackup(target: CheckpointTarget, version: {
 /** S3 variant of `startCheckpointBackup`: same record, plus the object key. */
 export async function startCheckpointS3Backup(target: CheckpointTarget, version: { name: string; note: string; fileName: string }) {
   const uploaded = await startS3Backup(target, version.fileName);
-  if (!uploaded) return false;
+  if (!uploaded || "status" in uploaded) return false;
   await addCheckpoint({
     connId: target.connId,
     namespace: target.namespace,
