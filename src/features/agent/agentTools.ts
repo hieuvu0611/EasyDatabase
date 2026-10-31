@@ -226,7 +226,8 @@ function resolveToolNamespace(call: AgentToolCall): string | undefined {
  * The current UI selection and model-supplied ids are never used to pick a connection.
  */
 export async function executeAgentToolCall(
-  call: AgentToolCall
+  call: AgentToolCall,
+  runRead: typeof runReadOnlyQuery = runReadOnlyQuery,
 ): Promise<AgentToolExecutionOutcome> {
   const args = call.arguments ?? {};
   const targetError = resolveTargetError(call);
@@ -338,8 +339,8 @@ export async function executeAgentToolCall(
         assertNotBlocked(sql);
         const started = performance.now();
         const res = await (namespace
-          ? runReadOnlyQuery(connId, sql, namespace)
-          : runReadOnlyQuery(connId, sql));
+          ? runRead(connId, sql, namespace)
+          : runRead(connId, sql));
         const durationMs = Math.round(performance.now() - started);
         const allRows = res.rows ?? [];
         const uiRows = allRows.slice(0, 50).map((r) => [...r]);

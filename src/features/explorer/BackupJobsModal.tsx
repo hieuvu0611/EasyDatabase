@@ -50,7 +50,7 @@ export function BackupJobsModal({ onClose }: Props) {
           error={kind === "restore" && job.status === "cancelled" ? [t("restoreCancelledWarning"), job.error].filter(Boolean).join(" ") : job.error}
         />
         {kind === "export" && <ExportJobDetails job={job} />}
-        {(kind === "backup" || kind === "restore") && <BackupCancelAction job={job} />}
+        {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction job={job} />}
       </div>
     );
   };

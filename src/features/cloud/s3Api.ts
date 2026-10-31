@@ -20,3 +20,4 @@ export const startS3Download = async (key: string, bucket?: string) => {
 };
 export const deleteS3Backup = (key: string) => invoke<void>("delete_s3_backup", { key });
 export const discardStagingFile = (path: string) => invoke<void>("discard_staging_file", { path });
+export const cancelS3Transfer = (jobId: string) => invoke<void>("cancel_s3_transfer", { jobId });

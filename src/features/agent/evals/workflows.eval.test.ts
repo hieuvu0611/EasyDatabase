@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as schemaApi from "../../explorer/schemaApi";
 import * as agentApi from "../agentApi";
+import * as consoleQueryApi from "../../sql-console/consoleQueryApi";
 import { useAgentStore } from "../agentStore";
 import { useAgentTraceStore, summarizeRun } from "../agentTrace";
 import { useWorkspaceStore } from "../../../stores/workspaceStore";
@@ -36,6 +37,7 @@ function fakeConsole(result: { status: "completed" | "error"; rows?: unknown[][]
 describe("agent workflow evals", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((connId, sql, namespace) => schemaApi.runReadOnlyQuery(connId, sql, namespace));
     useSettingsStore.setState({ settings: structuredClone(DEFAULT_SETTINGS), loaded: true });
     useAgentTraceStore.getState().clear();
     useWorkspaceStore.setState({

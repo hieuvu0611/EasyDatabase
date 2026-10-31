@@ -22,8 +22,8 @@ const JOB_TITLE: Record<JobType, Record<JobStatus, TranslationKey>> = {
   backup: { running: "backingUpDatabase", completed: "backupCompleted", failed: "backupFailed", cancelled: "backupCancelled" },
   restore: { running: "restoringBackup", completed: "restoreCompleted", failed: "restoreFailed", cancelled: "restoreCancelled" },
   export: { running: "exportingData", completed: "exportCompleted", failed: "exportJobFailed", cancelled: "exportCancelled" },
-  upload: { running: "jobUpload", completed: "s3UploadDone", failed: "s3UploadFailed", cancelled: "s3UploadFailed" },
-  download: { running: "jobDownload", completed: "s3DownloadDone", failed: "s3DownloadFailed", cancelled: "s3DownloadFailed" },
+  upload: { running: "jobUpload", completed: "s3UploadDone", failed: "s3UploadFailed", cancelled: "transferCancelled" },
+  download: { running: "jobDownload", completed: "s3DownloadDone", failed: "s3DownloadFailed", cancelled: "transferCancelled" },
 };
 
 export const jobType = (job: BackupJob): JobType => job.type ?? "backup";

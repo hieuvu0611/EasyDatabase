@@ -79,6 +79,18 @@ describe("s3Jobs", () => {
     expect(s3.startS3Upload).not.toHaveBeenCalled();
   });
 
+  it("preserves cancellation of the upload phase", async () => {
+    s3.newS3StagingPath.mockResolvedValue("/cache/s3-staging/u_a.sql");
+    backup.startDatabaseBackup.mockResolvedValue("b1");
+    s3.startS3Upload.mockResolvedValue(["u1", "p/public/a.sql"]);
+    const run = startS3Backup(target, "a.sql");
+    await vi.waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "b1")).toBe(true));
+    complete("b1");
+    await vi.waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "u1")).toBe(true));
+    useBackupStore.getState().updateJob("u1", "cancelled");
+    await expect(run).resolves.toEqual({ status: "cancelled" });
+  });
+
   it("downloads, restores, then discards the staging file", async () => {
     s3.startS3Download.mockResolvedValue(["d1", "/cache/s3-staging/x_a.sql"]);
     backup.startDatabaseRestore.mockResolvedValue("r1");

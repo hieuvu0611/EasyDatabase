@@ -7,12 +7,22 @@ import { BackupCancelAction } from "./BackupCancelAction";
 
 const cancel = vi.hoisted(() => vi.fn());
 const cancelRestore = vi.hoisted(() => vi.fn());
+const cancelTransfer = vi.hoisted(() => vi.fn());
 vi.mock("./backupApi", () => ({ cancelDatabaseBackup: cancel, cancelDatabaseRestore: cancelRestore }));
+vi.mock("../cloud/s3Api", () => ({ cancelS3Transfer: cancelTransfer }));
 
 const job: BackupJob = { id: "job-1", connId: "conn", type: "backup", outputPath: "/tmp/test", status: "running", startTime: 0 };
 
 describe("BackupCancelAction", () => {
-  beforeEach(() => { cancel.mockReset(); cancelRestore.mockReset(); });
+  beforeEach(() => { cancel.mockReset(); cancelRestore.mockReset(); cancelTransfer.mockReset(); });
+
+  it.each(["upload", "download"] as const)("cancels an S3 %s", async (type) => {
+    cancelTransfer.mockResolvedValue(undefined);
+    render(<ToastProvider><BackupCancelAction job={{ ...job, type }} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel transfer" }));
+    await waitFor(() => expect(cancelTransfer).toHaveBeenCalledWith("job-1"));
+    expect(screen.getByText(/Waiting for the current transfer operation/)).toBeInTheDocument();
+  });
 
   it("sends restore cancellation through the restore command", async () => {
     cancelRestore.mockResolvedValue(undefined);

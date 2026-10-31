@@ -71,7 +71,7 @@ export function BackupProgressWidget() {
           <IconButton icon="x" label={t("dismiss")} onClick={() => setVisible(false)} />
         </div>
         {kind === "export" && <ExportJobDetails job={latestJob} />}
-        {(kind === "backup" || kind === "restore") && <BackupCancelAction key={latestJob.id} job={latestJob} />}
+        {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction key={latestJob.id} job={latestJob} />}
       </div>
 
       {showManager && <BackupJobsModal onClose={() => setShowManager(false)} />}

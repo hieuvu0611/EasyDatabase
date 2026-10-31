@@ -1,4 +1,5 @@
 import { cancelAgentChatMessage, sendAgentChatMessage } from "./agentApi";
+import { cancelConsoleQuery, runConsoleQuery } from "../sql-console/consoleQueryApi";
 import {
   doesToolRequireApproval,
   executeAgentToolCall,
@@ -21,6 +22,19 @@ import type {
 /** Runs the user asked to stop; already-started tools are allowed to finish. */
 const cancelRequests = new Set<string>();
 const modelRequests = new Map<string, { id: string; ready: boolean; cancelling: boolean }>();
+type ReadRequest = { id: string; ready: boolean; cancelling: boolean; stopped: boolean; host?: AgentRunHost };
+const readRequests = new Map<string, Set<ReadRequest>>();
+
+function stopReadRequest(threadId: string, request: ReadRequest): void {
+  if (!request.ready || request.cancelling || !request.stopped) return;
+  request.cancelling = true;
+  void cancelConsoleQuery(request.id).catch((error: unknown) => {
+    if (!readRequests.get(threadId)?.has(request)) return;
+    request.cancelling = false;
+    const language = useSettingsStore.getState().settings.language || "en";
+    request.host?.set(() => ({ error: `${translations[language].agentStopRequestFailed}: ${String(error)}` }));
+  });
+}
 
 function stopModelRequest(host: AgentRunHost, threadId: string): void {
   const request = modelRequests.get(threadId);
@@ -183,7 +197,7 @@ export async function executeGuarded(
   options: { runId: string; policy: TracePolicyDecision }
 ): ReturnType<typeof executeAgentToolCall> {
   const started = Date.now();
-  const outcome = await runGuarded(call, ctx);
+  const outcome = await runGuarded(call, ctx, options.runId);
   useAgentTraceStore.getState().record({
     at: started,
     runId: options.runId,
@@ -200,7 +214,8 @@ export async function executeGuarded(
 
 async function runGuarded(
   call: AgentToolCall,
-  ctx: AgentRunContext | undefined
+  ctx: AgentRunContext | undefined,
+  runId: string,
 ): ReturnType<typeof executeAgentToolCall> {
   if ((call.name === "execute_write_query" || call.name === "apply_row_changes") && ctx?.sharedContext.length) {
     const stale = findStaleSnapshot(ctx.sharedContext);
@@ -209,7 +224,25 @@ async function runGuarded(
       return { status: "error", resultSummary: msg, llmFeedback: `Write refused: ${msg}`, error: msg };
     }
   }
-  return executeAgentToolCall(call);
+  return executeAgentToolCall(call, async (connId, sql, namespace) => {
+    const request: ReadRequest = { id: crypto.randomUUID(), ready: false, cancelling: false, stopped: cancelRequests.has(runId) };
+    const requests = readRequests.get(runId) ?? new Set<ReadRequest>();
+    requests.add(request);
+    readRequests.set(runId, requests);
+    try {
+      return await runConsoleQuery(connId, sql, namespace, request.id, true, () => {
+        request.ready = true;
+        stopReadRequest(runId, request);
+      }, (message) => {
+        request.cancelling = false;
+        const language = useSettingsStore.getState().settings.language || "en";
+        request.host?.set(() => ({ error: `${translations[language].agentStopRequestFailed}: ${message}` }));
+      });
+    } finally {
+      requests.delete(request);
+      if (requests.size === 0) readRequests.delete(runId);
+    }
+  });
 }
 
 const callSignature = (calls: ReadonlyArray<{ name: string; arguments: unknown }>): string =>
@@ -374,6 +407,7 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
  */
 export async function resumeRunIfReady(host: AgentRunHost, threadId: string): Promise<void> {
   let claimed = false;
+  let stopped = false;
   host.set((s) => ({
     threads: s.threads.map((t) => {
       if (t.id !== threadId || t.run?.status !== "awaiting_approval") return t;
@@ -381,11 +415,16 @@ export async function resumeRunIfReady(host: AgentRunHost, threadId: string): Pr
         m.toolCalls?.some((c) => c.status === "pending_approval" || c.status === "running")
       );
       if (unresolved) return t;
+      if (cancelRequests.has(threadId)) {
+        stopped = true;
+        return t;
+      }
       claimed = true;
       return { ...t, run: { ...t.run, status: "running", stepsUsed: 0 } };
     }),
   }));
-  if (claimed) await driveRun(host, threadId);
+  if (stopped) finish(host, threadId, { status: "cancelled" });
+  else if (claimed) await driveRun(host, threadId);
 }
 
 const CANCELLED_MESSAGE = "Cancelled by the user before it ran.";
@@ -427,8 +466,13 @@ export function cancelRun(host: AgentRunHost, threadId: string): void {
   const thread = host.get().threads.find((t) => t.id === threadId);
   if (!thread?.run) return;
   if (thread.run.status !== "running" && thread.run.status !== "awaiting_approval") return;
+  for (const request of readRequests.get(threadId) ?? []) {
+    request.stopped = true;
+    request.host = host;
+    stopReadRequest(threadId, request);
+  }
+  cancelRequests.add(threadId);
   if (thread.run.status === "running") {
-    cancelRequests.add(threadId);
     stopModelRequest(host, threadId);
   }
   patchThread(host, threadId, (t) => ({
@@ -446,5 +490,5 @@ export function cancelRun(host: AgentRunHost, threadId: string): void {
         : m
     ),
   }));
-  if (thread.run.status === "awaiting_approval") finish(host, threadId, { status: "cancelled" });
+  if (thread.run.status === "awaiting_approval") void resumeRunIfReady(host, threadId);
 }

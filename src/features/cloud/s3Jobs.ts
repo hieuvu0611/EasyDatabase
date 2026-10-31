@@ -19,7 +19,9 @@ export async function startS3Backup(target: Target, fileName: string) {
   if (backupStatus !== "completed") return null;
   const [uploadId, key] = await startS3Upload(stagingPath, target.namespace, fileName);
   track(uploadId, "upload", target, key);
-  if (!(await whenJobDone(uploadId))) return null;
+  const uploadStatus = await whenJobStatus(uploadId);
+  if (uploadStatus === "cancelled") return { status: "cancelled" as const };
+  if (uploadStatus !== "completed") return null;
   return { key, stagingPath };
 }
 

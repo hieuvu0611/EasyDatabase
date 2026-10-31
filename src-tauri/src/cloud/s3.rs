@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use futures_util::{StreamExt, TryStreamExt};
 use object_store::aws::AmazonS3Builder;
 use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStore, WriteMultipart};
+use object_store::{MultipartUpload, ObjectStore};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -101,38 +101,98 @@ pub async fn upload_file(
     local: &Path,
     key: &str,
     on_progress: impl Fn(u32),
-) -> Result<(), AppError> {
+    cancellation: &crate::backup_cancellation::BackupCancellation,
+) -> Result<bool, AppError> {
+    if cancellation.is_cancelled() {
+        return Ok(false);
+    }
     let mut file = tokio::fs::File::open(local).await.map_err(err)?;
     let total = file.metadata().await.map_err(err)?.len().max(1);
-    let upload = store
+    let mut upload = store
         .put_multipart(&ObjectPath::from(key))
         .await
         .map_err(err)?;
-    let mut writer = WriteMultipart::new_with_chunk_size(upload, CHUNK_BYTES);
+    let mut parts = tokio::task::JoinSet::new();
     let mut buf = vec![0u8; CHUNK_BYTES];
     let mut sent: u64 = 0;
     loop {
-        let n = match file.read(&mut buf).await {
-            Ok(n) => n,
-            Err(e) => {
-                // Best effort: the local read failure is the error worth reporting.
-                let _ = writer.abort().await;
-                return Err(err(e));
+        if cancellation.is_cancelled() {
+            return abort_upload(upload.as_mut(), &mut parts, None).await;
+        }
+        let mut n = 0;
+        while n < buf.len() {
+            match file.read(&mut buf[n..]).await {
+                Ok(0) => break,
+                Ok(read) => n += read,
+                Err(error) => {
+                    return abort_upload(upload.as_mut(), &mut parts, Some(err(error))).await
+                }
             }
-        };
+            if cancellation.is_cancelled() {
+                return abort_upload(upload.as_mut(), &mut parts, None).await;
+            }
+        }
         if n == 0 {
             break;
         }
-        writer
-            .wait_for_capacity(MAX_IN_FLIGHT_PARTS)
-            .await
-            .map_err(err)?;
-        writer.write(&buf[..n]);
+        if parts.len() >= MAX_IN_FLIGHT_PARTS {
+            if let Some(result) = parts.join_next().await {
+                if let Err(error) = part_result(result) {
+                    return abort_upload(upload.as_mut(), &mut parts, Some(error)).await;
+                }
+            }
+        }
+        if cancellation.is_cancelled() {
+            return abort_upload(upload.as_mut(), &mut parts, None).await;
+        }
+        parts.spawn(upload.put_part(buf[..n].to_vec().into()));
         sent += n as u64;
         on_progress(percent(sent, total));
     }
-    writer.finish().await.map_err(err)?;
-    Ok(())
+    while let Some(result) = parts.join_next().await {
+        if let Err(error) = part_result(result) {
+            return abort_upload(upload.as_mut(), &mut parts, Some(error)).await;
+        }
+        if cancellation.is_cancelled() {
+            return abort_upload(upload.as_mut(), &mut parts, None).await;
+        }
+    }
+    if !cancellation.begin_publish() {
+        return abort_upload(upload.as_mut(), &mut parts, None).await;
+    }
+    if let Err(error) = upload.complete().await {
+        return abort_upload(
+            upload.as_mut(),
+            &mut parts,
+            Some(AppError::new(format!(
+                "S3 upload finalization failed; the object may have been published: {error}"
+            ))),
+        )
+        .await;
+    }
+    Ok(true)
+}
+
+fn part_result(
+    result: Result<object_store::Result<()>, tokio::task::JoinError>,
+) -> Result<(), AppError> {
+    result.map_err(err)?.map_err(err)
+}
+
+async fn abort_upload(
+    upload: &mut dyn MultipartUpload,
+    parts: &mut tokio::task::JoinSet<object_store::Result<()>>,
+    error: Option<AppError>,
+) -> Result<bool, AppError> {
+    parts.shutdown().await;
+    match (error, upload.abort().await) {
+        (None, Ok(())) => Ok(false),
+        (Some(error), Ok(())) => Err(error),
+        (error, Err(cleanup)) => Err(AppError::new(format!(
+            "{}S3: failed to abort multipart upload: {cleanup}",
+            error.map(|error| format!("{error}; ")).unwrap_or_default()
+        ))),
+    }
 }
 
 /// Stream `key` into `local`; removes the partial file on failure.
@@ -141,8 +201,12 @@ pub async fn download_file(
     key: &str,
     local: &Path,
     on_progress: impl Fn(u32),
-) -> Result<(), AppError> {
+    cancellation: &crate::backup_cancellation::BackupCancellation,
+) -> Result<bool, AppError> {
     let result = async {
+        if cancellation.is_cancelled() {
+            return Ok(false);
+        }
         let got = store.get(&ObjectPath::from(key)).await.map_err(err)?;
         let total = got.meta.size.max(1);
         let mut stream = got.into_stream();
@@ -150,16 +214,29 @@ pub async fn download_file(
         let mut received: u64 = 0;
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(err)?;
+            if cancellation.is_cancelled() {
+                return Ok(false);
+            }
             file.write_all(&chunk).await.map_err(err)?;
             received += chunk.len() as u64;
             on_progress(percent(received, total));
         }
-        file.flush().await.map_err(err)
+        file.flush().await.map_err(err)?;
+        Ok(cancellation.begin_publish())
     }
     .await;
-    if result.is_err() {
-        // Best effort cleanup; the download error is what gets reported.
-        let _ = tokio::fs::remove_file(local).await;
+    if !matches!(result, Ok(true)) {
+        if let Err(cleanup) = tokio::fs::remove_file(local).await {
+            if cleanup.kind() != std::io::ErrorKind::NotFound {
+                let original = match result {
+                    Err(error) => format!("{error}; "),
+                    Ok(_) => String::new(),
+                };
+                return Err(AppError::new(format!(
+                    "{original}S3: failed to remove incomplete download: {cleanup}"
+                )));
+            }
+        }
     }
     result
 }
@@ -222,11 +299,11 @@ mod tests {
         let dst = dir.join("out.sql");
         std::fs::write(&src, "CREATE TABLE t (id int);").unwrap();
 
-        upload_file(&store, &src, "p/public/in.sql", |_| {})
+        upload_file(&store, &src, "p/public/in.sql", |_| {}, &Default::default())
             .await
             .unwrap();
         let listed = list(&store, "p/public").await.unwrap();
-        download_file(&store, "p/public/in.sql", &dst, |_| {})
+        download_file(&store, "p/public/in.sql", &dst, |_| {}, &Default::default())
             .await
             .unwrap();
         delete(&store, "p/public/in.sql").await.unwrap();
@@ -245,10 +322,151 @@ mod tests {
     async fn failed_download_leaves_no_partial_file() {
         let store = InMemory::new();
         let dst = std::env::temp_dir().join(format!("ed-s3-miss-{}.sql", uuid::Uuid::new_v4()));
-        assert!(download_file(&store, "missing.sql", &dst, |_| {})
-            .await
-            .is_err());
+        assert!(
+            download_file(&store, "missing.sql", &dst, |_| {}, &Default::default())
+                .await
+                .is_err()
+        );
         assert!(!dst.exists());
+    }
+
+    #[tokio::test]
+    async fn empty_files_can_be_uploaded() {
+        let store = InMemory::new();
+        let src = std::env::temp_dir().join(format!("ed-s3-empty-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&src, []).unwrap();
+        assert!(
+            upload_file(&store, &src, "empty", |_| {}, &Default::default())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .get(&ObjectPath::from("empty"))
+                .await
+                .unwrap()
+                .meta
+                .size,
+            0
+        );
+        std::fs::remove_file(src).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable S3-compatible bucket configured by TOOLSQL_TEST_S3_* variables"]
+    async fn s3_multipart_cancellation_and_empty_file() {
+        let endpoint = std::env::var("TOOLSQL_TEST_S3_ENDPOINT").unwrap();
+        let access = std::env::var("TOOLSQL_TEST_S3_ACCESS_KEY").unwrap();
+        let secret = std::env::var("TOOLSQL_TEST_S3_SECRET_KEY").unwrap();
+        let store = AmazonS3Builder::new()
+            .with_region("us-east-1")
+            .with_bucket_name("review-bucket")
+            .with_endpoint(endpoint)
+            .with_allow_http(true)
+            .with_access_key_id(access)
+            .with_secret_access_key(secret)
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("ed-s3-live-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("input");
+        let dst = dir.join("output");
+        let prefix = uuid::Uuid::new_v4().to_string();
+        let cancelled_key = format!("{prefix}/cancelled");
+        let completed_key = format!("{prefix}/completed");
+        let empty_key = format!("{prefix}/empty");
+        std::fs::write(&src, vec![42u8; CHUNK_BYTES + 1]).unwrap();
+        let cancel_upload = crate::backup_cancellation::BackupCancellation::default();
+        assert!(!upload_file(
+            &store,
+            &src,
+            &cancelled_key,
+            |_| {
+                cancel_upload.cancel();
+            },
+            &cancel_upload
+        )
+        .await
+        .unwrap());
+        assert!(store.get(&ObjectPath::from(cancelled_key)).await.is_err());
+        assert!(
+            upload_file(&store, &src, &completed_key, |_| {}, &Default::default())
+                .await
+                .unwrap()
+        );
+        let cancel_download = crate::backup_cancellation::BackupCancellation::default();
+        assert!(!download_file(
+            &store,
+            &completed_key,
+            &dst,
+            |_| {
+                cancel_download.cancel();
+            },
+            &cancel_download
+        )
+        .await
+        .unwrap());
+        assert!(!dst.exists());
+        std::fs::write(&src, []).unwrap();
+        assert!(
+            upload_file(&store, &src, &empty_key, |_| {}, &Default::default())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .get(&ObjectPath::from(empty_key.as_str()))
+                .await
+                .unwrap()
+                .meta
+                .size,
+            0
+        );
+        delete(&store, &completed_key).await.unwrap();
+        delete(&store, &empty_key).await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_upload_does_not_publish_and_cancelled_download_is_removed() {
+        let store = InMemory::new();
+        let dir = std::env::temp_dir().join(format!("ed-s3-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.sql");
+        let dst = dir.join("out.sql");
+        std::fs::write(&src, vec![42u8; CHUNK_BYTES + 1]).unwrap();
+        let cancel_upload = crate::backup_cancellation::BackupCancellation::default();
+        let uploaded = upload_file(
+            &store,
+            &src,
+            "cancelled",
+            |_| {
+                cancel_upload.cancel();
+            },
+            &cancel_upload,
+        )
+        .await
+        .unwrap();
+        assert!(!uploaded);
+        assert!(store.get(&ObjectPath::from("cancelled")).await.is_err());
+        upload_file(&store, &src, "complete", |_| {}, &Default::default())
+            .await
+            .unwrap();
+        let cancel_download = crate::backup_cancellation::BackupCancellation::default();
+        let downloaded = download_file(
+            &store,
+            "complete",
+            &dst,
+            |_| {
+                cancel_download.cancel();
+            },
+            &cancel_download,
+        )
+        .await
+        .unwrap();
+        assert!(!downloaded);
+        assert!(!dst.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

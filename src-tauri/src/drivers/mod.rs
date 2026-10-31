@@ -1504,7 +1504,9 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppEr
                 }
             }
 
-            let (client, default_db) = db::connect_mongo(&conn_str).await?;
+            let options = db::mongo_options(&conn_str).await?;
+            let default_db = options.default_database.clone();
+            let client = mongodb::Client::with_options(options.clone())?;
             // Explicit Database field wins; otherwise use the default database
             // from the connection string; only then fall back to Mongo's "test".
             let initial = if !config.database.is_empty() {
@@ -1512,7 +1514,9 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppEr
             } else {
                 default_db.unwrap_or_else(|| "test".to_string())
             };
-            Ok(Arc::new(mongo::MongoDriver::new(client, initial)))
+            Ok(Arc::new(mongo::MongoDriver::with_cancellation_options(
+                client, initial, options,
+            )))
         }
         "redis" => {
             let conn_url = if config.connection_string.is_empty()

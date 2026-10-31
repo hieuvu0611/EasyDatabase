@@ -442,6 +442,41 @@ async fn run_statements(
     })
 }
 
+async fn run_cancellable_statements(
+    conn: &mut sqlx::PgConnection,
+    statements: Vec<String>,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+    token: Option<sqlx::postgres::PgCancelToken>,
+    report_error: &Arc<dyn Fn(String) + Send + Sync>,
+) -> (Result<QueryResult, AppError>, bool) {
+    let execution = run_statements(conn, statements, Some(cancel.clone()));
+    tokio::pin!(execution);
+    let mut attempted = false;
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut execution => return (result, attempted),
+            _ = cancel.changed() => {
+                attempted = true;
+                let Some(token) = &token else {
+                    report_error("Could not stop the query: the server did not provide a cancellation key. It may still be running.".to_string());
+                    continue;
+                };
+                let cancellation = tokio::time::timeout(std::time::Duration::from_secs(5), token.cancel()).await;
+                let reason = match cancellation {
+                    Ok(Ok(())) => {
+                        let result = execution.await.map_err(|error| AppError::new(format!("Stop requested; earlier statements may already have completed. {error}")));
+                        return (result, true);
+                    }
+                    Ok(Err(error)) => error.to_string(),
+                    Err(_) => "the cancellation request timed out".to_string(),
+                };
+                report_error(format!("Could not stop the query: {reason}. It may still be running; you can retry."));
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl Driver for PostgresDriver {
     fn supports_mcp_write_approval(&self) -> bool {
@@ -1049,9 +1084,8 @@ impl Driver for PostgresDriver {
         self.run_query_in(None, sql).await
     }
 
-    fn supports_query_cancellation(&self, _sql: &str, read_only: bool) -> bool {
-        // Arbitrary console scripts cannot be wrapped without changing transaction semantics.
-        read_only
+    fn supports_query_cancellation(&self, _sql: &str, _read_only: bool) -> bool {
+        true
     }
 
     async fn run_cancellable_query_in(
@@ -1062,9 +1096,6 @@ impl Driver for PostgresDriver {
         mut cancel: tokio::sync::watch::Receiver<bool>,
         report_error: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<QueryResult, AppError> {
-        if !read_only {
-            return Err(AppError::new("Cancellation is unavailable for PostgreSQL console statements because their session cannot be safely pinned through a transaction pooler."));
-        }
         let statements = split_sql_statements(sql);
         if statements.is_empty() {
             return if read_only {
@@ -1080,57 +1111,25 @@ impl Driver for PostgresDriver {
             result = self.pool.acquire() => result?,
             _ = cancel.changed() => return Err(AppError::new("Query stopped before execution.")),
         };
-        // Transaction pooling retains this backend until the rollback below.
-        let mut tx = conn.begin_with("BEGIN READ ONLY").await?;
+        let token = conn.cancel_token((*self.pool.connect_options()).clone());
         let schema = self.effective_schema(namespace);
-        if let Some(set_sql) = Self::search_path_set_sql(&schema) {
-            sqlx::query(&set_sql).execute(&mut *tx).await?;
-        }
-        let (pid, backend_start): (i32, String) = sqlx::query_as(
-            "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-
-        let (result, stopped) = {
-            let execution = run_statements(&mut tx, statements, Some(cancel.clone()));
-            tokio::pin!(execution);
-            let mut attempted = false;
-            loop {
-                tokio::select! {
-                    biased;
-                    result = &mut execution => break (result, attempted),
-                    _ = cancel.changed() => {
-                        attempted = true;
-                        let cancellation = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            async {
-                                let mut control = sqlx::PgConnection::connect_with(&self.pool.connect_options()).await?;
-                                let sent: Option<bool> = sqlx::query_scalar(
-                                    "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2::timestamptz",
-                                )
-                                .bind(pid)
-                                .bind(&backend_start)
-                                .fetch_optional(&mut control)
-                                .await?;
-                                Ok::<_, sqlx::Error>(sent.unwrap_or(false))
-                            },
-                        ).await;
-                        let reason = match cancellation {
-                            Ok(Ok(true)) => {
-                                let result = execution.await.map_err(|error| AppError::new(format!("Stop requested; earlier statements may already have completed. {error}")));
-                                break (result, true);
-                            }
-                            Ok(Ok(false)) => "the server did not accept the cancellation".to_string(),
-                            Ok(Err(error)) => error.to_string(),
-                            Err(_) => "the cancellation request timed out".to_string(),
-                        };
-                        report_error(format!("Could not stop the query: {reason}. It may still be running; you can retry."));
-                    }
-                }
+        let (result, stopped) = if read_only {
+            let mut tx = conn.begin_with("BEGIN READ ONLY").await?;
+            if let Some(set_sql) = Self::search_path_set_sql(&schema) {
+                sqlx::query(&set_sql).execute(&mut *tx).await?;
             }
+            let outcome =
+                run_cancellable_statements(&mut tx, statements, &mut cancel, token, &report_error)
+                    .await;
+            tx.rollback().await?;
+            outcome
+        } else {
+            if let Some(set_sql) = Self::search_path_set_sql(&schema) {
+                sqlx::query(&set_sql).execute(&mut *conn).await?;
+            }
+            run_cancellable_statements(&mut conn, statements, &mut cancel, token, &report_error)
+                .await
         };
-        tx.rollback().await?;
         if stopped || *cancel.borrow() {
             conn.close().await?;
         }
