@@ -4,7 +4,7 @@ import { IconButton, JobRow } from "../../shared/ds";
 import { BackupJobsModal } from "./BackupJobsModal";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ExportJobDetails } from "../export/ExportJobDetails";
-import { JOB_TYPE_LABEL, hasPercentProgress, jobTitleKey, jobType } from "./jobMeta";
+import { JOB_TYPE_LABEL, hasPercentProgress, jobTitleKey, jobType, jobWarningKey } from "./jobMeta";
 import { BackupCancelAction } from "./BackupCancelAction";
 
 const AUTO_HIDE_MS = 5000;
@@ -49,6 +49,7 @@ export function BackupProgressWidget() {
 
   const filePath = latestJob.filePath || latestJob.outputPath;
   const kind = jobType(latestJob);
+  const warning = jobWarningKey(latestJob);
 
   return (
     <>
@@ -64,7 +65,7 @@ export function BackupProgressWidget() {
               status={latestJob.status === "completed" ? "done" : latestJob.status}
               icon={kind === "restore" || kind === "download" ? "upload" : "download"}
               progress={hasPercentProgress(latestJob) ? Math.min(100, Math.max(0, latestJob.progress)) : undefined}
-              error={kind === "restore" && latestJob.status === "cancelled" ? [t("restoreCancelledWarning"), latestJob.error].filter(Boolean).join(" ") : latestJob.error}
+              error={warning ? [t(warning), latestJob.error].filter(Boolean).join(" ") : latestJob.error}
             />
           </div>
           <IconButton icon="external" label={t("openTasksManager")} onClick={() => setShowManager(true)} />

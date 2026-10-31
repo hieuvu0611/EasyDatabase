@@ -30,6 +30,13 @@ export const jobType = (job: BackupJob): JobType => job.type ?? "backup";
 
 export const jobTitleKey = (job: BackupJob): TranslationKey => JOB_TITLE[jobType(job)][job.status];
 
+export const jobWarningKey = (job: BackupJob): TranslationKey | undefined => {
+  if (job.status !== "cancelled") return undefined;
+  if (jobType(job) === "restore") return "restoreCancelledWarning";
+  if (jobType(job) === "upload") return "transferUploadCancelledWarning";
+  return undefined;
+};
+
 /** Percent bars only mean something when the job reports real progress steps. */
 export const hasPercentProgress = (job: BackupJob): job is BackupJob & { progress: number } =>
   job.progress !== undefined && (job.type !== "export" || (job.total ?? 0) > 1);
