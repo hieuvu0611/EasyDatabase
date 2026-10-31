@@ -7,6 +7,75 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 #[tokio::test]
+async fn cancellation_is_only_available_for_explicit_read_only_execution() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/test")
+        .unwrap();
+    let driver = PostgresDriver {
+        pool,
+        schema: RwLock::new("public".into()),
+        type_cache: RwLock::new(HashMap::new()),
+    };
+    assert!(!driver.supports_query_cancellation("SELECT 1", false));
+    assert!(driver.supports_query_cancellation("SELECT 1", true));
+}
+
+#[tokio::test]
+#[ignore = "requires transaction-pooled QUERY_CANCEL_TEST_POOLER_URL and direct QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn transaction_pooling_does_not_cancel_another_client() {
+    let pooler_url = std::env::var("QUERY_CANCEL_TEST_POOLER_URL").unwrap();
+    let direct_url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&pooler_url)
+        .await
+        .unwrap();
+    let observer = sqlx::PgPool::connect(&direct_url).await.unwrap();
+    let driver = PostgresDriver {
+        pool: pool.clone(),
+        schema: RwLock::new("public".into()),
+        type_cache: RwLock::new(HashMap::new()),
+    };
+    let (sender, receiver) = tokio::sync::watch::channel(false);
+    let first = tokio::spawn(async move {
+        driver
+            .run_cancellable_query_in(
+                None,
+                "SELECT pg_sleep(30) /* pr13_target */",
+                true,
+                receiver,
+                Arc::new(|_| {}),
+            )
+            .await
+    });
+    let other_pool = pool.clone();
+    let second = tokio::spawn(async move {
+        sqlx::query("SELECT pg_sleep(5) /* pr13_other_client */")
+            .execute(&other_pool)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let active: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND (query LIKE '%pr13_target%' OR query LIKE '%pr13_other_client%')")
+                .fetch_one(&observer).await.unwrap();
+            if active == 2 { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("both clients did not start");
+    sender.send(true).unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(10), first)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_err());
+    tokio::time::timeout(Duration::from_secs(10), second)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
 async fn cancellation_interrupts_server_and_does_not_run_later_statement() {
     let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
@@ -26,7 +95,7 @@ async fn cancellation_interrupts_server_and_does_not_run_later_statement() {
             .run_cancellable_query_in(
                 None,
                 "SELECT pg_sleep(30); CREATE TABLE cancellation_must_not_exist (id int)",
-                false,
+                true,
                 receiver,
                 Arc::new(|_| {}),
             )
@@ -79,7 +148,7 @@ async fn cancellation_while_waiting_for_pool_does_not_execute() {
     let (sender, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
         driver
-            .run_cancellable_query_in(None, "SELECT 1", false, receiver, Arc::new(|_| {}))
+            .run_cancellable_query_in(None, "SELECT 1", true, receiver, Arc::new(|_| {}))
             .await
     });
     sender.send(true).unwrap();
@@ -107,15 +176,13 @@ async fn completed_query_preserves_its_session_for_next_query() {
         schema: RwLock::new("public".to_string()),
         type_cache: RwLock::new(HashMap::new()),
     };
+    driver
+        .run_query("CREATE TEMP TABLE cancellation_session_test (id int)")
+        .await
+        .unwrap();
     let (_sender, receiver) = tokio::sync::watch::channel(false);
     driver
-        .run_cancellable_query_in(
-            None,
-            "CREATE TEMP TABLE cancellation_session_test (id int)",
-            false,
-            receiver,
-            Arc::new(|_| {}),
-        )
+        .run_cancellable_query_in(None, "SELECT 1", true, receiver, Arc::new(|_| {}))
         .await
         .unwrap();
     let result = driver
@@ -231,7 +298,7 @@ async fn dropping_the_caller_stops_the_query_without_cancelling_the_next_query()
             .run_cancellable_query_in(
                 None,
                 "SELECT pg_sleep(30)",
-                false,
+                true,
                 receiver,
                 Arc::new(|_| {}),
             )
@@ -286,7 +353,7 @@ async fn failed_cancellation_is_reported_and_can_be_retried() {
             .run_cancellable_query_in(
                 None,
                 "SELECT pg_sleep(30)",
-                false,
+                true,
                 receiver,
                 Arc::new(move |error| {
                     error_sender.send(error).unwrap();

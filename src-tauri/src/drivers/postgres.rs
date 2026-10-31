@@ -317,21 +317,6 @@ impl PostgresDriver {
     }
 }
 
-async fn run_cancellable_statements(
-    conn: &mut sqlx::PgConnection,
-    statements: Vec<String>,
-    read_only: bool,
-    cancel: tokio::sync::watch::Receiver<bool>,
-) -> Result<QueryResult, AppError> {
-    if !read_only {
-        return run_statements(conn, statements, Some(cancel)).await;
-    }
-    let mut tx = conn.begin_with("BEGIN READ ONLY").await?;
-    let result = run_statements(&mut tx, statements, Some(cancel)).await;
-    tx.rollback().await?;
-    result
-}
-
 /// Runs every statement on `conn`, returning the last result set (or the DML total).
 async fn run_statements(
     conn: &mut sqlx::PgConnection,
@@ -1064,8 +1049,9 @@ impl Driver for PostgresDriver {
         self.run_query_in(None, sql).await
     }
 
-    fn supports_query_cancellation(&self, _sql: &str) -> bool {
-        true
+    fn supports_query_cancellation(&self, _sql: &str, read_only: bool) -> bool {
+        // Arbitrary console scripts cannot be wrapped without changing transaction semantics.
+        read_only
     }
 
     async fn run_cancellable_query_in(
@@ -1076,6 +1062,9 @@ impl Driver for PostgresDriver {
         mut cancel: tokio::sync::watch::Receiver<bool>,
         report_error: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<QueryResult, AppError> {
+        if !read_only {
+            return Err(AppError::new("Cancellation is unavailable for PostgreSQL console statements because their session cannot be safely pinned through a transaction pooler."));
+        }
         let statements = split_sql_statements(sql);
         if statements.is_empty() {
             return if read_only {
@@ -1091,19 +1080,20 @@ impl Driver for PostgresDriver {
             result = self.pool.acquire() => result?,
             _ = cancel.changed() => return Err(AppError::new("Query stopped before execution.")),
         };
+        // Transaction pooling retains this backend until the rollback below.
+        let mut tx = conn.begin_with("BEGIN READ ONLY").await?;
         let schema = self.effective_schema(namespace);
         if let Some(set_sql) = Self::search_path_set_sql(&schema) {
-            sqlx::query(&set_sql).execute(&mut *conn).await?;
+            sqlx::query(&set_sql).execute(&mut *tx).await?;
         }
         let (pid, backend_start): (i32, String) = sqlx::query_as(
             "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()",
         )
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut *tx)
         .await?;
 
         let (result, stopped) = {
-            let execution =
-                run_cancellable_statements(&mut conn, statements, read_only, cancel.clone());
+            let execution = run_statements(&mut tx, statements, Some(cancel.clone()));
             tokio::pin!(execution);
             let mut attempted = false;
             loop {
@@ -1140,6 +1130,7 @@ impl Driver for PostgresDriver {
                 }
             }
         };
+        tx.rollback().await?;
         if stopped || *cancel.borrow() {
             conn.close().await?;
         }

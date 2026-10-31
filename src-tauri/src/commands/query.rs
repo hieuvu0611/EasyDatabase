@@ -35,7 +35,7 @@ pub async fn run_console_query(
         }
     }
     let driver = state.driver(&conn_id)?;
-    if !driver.supports_query_cancellation(&sql) {
+    if !driver.supports_query_cancellation(&sql, read_only) {
         return run_console_without_cancellation(
             driver.as_ref(),
             namespace.as_deref(),

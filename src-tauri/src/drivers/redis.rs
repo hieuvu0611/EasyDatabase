@@ -12,10 +12,54 @@ use crate::model::{
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::Mutex;
 
+pub struct RedisConnection {
+    connection: ::redis::aio::MultiplexedConnection,
+    // Aborting the driver drops its socket even when a blocking command is in flight.
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RedisConnection {
+    pub async fn connect(client: &::redis::Client) -> ::redis::RedisResult<Self> {
+        let (connection, driver) = client.create_multiplexed_tokio_connection().await?;
+        Ok(Self {
+            connection,
+            task: tokio::spawn(driver),
+        })
+    }
+}
+
+impl Drop for RedisConnection {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl ::redis::aio::ConnectionLike for RedisConnection {
+    fn req_packed_command<'a>(
+        &'a mut self,
+        cmd: &'a ::redis::Cmd,
+    ) -> ::redis::RedisFuture<'a, ::redis::Value> {
+        self.connection.req_packed_command(cmd)
+    }
+
+    fn req_packed_commands<'a>(
+        &'a mut self,
+        cmd: &'a ::redis::Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> ::redis::RedisFuture<'a, Vec<::redis::Value>> {
+        self.connection.req_packed_commands(cmd, offset, count)
+    }
+
+    fn get_db(&self) -> i64 {
+        self.connection.get_db()
+    }
+}
+
 pub struct RedisDriver {
     #[allow(dead_code)]
     pub client: ::redis::Client,
-    pub manager: Mutex<::redis::aio::ConnectionManager>,
+    pub manager: Mutex<RedisConnection>,
     pub db_index: std::sync::RwLock<u32>,
     pub current_conn_db: AtomicU32,
     cancellation_identity: Result<(u64, String, String), String>,
@@ -23,10 +67,7 @@ pub struct RedisDriver {
 }
 
 impl RedisDriver {
-    pub async fn new(
-        client: ::redis::Client,
-        mut manager: ::redis::aio::ConnectionManager,
-    ) -> Self {
+    pub async fn new(client: ::redis::Client, mut manager: RedisConnection) -> Self {
         let cancellation_identity = match tokio::time::timeout(
             std::time::Duration::from_secs(5),
             cancellation::identify(&mut manager),
@@ -59,13 +100,26 @@ impl RedisDriver {
     async fn get_connection(
         &self,
         namespace: Option<&str>,
-    ) -> Result<tokio::sync::MutexGuard<'_, ::redis::aio::ConnectionManager>, AppError> {
+    ) -> Result<tokio::sync::MutexGuard<'_, RedisConnection>, AppError> {
         self.ensure_not_quarantined()?;
         let db = self.resolve_db_index(namespace)?;
         let mut manager = self.manager.lock().await;
         self.ensure_not_quarantined()?;
+        self.reconnect_if_closed(&mut manager).await?;
         self.select_database(&mut manager, db).await?;
         Ok(manager)
+    }
+
+    async fn reconnect_if_closed(&self, manager: &mut RedisConnection) -> Result<(), AppError> {
+        if manager.task.is_finished() {
+            *manager = RedisConnection::connect(&self.client)
+                .await
+                .map_err(|error| AppError::new(format!("Cannot reconnect to Redis: {error}")))?;
+            let db = u32::try_from(self.client.get_connection_info().redis.db)
+                .map_err(|error| AppError::new(format!("Invalid Redis database index: {error}")))?;
+            self.current_conn_db.store(db, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     fn ensure_not_quarantined(&self) -> Result<(), AppError> {
@@ -77,7 +131,7 @@ impl RedisDriver {
 
     async fn select_database(
         &self,
-        manager: &mut ::redis::aio::ConnectionManager,
+        manager: &mut RedisConnection,
         db: u32,
     ) -> Result<(), AppError> {
         if self.current_conn_db.load(Ordering::Relaxed) != db {
@@ -110,7 +164,7 @@ fn parse_db_index(namespace: Option<&str>, fallback: u32) -> Result<u32, AppErro
 
 #[async_trait]
 impl Driver for RedisDriver {
-    fn supports_query_cancellation(&self, sql: &str) -> bool {
+    fn supports_query_cancellation(&self, sql: &str, _read_only: bool) -> bool {
         self.cancellation_identity.is_ok() && cancellation::supports(sql)
     }
 

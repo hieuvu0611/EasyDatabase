@@ -2,7 +2,6 @@
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::{supports, wait_for_unblock};
-    use std::sync::Arc;
     use std::time::Duration;
 
     #[test]
@@ -15,28 +14,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_slow_stop_request_is_not_dropped_when_the_user_is_notified() {
-        let (complete, finish) = tokio::sync::oneshot::channel();
-        let (notified, mut notice) = tokio::sync::mpsc::unbounded_channel();
-        let reporter: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |message| {
-            notified.send(message).unwrap();
-        });
-        let task = tokio::spawn(async move {
-            wait_for_unblock(
-                async { finish.await.unwrap() },
-                Duration::from_millis(20),
-                &reporter,
-            )
+    async fn a_stalled_stop_request_times_out_as_uncertain() {
+        let error = wait_for_unblock(std::future::pending(), Duration::from_millis(20))
             .await
-        });
-        let message = tokio::time::timeout(Duration::from_secs(2), notice.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(message.contains("still pending"));
-        assert!(!task.is_finished());
-        complete.send(Ok(())).unwrap();
-        assert!(task.await.unwrap().is_ok());
+            .unwrap_err();
+        assert!(error.uncertain);
+        assert!(error.message.to_string().contains("timed out"));
     }
 }
 
@@ -48,7 +31,7 @@ mod live_tests {
     async fn test_driver() -> Arc<RedisDriver> {
         let url = std::env::var("QUERY_CANCEL_TEST_REDIS_URL").expect("isolated Redis URL");
         let client = redis::Client::open(url).unwrap();
-        let manager = client.get_connection_manager().await.unwrap();
+        let manager = super::super::RedisConnection::connect(&client).await.unwrap();
         Arc::new(RedisDriver::new(client, manager).await)
     }
 
@@ -58,7 +41,7 @@ mod live_tests {
         use crate::drivers::Driver;
         let mut driver = test_driver().await;
         Arc::get_mut(&mut driver).unwrap().cancellation_identity = Err("unavailable".into());
-        assert!(!driver.supports_query_cancellation("BLPOP missing 0"));
+        assert!(!driver.supports_query_cancellation("BLPOP missing 0", false));
     }
 
     #[tokio::test]
@@ -81,7 +64,17 @@ mod live_tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated Redis server in QUERY_CANCEL_TEST_REDIS_URL"]
-    async fn lost_unblock_response_quarantines_the_connection() {
+    async fn stalled_unblock_response_closes_the_execution_connection() {
+        check_unblock_response_failure(true).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated Redis server in QUERY_CANCEL_TEST_REDIS_URL"]
+    async fn lost_unblock_response_closes_the_execution_connection() {
+        check_unblock_response_failure(false).await;
+    }
+
+    async fn check_unblock_response_failure(stall: bool) {
         use crate::drivers::Driver;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -107,10 +100,11 @@ mod live_tests {
                                 let count = result.unwrap();
                                 if count == 0 { break; }
                                 request.extend_from_slice(&upstream[..count]);
-                                server.write_all(&upstream[..count]).await.unwrap();
                                 if request.windows(7).any(|bytes| bytes.eq_ignore_ascii_case(b"UNBLOCK")) {
+                                    if stall { std::future::pending::<()>().await; }
                                     break;
                                 }
+                                server.write_all(&upstream[..count]).await.unwrap();
                             }
                             result = server.read(&mut downstream) => {
                                 let count = result.unwrap();
@@ -122,10 +116,9 @@ mod live_tests {
             }
         });
         let proxy_client = redis::Client::open(format!("redis://{proxy_address}/")).unwrap();
-        let manager = real_client.get_connection_manager().await.unwrap();
+        let manager = super::super::RedisConnection::connect(&real_client).await.unwrap();
         let driver = Arc::new(RedisDriver::new(proxy_client, manager).await);
         let (sender, receiver) = watch::channel(false);
-        let (messages, mut notices) = tokio::sync::mpsc::unbounded_channel();
         let running_driver = driver.clone();
         let running = tokio::spawn(async move {
             run(
@@ -133,27 +126,29 @@ mod live_tests {
                 Some("2"),
                 "BLPOP lost_response_test 0",
                 receiver,
-                Arc::new(move |message| {
-                    messages.send(message).unwrap();
-                }),
+                Arc::new(|_| {}),
             )
             .await
         });
-        blocked_client(&driver).await;
+        let client_id = blocked_client(&driver).await;
         sender.send(true).unwrap();
-        let notice = tokio::time::timeout(Duration::from_secs(5), notices.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(notice.contains("Could not confirm"), "{notice}");
-        assert!(driver.cancellation_quarantined.load(Ordering::Acquire));
-        assert!(driver.run_query("PING").await.is_err());
-        tokio::time::timeout(Duration::from_secs(5), running)
+        let error = tokio::time::timeout(Duration::from_secs(8), running)
             .await
             .unwrap()
             .unwrap()
             .err()
-            .unwrap();
+            .expect("stop must fail when the response is lost");
+        assert!(error.to_string().contains("Could not confirm"), "{error}");
+        assert!(driver.cancellation_quarantined.load(Ordering::Acquire));
+        assert!(driver.run_query("PING").await.is_err());
+        let mut admin = real_client.get_async_connection().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let clients: String = redis::cmd("CLIENT").arg("LIST").arg("ID").arg(client_id).query_async(&mut admin).await.unwrap();
+                if clients.is_empty() { break; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("execution connection remained open");
         proxy.abort();
     }
 
@@ -350,7 +345,7 @@ mod live_tests {
             1,
         );
         let client = redis::Client::open(restricted_url).unwrap();
-        let manager = client.get_connection_manager().await.unwrap();
+        let manager = super::super::RedisConnection::connect(&client).await.unwrap();
         let driver = Arc::new(RedisDriver::new(client, manager).await);
         let (sender, receiver) = watch::channel(false);
         let (error_sender, mut errors) = tokio::sync::mpsc::unbounded_channel();
@@ -478,7 +473,7 @@ mod live_tests {
             1,
         );
         let client = redis::Client::open(restricted_url).unwrap();
-        let manager = client.get_connection_manager().await.unwrap();
+        let manager = super::super::RedisConnection::connect(&client).await.unwrap();
         let driver = Arc::new(RedisDriver::new(client, manager).await);
         let registry = QueryCancellations::default();
         let (registration, receiver, sender) = registry.register("abandoned").unwrap();

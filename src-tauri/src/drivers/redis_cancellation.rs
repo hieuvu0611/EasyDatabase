@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::{format_redis_value, parse_redis_command, RedisDriver};
 use crate::error::AppError;
 use crate::model::QueryResult;
-use redis::aio::{ConnectionLike, ConnectionManager};
+use redis::aio::ConnectionLike;
 use tokio::sync::watch;
 
 pub(super) fn supports(sql: &str) -> bool {
@@ -58,8 +58,8 @@ impl StopError {
     }
 }
 
-pub(super) async fn identify(
-    conn: &mut ConnectionManager,
+pub(super) async fn identify<C: ConnectionLike + Send>(
+    conn: &mut C,
 ) -> Result<(u64, String, String), AppError> {
     let name = format!("easydatabase-{}", uuid::Uuid::new_v4());
     redis::cmd("CLIENT")
@@ -135,22 +135,18 @@ async fn unblock(
     Ok(())
 }
 
-async fn wait_for_unblock<F>(
-    attempt: F,
-    notification_after: Duration,
-    report_error: &Arc<dyn Fn(String) + Send + Sync>,
-) -> Result<(), StopError>
+async fn wait_for_unblock<F>(attempt: F, timeout: Duration) -> Result<(), StopError>
 where
     F: Future<Output = Result<(), StopError>>,
 {
-    tokio::pin!(attempt);
-    tokio::select! {
-        result = &mut attempt => result,
-        _ = tokio::time::sleep(notification_after) => {
-            report_error("The Redis stop request is still pending; the connection remains reserved.".to_string());
-            attempt.await
-        }
-    }
+    tokio::time::timeout(timeout, attempt)
+        .await
+        .unwrap_or_else(|_| {
+            Err(StopError {
+                message: AppError::new("Redis stop request timed out"),
+                uncertain: true,
+            })
+        })
 }
 
 pub(super) async fn run(
@@ -173,6 +169,7 @@ pub(super) async fn run(
         _ = cancel.changed() => return Err(AppError::new("Redis command stopped before execution")),
     };
     driver.ensure_not_quarantined()?;
+    driver.reconnect_if_closed(&mut conn).await?;
     if *cancel.borrow() {
         return Err(AppError::new("Redis command stopped before execution"));
     }
@@ -186,33 +183,44 @@ pub(super) async fn run(
     for arg in &args[1..] {
         command.arg(arg);
     }
-    let execution = command.query_async::<_, redis::Value>(&mut *conn);
-    tokio::pin!(execution);
-    loop {
-        tokio::select! {
-            biased;
-            result = &mut execution => return result.map(format_redis_value).map_err(|error| AppError::new(error.to_string())),
-            _ = cancel.changed() => {
-                let result = match &driver.cancellation_identity {
-                    Ok((id, run_id, name)) => wait_for_unblock(
-                        unblock(driver, *id, run_id, name), Duration::from_secs(5), &report_error,
-                    ).await,
-                    Err(error) => Err(StopError::safe(error)),
-                };
-                match result {
-                    Ok(()) => return execution.await.map(format_redis_value).map_err(|error| AppError::new(format!("Stop requested; the command may already have completed. {error}"))),
-                    Err(error) => {
-                        if error.uncertain {
-                            driver.cancellation_quarantined.store(true, Ordering::Release);
-                            report_error(format!("Could not confirm the Redis stop request: {}. The command may still be running; disconnect and reconnect before using this connection again.", error.message));
-                        } else {
-                            report_error(format!("Could not stop the Redis command: {}. It may still be running.", error.message));
+    let uncertain_error = {
+        let execution = command.query_async::<_, redis::Value>(&mut *conn);
+        tokio::pin!(execution);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut execution => return result.map(format_redis_value).map_err(|error| AppError::new(error.to_string())),
+                _ = cancel.changed() => {
+                    let result = match &driver.cancellation_identity {
+                        Ok((id, run_id, name)) => wait_for_unblock(
+                            unblock(driver, *id, run_id, name), Duration::from_secs(5),
+                        ).await,
+                        Err(error) => Err(StopError::safe(error)),
+                    };
+                    match result {
+                        Ok(()) => return execution.await.map(format_redis_value).map_err(|error| AppError::new(format!("Stop requested; the command may already have completed. {error}"))),
+                        Err(error) => {
+                            if error.uncertain {
+                                driver.cancellation_quarantined.store(true, Ordering::Release);
+                                break error.message;
+                            } else {
+                                report_error(format!("Could not stop the Redis command: {}. It may still be running.", error.message));
+                            }
                         }
                     }
                 }
             }
         }
+    };
+    conn.task.abort();
+    if let Err(error) = (&mut conn.task).await {
+        if !error.is_cancelled() {
+            return Err(AppError::new(format!(
+                "Redis connection task failed while stopping: {error}"
+            )));
+        }
     }
+    Err(AppError::new(format!("Could not confirm the Redis stop request: {uncertain_error}. The execution connection was closed; the command may already have completed. Disconnect and reconnect.")))
 }
 
 #[cfg(test)]

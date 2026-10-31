@@ -65,7 +65,7 @@ pub trait Driver: Send + Sync {
     async fn count_rows(&self, table: &str) -> Result<u64, AppError>;
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError>;
     /// Whether this driver can interrupt an active console query on the server.
-    fn supports_query_cancellation(&self, _sql: &str) -> bool {
+    fn supports_query_cancellation(&self, _sql: &str, _read_only: bool) -> bool {
         false
     }
     async fn run_cancellable_query_in(
@@ -1512,8 +1512,7 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppEr
             };
             let client =
                 ::redis::Client::open(conn_url).map_err(|e| AppError::new(e.to_string()))?;
-            let manager = client
-                .get_connection_manager()
+            let manager = redis::RedisConnection::connect(&client)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
             let driver = Arc::new(redis::RedisDriver::new(client, manager).await);
