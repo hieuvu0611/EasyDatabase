@@ -320,6 +320,10 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
         });
       }
 
+      if (cancelRequests.has(threadId)) {
+        finish(host, threadId, { status: "cancelled", stepsUsed: steps });
+        return;
+      }
       if (toolCalls.some((c) => c.status === "pending_approval")) {
         finish(host, threadId, { status: "awaiting_approval", stepsUsed: steps });
         return;
@@ -327,6 +331,10 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
     }
     finish(host, threadId, { status: "budget_exhausted", stepsUsed: steps });
   } catch (err) {
+    if (cancelRequests.has(threadId)) {
+      finish(host, threadId, { status: "cancelled", stepsUsed: steps });
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err ?? "Unknown error");
     finish(host, threadId, { status: "failed", error: message }, message);
   }
@@ -392,11 +400,8 @@ export function normalizeInterruptedRuns(threads: AgentThread[]): AgentThread[] 
 export function cancelRun(host: AgentRunHost, threadId: string): void {
   const thread = host.get().threads.find((t) => t.id === threadId);
   if (!thread?.run) return;
-  if (thread.run.status === "running") {
-    cancelRequests.add(threadId);
-    return;
-  }
-  if (thread.run.status !== "awaiting_approval") return;
+  if (thread.run.status !== "running" && thread.run.status !== "awaiting_approval") return;
+  if (thread.run.status === "running") cancelRequests.add(threadId);
   patchThread(host, threadId, (t) => ({
     ...t,
     messages: t.messages.map((m) =>
@@ -412,5 +417,5 @@ export function cancelRun(host: AgentRunHost, threadId: string): void {
         : m
     ),
   }));
-  finish(host, threadId, { status: "cancelled" });
+  if (thread.run.status === "awaiting_approval") finish(host, threadId, { status: "cancelled" });
 }

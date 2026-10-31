@@ -253,6 +253,43 @@ describe("agent run state machine", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it("rejects pending proposals immediately when stopped during an automatic tool", async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    vi.spyOn(schemaApi, "listTables").mockImplementation(async () => {
+      started();
+      await new Promise<void>((resolve) => { release = resolve; });
+      return [] as never;
+    });
+    const write = vi.spyOn(schemaApi, "runQuery");
+    vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValueOnce(reply("", [
+      { id: "read", name: "list_tables", arguments: {} },
+      { id: "write", name: "execute_write_query", arguments: { sql: "DELETE FROM t" } },
+    ]));
+    const run = send("auto-safe");
+    await running;
+    useAgentStore.getState().cancelRun("th");
+    const messageId = thread().messages[1].id;
+    await useAgentStore.getState().approveToolCall("th", messageId, "write");
+    expect(write).not.toHaveBeenCalled();
+    expect(thread().messages[1].toolCalls?.[1].status).toBe("rejected");
+    release();
+    await run;
+    expect(thread().run?.status).toBe("cancelled");
+    expect(thread().messages[1].toolCalls?.[0].status).toBe("completed");
+  });
+
+  it("reports cancellation when the model fails after Stop", async () => {
+    vi.spyOn(agentApi, "sendAgentChatMessage").mockImplementationOnce(async () => {
+      useAgentStore.getState().cancelRun("th");
+      throw new Error("network failed");
+    });
+    await send("auto-safe");
+    expect(thread().run?.status).toBe("cancelled");
+    expect(useAgentStore.getState().error).toBeNull();
+  });
+
   it("keeps running with no component mounted: the run lives in the store", async () => {
     vi.spyOn(agentApi, "sendAgentChatMessage")
       .mockResolvedValueOnce(reply("", [{ id: "c1", name: "list_tables", arguments: {} }]))
@@ -287,7 +324,7 @@ describe("agent run state machine", () => {
       reply("", [{ id: `c${n}`, name: "run_read_query", arguments: { sql: `SELECT ${n++}` } }])
     );
     await send("auto-safe");
-    expect(thread().run?.status).toBe("budget_exhausted");
+    expect(thread().run?.status).toBe("cancelled");
 
     const api = vi.spyOn(agentApi, "sendAgentChatMessage").mockReset().mockResolvedValue(reply("fresh answer"));
     await send("auto-safe");
