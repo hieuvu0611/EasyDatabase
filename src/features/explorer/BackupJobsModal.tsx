@@ -5,6 +5,7 @@ import { useBackupStore, type BackupJob } from "../../stores/backupStore";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ExportJobDetails } from "../export/ExportJobDetails";
 import { JOB_SCOPE_CONN_LABEL, JOB_TYPE_LABEL, hasPercentProgress, jobType } from "./jobMeta";
+import { BackupCancelAction } from "./BackupCancelAction";
 
 interface Props {
   onClose: () => void;
@@ -49,6 +50,7 @@ export function BackupJobsModal({ onClose }: Props) {
           error={job.error}
         />
         {kind === "export" && <ExportJobDetails job={job} />}
+        {kind === "backup" && <BackupCancelAction job={job} />}
       </div>
     );
   };

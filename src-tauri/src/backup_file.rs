@@ -3,8 +3,15 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
+use crate::backup_cancellation::BackupCancellation;
 use crate::drivers::Driver;
 use crate::error::AppError;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BackupOutcome {
+    Completed,
+    Cancelled,
+}
 
 pub(crate) async fn write_backup(
     driver: &dyn Driver,
@@ -18,6 +25,35 @@ pub(crate) async fn write_backup(
 }
 
 async fn write_staged<F, Fut>(destination: &Path, write: F) -> Result<(), AppError>
+where
+    F: FnOnce(PathBuf) -> Fut,
+    Fut: Future<Output = Result<(), AppError>>,
+{
+    let cancellation = BackupCancellation::default();
+    write_staged_cancellable(destination, &cancellation, write)
+        .await
+        .map(|_| ())
+}
+
+pub(crate) async fn write_backup_cancellable(
+    driver: &dyn Driver,
+    namespace: Option<&str>,
+    destination: &Path,
+    cancellation: &BackupCancellation,
+) -> Result<BackupOutcome, AppError> {
+    write_staged_cancellable(destination, cancellation, |path| async move {
+        driver
+            .backup_to_path_cancellable_in(namespace, &path, cancellation)
+            .await
+    })
+    .await
+}
+
+async fn write_staged_cancellable<F, Fut>(
+    destination: &Path,
+    cancellation: &BackupCancellation,
+    write: F,
+) -> Result<BackupOutcome, AppError>
 where
     F: FnOnce(PathBuf) -> Fut,
     Fut: Future<Output = Result<(), AppError>>,
@@ -57,17 +93,24 @@ where
     }
 
     let result = match write(temporary.clone()).await {
+        Ok(()) if !cancellation.begin_publish() => Ok(BackupOutcome::Cancelled),
         Ok(()) => tokio::fs::rename(&temporary, destination)
             .await
+            .map(|()| BackupOutcome::Completed)
             .map_err(|e| AppError::new(format!("Failed to publish backup: {e}"))),
+        Err(_) if cancellation.was_interrupted() => Ok(BackupOutcome::Cancelled),
         Err(error) => Err(error),
     };
     let cleanup = tokio::fs::remove_dir_all(&temporary_dir).await;
     match (result, cleanup) {
-        (Ok(()), Ok(())) => Ok(()),
+        (Ok(outcome), Ok(())) => Ok(outcome),
         (Err(error), Ok(())) => Err(error),
-        (Ok(()), Err(cleanup)) => Err(AppError::new(format!(
+        (Ok(BackupOutcome::Completed), Err(cleanup)) => Err(AppError::new(format!(
             "Backup was published, but failed to remove {}: {cleanup}",
+            temporary_dir.display()
+        ))),
+        (Ok(BackupOutcome::Cancelled), Err(cleanup)) => Err(AppError::new(format!(
+            "Backup was cancelled, but failed to remove {}: {cleanup}",
             temporary_dir.display()
         ))),
         (Err(error), Err(cleanup)) => Err(AppError::new(format!(
@@ -81,6 +124,79 @@ where
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_during_dump_preserves_destination_and_cleans_staging() {
+        use tokio::io::AsyncWriteExt;
+
+        let dir = std::env::temp_dir().join(format!("ed-backup-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir(&dir).await.unwrap();
+        let destination = dir.join("backup.sql");
+        tokio::fs::write(&destination, b"original").await.unwrap();
+        let cancellation = BackupCancellation::default();
+        let result = write_staged_cancellable(&destination, &cancellation, |path| async {
+            let file = tokio::fs::File::create(path).await.unwrap();
+            let mut writer =
+                crate::backup_cancellation::CancellableWriter::new(file, &cancellation);
+            writer.write_all(b"partial").await.unwrap();
+            assert!(cancellation.cancel());
+            writer
+                .write_all(b"more")
+                .await
+                .map_err(|e| AppError::new(e.to_string()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, BackupOutcome::Cancelled);
+        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"original");
+        let mut entries = tokio::fs::read_dir(&dir).await.unwrap();
+        assert!(entries.next_entry().await.unwrap().is_some());
+        assert!(entries.next_entry().await.unwrap().is_none());
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_publication_discards_a_completed_dump() {
+        let dir = std::env::temp_dir().join(format!("ed-backup-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir(&dir).await.unwrap();
+        let destination = dir.join("backup.sql");
+        tokio::fs::write(&destination, b"original").await.unwrap();
+        let cancellation = BackupCancellation::default();
+        let result = write_staged_cancellable(&destination, &cancellation, |path| async {
+            tokio::fs::write(path, b"complete").await.unwrap();
+            assert!(cancellation.cancel());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, BackupOutcome::Cancelled);
+        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"original");
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_does_not_hide_an_unrelated_dump_error() {
+        let dir = std::env::temp_dir().join(format!("ed-backup-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir(&dir).await.unwrap();
+        let destination = dir.join("backup.sql");
+        let cancellation = BackupCancellation::default();
+        let error = write_staged_cancellable(&destination, &cancellation, |_path| async {
+            assert!(cancellation.cancel());
+            Err(AppError::new("database error"))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, "database error");
+        assert!(!destination.exists());
+        assert!(tokio::fs::read_dir(&dir)
+            .await
+            .unwrap()
+            .next_entry()
+            .await
+            .unwrap()
+            .is_none());
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
 
     #[tokio::test]
     async fn failure_preserves_existing_backup_and_removes_partial_file() {
@@ -173,6 +289,76 @@ mod tests {
             tokio::fs::read_to_string(&destination).await.unwrap(),
             backup
         );
+        let mut entries = tokio::fs::read_dir(&dir).await.unwrap();
+        assert!(entries.next_entry().await.unwrap().is_some());
+        assert!(entries.next_entry().await.unwrap().is_none());
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires BACKUP_FILE_TEST_PG_URL pointing to a disposable PostgreSQL database"]
+    async fn postgres_backup_cancellation_preserves_existing_file() {
+        use crate::drivers::postgres::PostgresDriver;
+        use std::collections::HashMap;
+        use std::sync::{Arc, RwLock};
+
+        let url = std::env::var("BACKUP_FILE_TEST_PG_URL").unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::raw_sql("DROP TABLE IF EXISTS backup_cancel_test; CREATE TABLE backup_cancel_test AS SELECT n AS id, repeat('x', 1000) AS payload FROM generate_series(1, 100000) AS n")
+            .execute(&pool).await.unwrap();
+        let driver = Arc::new(PostgresDriver {
+            pool,
+            schema: RwLock::new("public".into()),
+            type_cache: RwLock::new(HashMap::new()),
+        });
+        let dir = std::env::temp_dir().join(format!("ed-backup-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir(&dir).await.unwrap();
+        let destination = dir.join("backup.sql");
+        tokio::fs::write(&destination, b"original").await.unwrap();
+        let cancellation = Arc::new(BackupCancellation::default());
+        let task_driver = driver.clone();
+        let task_cancel = cancellation.clone();
+        let task_path = destination.clone();
+        let task = tokio::spawn(async move {
+            write_backup_cancellable(
+                task_driver.as_ref(),
+                Some("public"),
+                &task_path,
+                &task_cancel,
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            loop {
+                let mut entries = tokio::fs::read_dir(&dir).await.unwrap();
+                while let Some(entry) = entries.next_entry().await.unwrap() {
+                    let staged = entry.path().join("backup");
+                    if tokio::fs::metadata(staged)
+                        .await
+                        .is_ok_and(|m| m.len() > 65536)
+                    {
+                        return;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(cancellation.cancel());
+        assert_eq!(task.await.unwrap().unwrap(), BackupOutcome::Cancelled);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            sqlx::query("SELECT 1").execute(&driver.pool),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"original");
         let mut entries = tokio::fs::read_dir(&dir).await.unwrap();
         assert!(entries.next_entry().await.unwrap().is_some());
         assert!(entries.next_entry().await.unwrap().is_none());

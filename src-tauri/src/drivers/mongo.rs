@@ -1156,10 +1156,24 @@ impl Driver for MongoDriver {
         namespace: Option<&str>,
         output_path: &std::path::Path,
     ) -> Result<(), AppError> {
+        let cancellation = crate::backup_cancellation::BackupCancellation::default();
+        self.backup_to_path_cancellable_in(namespace, output_path, &cancellation)
+            .await
+    }
+
+    async fn backup_to_path_cancellable_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+        cancellation: &crate::backup_cancellation::BackupCancellation,
+    ) -> Result<(), AppError> {
         let file = tokio::fs::File::create(output_path)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
-        let mut writer = tokio::io::BufWriter::new(file);
+        let mut writer = crate::backup_cancellation::CancellableWriter::new(
+            tokio::io::BufWriter::new(file),
+            cancellation,
+        );
         self.write_logical_dump_to_writer(namespace, &mut writer)
             .await?;
         tokio::io::AsyncWriteExt::flush(&mut writer)

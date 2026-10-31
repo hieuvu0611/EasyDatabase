@@ -103,6 +103,8 @@ pub fn start_database_backup(
     let driver = state.driver(&conn_id)?;
     let app_handle_clone = app_handle.clone();
     let backup_id_clone = backup_id.clone();
+    let cancel = state.register_backup(&backup_id);
+    let state = state.inner().clone();
 
     tauri::async_runtime::spawn(async move {
         // Emit running event
@@ -120,14 +122,16 @@ pub fn start_database_backup(
         );
 
         // Run backup in the requested namespace without mutating connection-wide driver state.
-        match crate::backup_file::write_backup(
+        let result = crate::backup_file::write_backup_cancellable(
             driver.as_ref(),
             db_name.as_deref(),
             std::path::Path::new(&output_path),
+            &cancel,
         )
-        .await
-        {
-            Ok(()) => {
+        .await;
+        state.finish_backup(&backup_id_clone);
+        match result {
+            Ok(crate::backup_file::BackupOutcome::Completed) => {
                 let _ = app_handle_clone.emit(
                     "backup-status",
                     BackupStatusPayload {
@@ -135,6 +139,20 @@ pub fn start_database_backup(
                         job_type: "backup".to_string(),
                         status: "completed".to_string(),
                         progress: Some(100),
+                        current: None,
+                        total: None,
+                        error: None,
+                    },
+                );
+            }
+            Ok(crate::backup_file::BackupOutcome::Cancelled) => {
+                let _ = app_handle_clone.emit(
+                    "backup-status",
+                    BackupStatusPayload {
+                        id: backup_id_clone.clone(),
+                        job_type: "backup".to_string(),
+                        status: "cancelled".to_string(),
+                        progress: Some(0),
                         current: None,
                         total: None,
                         error: None,
@@ -159,6 +177,15 @@ pub fn start_database_backup(
     });
 
     Ok(backup_id)
+}
+
+#[tauri::command]
+pub fn cancel_database_backup(job_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    if state.cancel_backup(&job_id) {
+        Ok(())
+    } else {
+        Err(AppError::new("Backup job not found or already publishing"))
+    }
 }
 
 #[allow(dead_code)]
