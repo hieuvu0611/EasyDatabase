@@ -1478,6 +1478,46 @@ impl Driver for MysqlDriver {
 
         Ok(outcome)
     }
+
+    async fn execute_script_in(
+        &self,
+        namespace: Option<&str>,
+        statements: &[String],
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
+    ) -> Result<ScriptOutcome, AppError> {
+        let mut outcome = ScriptOutcome::default();
+        if crate::restore_cancellation::cancelled(cancellation) {
+            return Ok(outcome.cancelled());
+        }
+        // A dedicated session preserves script state without returning USE or transactions to the pool.
+        let mut conn = sqlx::MySqlConnection::connect_with(&self.pool.connect_options()).await?;
+        if let Some(database) = namespace.filter(|value| !value.trim().is_empty()) {
+            select_schema_on_connection(&mut conn, database).await?;
+        }
+        let total = statements.len();
+        for (i, stmt) in statements.iter().enumerate() {
+            if crate::restore_cancellation::cancelled(cancellation) {
+                return Ok(outcome.cancelled());
+            }
+            if i + 1 == total && !crate::restore_cancellation::begin_finish(cancellation) {
+                return Ok(outcome.cancelled());
+            }
+            if let Err(error) = sqlx::query(stmt).execute(&mut conn).await {
+                let message = format!("Error at statement {}/{}: {}", i + 1, total, error);
+                if !continue_on_error {
+                    return Err(AppError::new(message));
+                }
+                outcome = outcome.with_error(message);
+            }
+            on_progress(i + 1);
+        }
+        if !crate::restore_cancellation::begin_finish(cancellation) {
+            return Ok(outcome.cancelled());
+        }
+        Ok(outcome)
+    }
 }
 
 /// Convert a JSON value to a SQL literal string (for MySQL).

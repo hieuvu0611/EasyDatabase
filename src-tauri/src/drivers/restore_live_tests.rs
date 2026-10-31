@@ -12,6 +12,47 @@ use sqlx::PgPool;
 
 #[tokio::test]
 #[ignore = "needs a disposable MySQL (RESTORE_TEST_MYSQL_URL)"]
+async fn mysql_restore_uses_requested_database_and_keeps_session_state() {
+    let url = std::env::var("RESTORE_TEST_MYSQL_URL").unwrap();
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let driver = MysqlDriver { pool: pool.clone() };
+    let database = format!("restore`{}", uuid::Uuid::new_v4().simple());
+    let quoted = super::mysql::quote_ident(&database);
+    sqlx::query(&format!("CREATE DATABASE {quoted}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let statements = vec![
+        "CREATE TABLE test (id INT)".into(),
+        "SET @restore_value = 42".into(),
+        "INSERT INTO test VALUES (@restore_value)".into(),
+    ];
+    driver
+        .execute_script_in(Some(&database), &statements, false, &|_| {}, None)
+        .await
+        .unwrap();
+    let value: i32 = sqlx::query_scalar(&format!("SELECT id FROM {quoted}.test"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(value, 42);
+    let selected: Option<String> = sqlx::query_scalar("SELECT DATABASE()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_ne!(selected.as_deref(), Some(database.as_str()));
+    sqlx::query(&format!("DROP DATABASE {quoted}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable MySQL (RESTORE_TEST_MYSQL_URL)"]
 async fn mysql_restore_cancel_stops_after_completed_statement() {
     let url = std::env::var("RESTORE_TEST_MYSQL_URL").unwrap();
     let pool = sqlx::MySqlPool::connect(&url).await.unwrap();
