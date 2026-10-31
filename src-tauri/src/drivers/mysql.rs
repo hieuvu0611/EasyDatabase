@@ -318,6 +318,31 @@ async fn select_schema_on_connection(
 }
 
 impl MysqlDriver {
+    async fn script_connection(&self) -> Result<sqlx::MySqlConnection, AppError> {
+        let timeout: Option<(u64,)> = match sqlx::query_as("SELECT @@SESSION.max_execution_time")
+            .fetch_one(&self.pool)
+            .await
+        {
+            Ok(timeout) => Some(timeout),
+            Err(sqlx::Error::Database(error))
+                if error
+                    .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+                    .is_some_and(|error| error.number() == 1193) =>
+            {
+                None
+            }
+            Err(error) => return Err(error.into()),
+        };
+        // Fresh sessions isolate script state but bypass the pool's after_connect hook.
+        let mut conn = sqlx::MySqlConnection::connect_with(&self.pool.connect_options()).await?;
+        if let Some((timeout,)) = timeout {
+            sqlx::query(&format!("SET SESSION max_execution_time = {timeout}"))
+                .execute(&mut conn)
+                .await?;
+        }
+        Ok(conn)
+    }
+
     fn schema_script_database(&self, namespace: Option<&str>) -> Result<String, AppError> {
         let options = self.pool.connect_options();
         namespace
@@ -642,27 +667,7 @@ impl Driver for MysqlDriver {
     ) -> Result<(), AppError> {
         let statements = crate::drivers::schema_script_statements(sql)?;
         let database = self.schema_script_database(namespace)?;
-        let timeout: Option<(u64,)> = match sqlx::query_as("SELECT @@SESSION.max_execution_time")
-            .fetch_one(&self.pool)
-            .await
-        {
-            Ok(timeout) => Some(timeout),
-            Err(sqlx::Error::Database(error))
-                if error
-                    .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-                    .is_some_and(|error| error.number() == 1193) =>
-            {
-                None
-            }
-            Err(error) => return Err(error.into()),
-        };
-        // Use a fresh session so USE and temporary tables cannot leak across operations.
-        let mut conn = sqlx::MySqlConnection::connect_with(&self.pool.connect_options()).await?;
-        if let Some((timeout,)) = timeout {
-            sqlx::query(&format!("SET SESSION max_execution_time = {timeout}"))
-                .execute(&mut conn)
-                .await?;
-        }
+        let mut conn = self.script_connection().await?;
         select_schema_on_connection(&mut conn, &database).await?;
         for (index, statement) in statements.iter().enumerate() {
             if let Err(error) = sqlx::query(statement).execute(&mut conn).await {
@@ -1491,8 +1496,7 @@ impl Driver for MysqlDriver {
         if crate::restore_cancellation::cancelled(cancellation) {
             return Ok(outcome.cancelled());
         }
-        // A dedicated session preserves script state without returning USE or transactions to the pool.
-        let mut conn = sqlx::MySqlConnection::connect_with(&self.pool.connect_options()).await?;
+        let mut conn = self.script_connection().await?;
         if let Some(database) = namespace.filter(|value| !value.trim().is_empty()) {
             select_schema_on_connection(&mut conn, database).await?;
         }

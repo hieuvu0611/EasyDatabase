@@ -12,6 +12,32 @@ use sqlx::PgPool;
 
 #[tokio::test]
 #[ignore = "needs a disposable MySQL (RESTORE_TEST_MYSQL_URL)"]
+async fn mysql_restore_honors_configured_query_timeout() {
+    let url = std::env::var("RESTORE_TEST_MYSQL_URL").unwrap();
+    let pool = crate::db::connect_mysql(&url, 1, 5, Some(100))
+        .await
+        .unwrap();
+    let driver = MysqlDriver { pool };
+    let error = driver
+        .execute_script_in(
+            None,
+            &["SELECT 1 WHERE SLEEP(2) = 0".into()],
+            false,
+            &|_| {},
+            None,
+        )
+        .await
+        .expect_err("restore query must honor the pool's execution timeout");
+    assert!(
+        error
+            .to_string()
+            .contains("maximum statement execution time"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable MySQL (RESTORE_TEST_MYSQL_URL)"]
 async fn mysql_restore_uses_requested_database_and_keeps_session_state() {
     let url = std::env::var("RESTORE_TEST_MYSQL_URL").unwrap();
     let pool = sqlx::mysql::MySqlPoolOptions::new()
