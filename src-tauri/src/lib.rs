@@ -16,6 +16,10 @@ mod state;
 use state::AppState;
 use tauri::Emitter;
 
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[allow(clippy::expect_used)]
 pub fn run() {
@@ -156,7 +160,7 @@ pub fn run() {
             commands::mock::generate_mock_data,
             commands::app_lifecycle::exit_app,
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
@@ -167,4 +171,31 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod capability_tests {
+    #[test]
+    fn agent_popout_can_listen_and_unlisten_without_granting_other_windows() {
+        let mut context = super::app_context();
+        let authority = context.runtime_authority_mut();
+        for command in ["plugin:event|listen", "plugin:event|unlisten"] {
+            assert!(authority
+                .resolve_access(
+                    command,
+                    "agent-popout",
+                    "agent-popout",
+                    &tauri::ipc::Origin::Local
+                )
+                .is_some());
+            assert!(authority
+                .resolve_access(
+                    command,
+                    "unrelated",
+                    "unrelated",
+                    &tauri::ipc::Origin::Local
+                )
+                .is_none());
+        }
+    }
 }

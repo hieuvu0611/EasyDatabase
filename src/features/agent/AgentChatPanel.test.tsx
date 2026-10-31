@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { AgentChatPanel } from "./AgentChatPanel";
 import { AiModelsHubSection } from "./AiModelsHubSection";
 import { AgentKnowledgeSection } from "./AgentKnowledgeSection";
@@ -30,6 +32,7 @@ const PG_TARGET: AgentActionTarget = {
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 function chooseHeaderMenuItem(name: string) {
   fireEvent.click(screen.getByRole("button", { name: "More actions" }));
@@ -46,6 +49,8 @@ function addPreset(prefix: string) {
 describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(invoke).mockReset();
+    vi.mocked(listen).mockReset();
     useSettingsStore.setState({
       settings: structuredClone(DEFAULT_SETTINGS),
       loaded: true,
@@ -91,6 +96,38 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("sends and stops a model request from the detached agent panel", async () => {
+    let ready: (event: { payload: string }) => void = () => {};
+    let rejectRequest: (error: Error) => void = () => {};
+    let requestId = "";
+    const unlisten = vi.fn();
+    vi.mocked(listen).mockImplementation(async (_event, handler) => {
+      ready = handler as typeof ready;
+      return unlisten;
+    });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "agent_chat") {
+        requestId = (args as { requestId: string }).requestId;
+        return new Promise((_resolve, reject) => { rejectRequest = reject; });
+      }
+      if (command === "cancel_agent_chat") {
+        expect(args).toEqual({ requestId });
+        rejectRequest(new Error("Agent request cancelled"));
+      }
+      return undefined;
+    });
+    useAgentStore.setState({ includeSchemaContext: false, includeActiveTabContext: false });
+    render(<AgentChatPanel isPopoutWindow onOpenSettings={vi.fn()} />);
+    fireEvent.change(screen.getByTestId("agent-chat-input"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByTestId("agent-send-btn"));
+    await waitFor(() => expect(requestId).not.toBe(""));
+    ready({ payload: requestId });
+    fireEvent.click(screen.getByTestId("agent-stop-btn"));
+    await screen.findByTestId("agent-run-cancelled-alert");
+    expect(invoke).toHaveBeenCalledWith("cancel_agent_chat", { requestId });
+    expect(unlisten).toHaveBeenCalledOnce();
   });
 
   it("allows adding multiple model presets, configuring API keys, and setting task/agent defaults in AiModelsHubSection", () => {
