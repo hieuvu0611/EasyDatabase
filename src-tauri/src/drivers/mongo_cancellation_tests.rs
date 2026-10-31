@@ -4,6 +4,63 @@ use super::*;
 use mongodb::bson::doc;
 
 #[tokio::test]
+#[ignore = "requires a disposable MongoDB in TOOLSQL_TEST_MONGO_URI"]
+async fn cancellable_mql_matches_the_normal_path_when_not_stopped() {
+    let uri = std::env::var("TOOLSQL_TEST_MONGO_URI").expect("test MongoDB URI");
+    let options = crate::db::mongo_options(&uri).await.expect("options");
+    let client = mongodb::Client::with_options(options.clone()).expect("client");
+    let prefix = format!("ed_cancel_equiv_{}", uuid::Uuid::new_v4().simple());
+    let normal_db = format!("{prefix}_normal");
+    let cancel_db = format!("{prefix}_cancel");
+    let driver = MongoDriver::with_cancellation_options(client.clone(), normal_db.clone(), options);
+    let queries = [
+        r#"db.createCollection("items")"#,
+        r#"db.items.insertOne({"_id":1,"value":1})"#,
+        r#"db.items.insertOne({"_id":2,"value":2})"#,
+        r#"db.items.updateOne({"_id":1},{"$set":{"value":3}})"#,
+        r#"db.items.updateMany({},{"$inc":{"value":1}})"#,
+        r#"db.items.find({},{"_id":1,"value":1}).sort({"_id":1}).limit(2)"#,
+        r#"SELECT * FROM "items" ORDER BY "value" DESC LIMIT 1"#,
+        r#"db.items.countDocuments({"value":{"$gte":3}})"#,
+        r#"db.items.deleteOne({"_id":1})"#,
+        r#"db.items.deleteMany({})"#,
+        r#"db.items.drop()"#,
+    ];
+    for query in queries {
+        let normal = driver
+            .run_query_in(Some(&normal_db), query)
+            .await
+            .expect(query);
+        let (_sender, receiver) = tokio::sync::watch::channel(false);
+        let cancellable = driver
+            .run_cancellable_query_in(
+                Some(&cancel_db),
+                query,
+                false,
+                receiver,
+                Arc::new(|error| panic!("{error}")),
+            )
+            .await
+            .expect(query);
+        assert_eq!(
+            serde_json::to_value(normal).expect("normal result"),
+            serde_json::to_value(cancellable).expect("cancellable result"),
+            "{query}"
+        );
+    }
+    client
+        .database(&normal_db)
+        .drop()
+        .await
+        .expect("cleanup normal");
+    client
+        .database(&cancel_db)
+        .drop()
+        .await
+        .expect("cleanup cancellable");
+}
+
+#[tokio::test]
 #[ignore = "requires disposable MongoDB with enableTestCommands=1 in TOOLSQL_TEST_MONGO_URI"]
 async fn stop_interrupts_find_without_affecting_other_sessions() {
     let uri = std::env::var("TOOLSQL_TEST_MONGO_URI").expect("test MongoDB URI");
