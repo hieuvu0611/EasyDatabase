@@ -1188,7 +1188,7 @@ impl Driver for MongoDriver {
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<ScriptOutcome, AppError> {
-        self.execute_script_in(None, statements, continue_on_error, on_progress)
+        self.execute_script_in(None, statements, continue_on_error, on_progress, None)
             .await
     }
 
@@ -1198,21 +1198,35 @@ impl Driver for MongoDriver {
         statements: &[String],
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
     ) -> Result<ScriptOutcome, AppError> {
         let total = statements.len();
         if total == 0 {
-            return Ok(ScriptOutcome::default());
+            let outcome = ScriptOutcome::default();
+            return Ok(if crate::restore_cancellation::begin_finish(cancellation) {
+                outcome
+            } else {
+                outcome.cancelled()
+            });
         }
 
         let db_name = self.resolve_db(namespace);
         let db = self.client.database(&db_name);
         let mut outcome = ScriptOutcome::default();
+        let last_statement = statements.iter().rposition(|stmt| {
+            !crate::drivers::strip_leading_comments(stmt)
+                .trim()
+                .is_empty()
+        });
 
         let mut current_coll: Option<String> = None;
         let mut pending_docs: Vec<Document> = Vec::new();
         let mut pending_indices: Vec<usize> = Vec::new();
 
         for (i, stmt) in statements.iter().enumerate() {
+            if crate::restore_cancellation::cancelled(cancellation) {
+                return Ok(outcome.cancelled());
+            }
             let trimmed = crate::drivers::strip_leading_comments(stmt).trim();
             if trimmed.is_empty() {
                 on_progress(i + 1);
@@ -1281,6 +1295,14 @@ impl Driver for MongoDriver {
                 current_coll = None;
 
                 // Run MQL
+                if crate::restore_cancellation::cancelled(cancellation) {
+                    return Ok(outcome.cancelled());
+                }
+                if Some(i) == last_statement
+                    && !crate::restore_cancellation::begin_finish(cancellation)
+                {
+                    return Ok(outcome.cancelled());
+                }
                 if let Err(e) = self.run_mql(&db_name, trimmed).await {
                     let msg = format!("Error at statement {}/{}: {}", i + 1, total, e);
                     if !continue_on_error {
@@ -1293,8 +1315,14 @@ impl Driver for MongoDriver {
         }
 
         // Flush remainder
+        if crate::restore_cancellation::cancelled(cancellation) {
+            return Ok(outcome.cancelled());
+        }
         if let Some(ref c) = current_coll {
             if !pending_docs.is_empty() {
+                if !crate::restore_cancellation::begin_finish(cancellation) {
+                    return Ok(outcome.cancelled());
+                }
                 let collection: mongodb::Collection<Document> = db.collection(c);
                 let docs = std::mem::take(&mut pending_docs);
                 match collection.insert_many(docs).await {
@@ -1313,6 +1341,9 @@ impl Driver for MongoDriver {
             }
         }
 
+        if !crate::restore_cancellation::begin_finish(cancellation) {
+            return Ok(outcome.cancelled());
+        }
         Ok(outcome)
     }
 }

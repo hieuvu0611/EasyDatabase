@@ -64,14 +64,14 @@ export function BackupProgressWidget() {
               status={latestJob.status === "completed" ? "done" : latestJob.status}
               icon={kind === "restore" || kind === "download" ? "upload" : "download"}
               progress={hasPercentProgress(latestJob) ? Math.min(100, Math.max(0, latestJob.progress)) : undefined}
-              error={latestJob.error}
+              error={kind === "restore" && latestJob.status === "cancelled" ? [t("restoreCancelledWarning"), latestJob.error].filter(Boolean).join(" ") : latestJob.error}
             />
           </div>
           <IconButton icon="external" label={t("openTasksManager")} onClick={() => setShowManager(true)} />
           <IconButton icon="x" label={t("dismiss")} onClick={() => setVisible(false)} />
         </div>
         {kind === "export" && <ExportJobDetails job={latestJob} />}
-        {kind === "backup" && <BackupCancelAction key={latestJob.id} job={latestJob} />}
+        {(kind === "backup" || kind === "restore") && <BackupCancelAction key={latestJob.id} job={latestJob} />}
       </div>
 
       {showManager && <BackupJobsModal onClose={() => setShowManager(false)} />}

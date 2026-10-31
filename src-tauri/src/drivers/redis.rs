@@ -761,7 +761,7 @@ impl Driver for RedisDriver {
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<ScriptOutcome, AppError> {
-        self.execute_script_in(None, statements, continue_on_error, on_progress)
+        self.execute_script_in(None, statements, continue_on_error, on_progress, None)
             .await
     }
 
@@ -771,14 +771,25 @@ impl Driver for RedisDriver {
         statements: &[String],
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
     ) -> Result<ScriptOutcome, AppError> {
         let total = statements.len();
         let mut outcome = ScriptOutcome::default();
+        let last_command = statements.iter().rposition(|stmt| {
+            let trimmed = stmt.trim();
+            !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("--")
+        });
         for (i, stmt) in statements.iter().enumerate() {
+            if crate::restore_cancellation::cancelled(cancellation) {
+                return Ok(outcome.cancelled());
+            }
             let trimmed = stmt.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("--") {
                 on_progress(i + 1);
                 continue;
+            }
+            if Some(i) == last_command && !crate::restore_cancellation::begin_finish(cancellation) {
+                return Ok(outcome.cancelled());
             }
             if let Err(e) = self.run_query_in(namespace, trimmed).await {
                 let message = format!("Error at statement {}/{}: {}", i + 1, total, e);
@@ -788,6 +799,9 @@ impl Driver for RedisDriver {
                 outcome = outcome.with_error(message);
             }
             on_progress(i + 1);
+        }
+        if !crate::restore_cancellation::begin_finish(cancellation) {
+            return Ok(outcome.cancelled());
         }
         Ok(outcome)
     }
