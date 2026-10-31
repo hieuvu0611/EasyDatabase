@@ -13,16 +13,17 @@ describe("console query cancellation transport", () => {
   });
 
   it("registers the listener first, filters request IDs, and releases it on completion", async () => {
-    let ready: (event: { payload: string }) => void = () => {};
+    let ready: (event: { payload: { request_id: string; cooperative: boolean } }) => void = () => {};
     mocks.listen.mockImplementation(async (name, handler) => { if (name === "console-query-ready") ready = handler; return mocks.unlisten; });
     mocks.invoke.mockImplementation(async () => {
-      ready({ payload: "other" });
-      ready({ payload: "current" });
+      ready({ payload: { request_id: "other", cooperative: false } });
+      ready({ payload: { request_id: "current", cooperative: true } });
       return { columns: [], rows: [] };
     });
     const onReady = vi.fn();
     await runConsoleQuery("connection", "SELECT 1", undefined, "current", false, onReady, vi.fn());
     expect(onReady).toHaveBeenCalledTimes(1);
+    expect(onReady).toHaveBeenCalledWith(true);
     expect(mocks.listen.mock.invocationCallOrder[0]).toBeLessThan(mocks.invoke.mock.invocationCallOrder[0]);
     expect(mocks.unlisten).toHaveBeenCalledTimes(2);
   });

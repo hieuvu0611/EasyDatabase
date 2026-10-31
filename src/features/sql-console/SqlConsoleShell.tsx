@@ -379,6 +379,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   const [errorLocation, setErrorLocation] = useState<ErrorRange | null>(null);
   const [running, setRunning] = useState(false);
   const [cancellableRequest, setCancellableRequest] = useState<string | null>(null);
+  const [cooperativeStop, setCooperativeStop] = useState(false);
   const [stopping, setStopping] = useState(false);
   const activeRequest = useRef<string | null>(null);
   const [elapsed, setElapsed] = useState<number | null>(null);
@@ -474,8 +475,11 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     const requestId = crypto.randomUUID();
     activeRequest.current = requestId;
     try {
-      const r = await runConsoleQuery(connId, textToRun, effectiveNamespace, requestId, readOnly, () => {
-        if (activeRequest.current === requestId) setCancellableRequest(requestId);
+      const r = await runConsoleQuery(connId, textToRun, effectiveNamespace, requestId, readOnly, (cooperative) => {
+        if (activeRequest.current === requestId) {
+          setCooperativeStop(cooperative);
+          setCancellableRequest(requestId);
+        }
       }, (message) => {
         if (activeRequest.current === requestId) {
           setStopping(false);
@@ -499,6 +503,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     } finally {
       activeRequest.current = null;
       setCancellableRequest(null);
+      setCooperativeStop(false);
       setStopping(false);
       setElapsed(Date.now() - startRef.current);
       setRunning(false);
@@ -718,6 +723,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
         noConn={noConn}
         running={running}
         canStop={cancellableRequest !== null}
+        cooperativeStop={cooperativeStop}
         stopping={stopping}
         onStop={stopQuery}
         hasQueryText={hasQueryText}

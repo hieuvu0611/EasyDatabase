@@ -472,6 +472,7 @@ export function cancelRun(host: AgentRunHost, threadId: string): void {
     stopReadRequest(threadId, request);
   }
   cancelRequests.add(threadId);
+  setRun(host, threadId, { stopRequested: true });
   if (thread.run.status === "running") {
     stopModelRequest(host, threadId);
   }

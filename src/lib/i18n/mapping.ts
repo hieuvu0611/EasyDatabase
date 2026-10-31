@@ -628,6 +628,8 @@ export const translations = {
     // SQL Console
     runQueryBtn: "Run",
     sqlStopQuery: "Stop query",
+    sqlStopAfterStatement: "Stop after current statement",
+    sqlStopWaiting: "Waiting for the current statement to finish; it may still change data.",
     runAllBtn: "Run All",
     messagesTab: "Messages",
     resultsTab: "Results",
@@ -1047,6 +1049,7 @@ export const translations = {
     agentInputPlaceholder: "Ask about your schema, write SQL/MQL, debug errors, or optimize queries... (Enter to send, Shift+Enter for newline)",
     agentSendBtnLabel: "Send message",
     agentSendingStatus: "Thinking...",
+    agentStoppingStatus: "Stopping; the current operation may need to finish first.",
     agentStopRequestFailed: "Failed to stop the agent request. Try again",
     agentReasoningToggle: "Reasoning / Thought Process",
     agentCopyCodeBtn: "Copy",
@@ -1777,6 +1780,8 @@ export const translations = {
     // SQL Console
     runQueryBtn: "Chạy",
     sqlStopQuery: "Dừng truy vấn",
+    sqlStopAfterStatement: "Dừng sau câu lệnh hiện tại",
+    sqlStopWaiting: "Đang chờ câu lệnh hiện tại kết thúc; câu lệnh vẫn có thể thay đổi dữ liệu.",
     runAllBtn: "Chạy tất cả",
     messagesTab: "Nhật ký lệnh",
     resultsTab: "Kết quả",
@@ -2196,6 +2201,7 @@ export const translations = {
     agentInputPlaceholder: "Hỏi về schema, nhờ viết SQL/MQL, sửa lỗi hoặc tối ưu truy vấn... (Enter để gửi, Shift+Enter xuống dòng)",
     agentSendBtnLabel: "Gửi tin nhắn",
     agentSendingStatus: "Đang suy nghĩ...",
+    agentStoppingStatus: "Đang dừng; có thể cần chờ thao tác hiện tại kết thúc.",
     agentStopRequestFailed: "Không thể dừng yêu cầu agent. Vui lòng thử lại",
     agentReasoningToggle: "Quá trình suy luận (Thinking)",
     agentCopyCodeBtn: "Sao chép",

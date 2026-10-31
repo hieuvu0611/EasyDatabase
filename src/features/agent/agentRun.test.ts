@@ -322,7 +322,7 @@ describe("agent run state machine", () => {
   });
 
   it("stops an active read once the backend registers its request", async () => {
-    let ready!: () => void;
+    let ready!: (cooperative: boolean) => void;
     let rejectQuery!: (error: Error) => void;
     vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((_conn, _sql, _ns, _id, _readOnly, onReady) => {
       ready = onReady;
@@ -338,7 +338,7 @@ describe("agent run state machine", () => {
     await vi.waitFor(() => expect(ready).toBeDefined());
     useAgentStore.getState().cancelRun("th");
     expect(cancel).not.toHaveBeenCalled();
-    ready();
+    ready(false);
     await run;
     expect(cancel).toHaveBeenCalledOnce();
     expect(thread().run?.status).toBe("cancelled");
@@ -347,7 +347,7 @@ describe("agent run state machine", () => {
   it("waits for an approved read to stop before marking the run cancelled", async () => {
     let rejectQuery!: (error: Error) => void;
     vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((_conn, _sql, _ns, _id, _readOnly, onReady) => {
-      onReady();
+      onReady(false);
       return new Promise((_resolve, reject) => { rejectQuery = reject; });
     });
     const cancel = vi.spyOn(consoleQueryApi, "cancelConsoleQuery").mockResolvedValue();

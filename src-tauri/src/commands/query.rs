@@ -14,6 +14,12 @@ struct QueryCancellationError {
     message: String,
 }
 
+#[derive(Clone, serde::Serialize)]
+struct QueryCancellationReady {
+    request_id: String,
+    cooperative: bool,
+}
+
 #[tauri::command]
 pub async fn run_console_query(
     conn_id: String,
@@ -46,7 +52,13 @@ pub async fn run_console_query(
     }
     let (registration, cancel, sender) = state.query_cancellations.register(&request_id)?;
     window
-        .emit("console-query-ready", &request_id)
+        .emit(
+            "console-query-ready",
+            QueryCancellationReady {
+                request_id: request_id.clone(),
+                cooperative: driver.query_cancellation_is_cooperative(),
+            },
+        )
         .map_err(|error| {
             AppError::new(format!("Failed to register query cancellation: {error}"))
         })?;

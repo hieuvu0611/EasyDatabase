@@ -66,8 +66,12 @@ pub trait Driver: Send + Sync {
     /// Total rows (SQL) / documents (Mongo) in a table or collection.
     async fn count_rows(&self, table: &str) -> Result<u64, AppError>;
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError>;
-    /// Whether this driver can interrupt an active console query on the server.
+    /// Whether this driver offers a stop action for console execution.
     fn supports_query_cancellation(&self, _sql: &str, _read_only: bool) -> bool {
+        false
+    }
+    /// Cooperative drivers wait for the current statement before stopping.
+    fn query_cancellation_is_cooperative(&self) -> bool {
         false
     }
     async fn run_cancellable_query_in(
