@@ -5,6 +5,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { capFinishedJobs, MAX_FINISHED_JOBS, useBackupStore, type BackupJob } from "./backupStore";
+import { whenJobStatus } from "../features/checkpoint/checkpointJobs";
 
 const makeJob = (id: string, status: BackupJob["status"]): BackupJob => ({
   id,
@@ -71,5 +72,18 @@ describe("useBackupStore", () => {
     store.updateJob("done", "cancelled");
     store.updateJob("done", "running", undefined, 90);
     expect(useBackupStore.getState().jobs[0].status).toBe("cancelled");
+  });
+
+  it("retains the terminal status of an old running job so its workflow can continue", async () => {
+    const store = useBackupStore.getState();
+    store.addJob(makeJob("long-running", "running"));
+    const outcome = whenJobStatus("long-running");
+    for (let i = 0; i < MAX_FINISHED_JOBS; i++) {
+      store.addJob(makeJob(`newer-${i}`, "completed"));
+    }
+    store.updateJob("long-running", "cancelled");
+
+    expect(useBackupStore.getState().jobs.find((job) => job.id === "long-running")?.status).toBe("cancelled");
+    await expect(outcome).resolves.toBe("cancelled");
   });
 });
