@@ -21,6 +21,8 @@ pub struct AppState {
     /// Cancel flags of running export jobs, keyed by job id.
     export_jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     backup_jobs: Arc<Mutex<HashMap<String, Arc<crate::backup_cancellation::BackupCancellation>>>>,
+    restore_jobs:
+        Arc<Mutex<HashMap<String, Arc<crate::restore_cancellation::RestoreCancellation>>>>,
     /// Previewed agent change sets awaiting approval, keyed by single-use token.
     change_sets: Arc<Mutex<HashMap<String, StoredChangeSet>>>,
     pub(crate) query_cancellations: crate::query_cancellation::QueryCancellations,
@@ -34,6 +36,7 @@ impl AppState {
             connections: Arc::new(Mutex::new(HashMap::new())),
             export_jobs: Arc::new(Mutex::new(HashMap::new())),
             backup_jobs: Arc::new(Mutex::new(HashMap::new())),
+            restore_jobs: Arc::new(Mutex::new(HashMap::new())),
             change_sets: Arc::new(Mutex::new(HashMap::new())),
             query_cancellations: crate::query_cancellation::QueryCancellations::default(),
             agent_cancellations: crate::query_cancellation::QueryCancellations::default(),
@@ -129,6 +132,36 @@ impl AppState {
     #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub(crate) fn finish_backup(&self, job_id: &str) {
         self.backup_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .remove(job_id);
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn register_restore(
+        &self,
+        job_id: &str,
+    ) -> Arc<crate::restore_cancellation::RestoreCancellation> {
+        let cancel = Arc::new(crate::restore_cancellation::RestoreCancellation::default());
+        self.restore_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .insert(job_id.to_owned(), cancel.clone());
+        cancel
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn cancel_restore(&self, job_id: &str) -> bool {
+        self.restore_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .get(job_id)
+            .is_some_and(|job| job.cancel())
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn finish_restore(&self, job_id: &str) {
+        self.restore_jobs
             .lock()
             .expect("mutex poisoned")
             .remove(job_id);

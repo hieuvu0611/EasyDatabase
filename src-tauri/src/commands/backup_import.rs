@@ -385,6 +385,8 @@ pub fn start_database_restore(
     let app_handle_clone = app_handle.clone();
     let restore_id_clone = restore_id.clone();
     let cont_on_err = continue_on_error.unwrap_or(false);
+    let cancellation = state.register_restore(&restore_id);
+    let state = state.inner().clone();
 
     tauri::async_runtime::spawn(async move {
         // Emit running initial
@@ -401,92 +403,79 @@ pub fn start_database_restore(
             },
         );
 
-        // Read and parse statements
-        let file = match std::fs::File::open(&file_path) {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = app_handle_clone.emit(
-                    "backup-status",
-                    BackupStatusPayload {
-                        id: restore_id_clone,
-                        job_type: "restore".to_string(),
-                        status: "failed".to_string(),
-                        progress: Some(0),
-                        current: Some(0),
-                        total: Some(0),
-                        error: Some(format!("Failed to open backup file: {}", e)),
-                    },
-                );
-                return;
+        let result = async {
+            if cancellation.is_cancelled() {
+                return Ok(crate::drivers::ScriptOutcome::default().cancelled());
             }
-        };
-
-        let statements = match parse_backup_statements_from_reader(std::io::BufReader::new(file)) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = app_handle_clone.emit(
-                    "backup-status",
-                    BackupStatusPayload {
-                        id: restore_id_clone,
-                        job_type: "restore".to_string(),
-                        status: "failed".to_string(),
-                        progress: Some(0),
-                        current: Some(0),
-                        total: Some(0),
-                        error: Some(format!("Failed to parse backup file: {}", e)),
-                    },
-                );
-                return;
-            }
-        };
-        let total = statements.len();
-        if total == 0 {
-            let _ = app_handle_clone.emit(
-                "backup-status",
-                BackupStatusPayload {
-                    id: restore_id_clone,
-                    job_type: "restore".to_string(),
-                    status: "completed".to_string(),
-                    progress: Some(100),
-                    current: Some(0),
-                    total: Some(0),
-                    error: None,
-                },
-            );
-            return;
-        }
-
-        // Throttle progress events by time so fast restores don't flood the UI.
-        let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
-        let on_progress = |current: usize| {
-            let now = Instant::now();
-            {
-                let mut last = last_emit.lock().unwrap_or_else(PoisonError::into_inner);
-                if !should_emit_restore_progress(*last, now, current == total) {
-                    return;
+            // Read and parse statements
+            let file = match std::fs::File::open(&file_path) {
+                Ok(f) => f,
+                Err(e) => {
+                    return Err(AppError::new(format!("Failed to open backup file: {e}")));
                 }
-                *last = Some(now);
-            }
-            let current_pct = ((current * 100) / total) as u32;
-            // Progress events are best-effort; a dropped one is harmless.
-            let _ = app_handle_clone.emit(
-                "backup-status",
-                BackupStatusPayload {
-                    id: restore_id_clone.clone(),
-                    job_type: "restore".to_string(),
-                    status: "running".to_string(),
-                    progress: Some(current_pct),
-                    current: Some(current),
-                    total: Some(total),
-                    error: None,
-                },
-            );
-        };
+            };
 
-        let (final_status, final_error) = match driver
-            .execute_script_in(db_name.as_deref(), &statements, cont_on_err, &on_progress)
-            .await
-        {
+            let statements =
+                match parse_backup_statements_from_reader(std::io::BufReader::new(file)) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Err(AppError::new(format!("Failed to parse backup file: {e}")));
+                    }
+                };
+            if cancellation.is_cancelled() {
+                return Ok(crate::drivers::ScriptOutcome::default().cancelled());
+            }
+            let total = statements.len();
+            if total == 0 {
+                let outcome = crate::drivers::ScriptOutcome::default();
+                return Ok(if cancellation.begin_finish() {
+                    outcome
+                } else {
+                    outcome.cancelled()
+                });
+            }
+
+            // Throttle progress events by time so fast restores don't flood the UI.
+            let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
+            let on_progress = |current: usize| {
+                let now = Instant::now();
+                {
+                    let mut last = last_emit.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !should_emit_restore_progress(*last, now, current == total) {
+                        return;
+                    }
+                    *last = Some(now);
+                }
+                let current_pct = ((current * 100) / total).min(99) as u32;
+                // Progress events are best-effort; a dropped one is harmless.
+                let _ = app_handle_clone.emit(
+                    "backup-status",
+                    BackupStatusPayload {
+                        id: restore_id_clone.clone(),
+                        job_type: "restore".to_string(),
+                        status: "running".to_string(),
+                        progress: Some(current_pct),
+                        current: Some(current),
+                        total: Some(total),
+                        error: None,
+                    },
+                );
+            };
+
+            driver
+                .execute_script_in(
+                    db_name.as_deref(),
+                    &statements,
+                    cont_on_err,
+                    &on_progress,
+                    Some(&cancellation),
+                )
+                .await
+        }
+        .await;
+        state.finish_restore(&restore_id_clone);
+        let (final_status, final_error) = match result {
+            Ok(outcome) if outcome.cancelled => ("cancelled", outcome.first_error),
             Ok(outcome) if outcome.error_count > 0 => (
                 "completed",
                 Some(format!(
@@ -505,15 +494,24 @@ pub fn start_database_restore(
                 id: restore_id_clone,
                 job_type: "restore".to_string(),
                 status: final_status.to_string(),
-                progress: Some(if final_status == "completed" { 100 } else { 0 }),
-                current: Some(total),
-                total: Some(total),
+                progress: (final_status == "completed").then_some(100),
+                current: None,
+                total: None,
                 error: final_error,
             },
         );
     });
 
     Ok(restore_id)
+}
+
+#[tauri::command]
+pub fn cancel_database_restore(job_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    if state.cancel_restore(&job_id) {
+        Ok(())
+    } else {
+        Err(AppError::new("Restore job not found or already finishing"))
+    }
 }
 
 #[tauri::command]
@@ -534,7 +532,7 @@ pub async fn restore_database_backup(
         .map_err(|e| AppError::new(e.to_string()))?;
 
     driver
-        .execute_script_in(namespace.as_deref(), &statements, false, &|_| {})
+        .execute_script_in(namespace.as_deref(), &statements, false, &|_| {}, None)
         .await?;
     Ok(())
 }

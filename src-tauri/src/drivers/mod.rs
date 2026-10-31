@@ -10,6 +10,8 @@ pub mod mysql;
 pub mod postgres;
 pub(crate) mod postgres_backup;
 pub mod redis;
+#[cfg(test)]
+mod restore_live_tests;
 pub(crate) mod row_identity;
 #[cfg(test)]
 mod schema_safety_tests;
@@ -310,7 +312,7 @@ pub trait Driver: Send + Sync {
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<ScriptOutcome, AppError> {
-        self.execute_script_in(None, statements, continue_on_error, on_progress)
+        self.execute_script_in(None, statements, continue_on_error, on_progress, None)
             .await
     }
 
@@ -502,10 +504,17 @@ pub trait Driver: Send + Sync {
         statements: &[String],
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
     ) -> Result<ScriptOutcome, AppError> {
         let total = statements.len();
         let mut outcome = ScriptOutcome::default();
         for (i, stmt) in statements.iter().enumerate() {
+            if crate::restore_cancellation::cancelled(cancellation) {
+                return Ok(outcome.cancelled());
+            }
+            if i + 1 == total && !crate::restore_cancellation::begin_finish(cancellation) {
+                return Ok(outcome.cancelled());
+            }
             if let Err(e) = self.run_query_in(namespace, stmt).await {
                 let message = format!("Error at statement {}/{}: {}", i + 1, total, e);
                 if !continue_on_error {
@@ -514,6 +523,9 @@ pub trait Driver: Send + Sync {
                 outcome = outcome.with_error(message);
             }
             on_progress(i + 1);
+        }
+        if !crate::restore_cancellation::begin_finish(cancellation) {
+            return Ok(outcome.cancelled());
         }
         Ok(outcome)
     }
@@ -524,6 +536,7 @@ pub trait Driver: Send + Sync {
 pub struct ScriptOutcome {
     pub error_count: usize,
     pub first_error: Option<String>,
+    pub cancelled: bool,
 }
 
 impl ScriptOutcome {
@@ -532,6 +545,15 @@ impl ScriptOutcome {
         Self {
             error_count: self.error_count + 1,
             first_error: self.first_error.or(Some(message)),
+            cancelled: self.cancelled,
+        }
+    }
+
+    #[must_use]
+    pub fn cancelled(self) -> Self {
+        Self {
+            cancelled: true,
+            ..self
         }
     }
 }
@@ -1856,6 +1878,51 @@ mod tests {
     struct ReadOnlyTrackingDriver {
         read_only_called: std::sync::atomic::AtomicBool,
         write_called: std::sync::atomic::AtomicBool,
+    }
+
+    #[tokio::test]
+    async fn restore_stops_before_the_next_statement_and_retains_completed_progress() {
+        let driver = ReadOnlyTrackingDriver {
+            read_only_called: std::sync::atomic::AtomicBool::new(false),
+            write_called: std::sync::atomic::AtomicBool::new(false),
+        };
+        let cancel = crate::restore_cancellation::RestoreCancellation::default();
+        let progress = std::sync::Mutex::new(Vec::new());
+        let result = driver
+            .execute_script_in(
+                None,
+                &["first".into(), "second".into()],
+                false,
+                &|n| {
+                    progress.lock().unwrap().push(n);
+                    assert!(cancel.cancel());
+                },
+                Some(&cancel),
+            )
+            .await
+            .unwrap();
+        assert!(result.cancelled);
+        assert_eq!(*progress.lock().unwrap(), vec![1]);
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_cancel_when_the_last_operation_has_started() {
+        let driver = ReadOnlyTrackingDriver {
+            read_only_called: std::sync::atomic::AtomicBool::new(false),
+            write_called: std::sync::atomic::AtomicBool::new(false),
+        };
+        let cancel = crate::restore_cancellation::RestoreCancellation::default();
+        let result = driver
+            .execute_script_in(
+                None,
+                &["only".into()],
+                false,
+                &|_| assert!(!cancel.cancel()),
+                Some(&cancel),
+            )
+            .await
+            .unwrap();
+        assert!(!result.cancelled);
     }
 
     #[async_trait]

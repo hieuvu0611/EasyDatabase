@@ -20,7 +20,7 @@ export const JOB_SCOPE_CONN_LABEL: Record<JobType, TranslationKey> = {
 
 const JOB_TITLE: Record<JobType, Record<JobStatus, TranslationKey>> = {
   backup: { running: "backingUpDatabase", completed: "backupCompleted", failed: "backupFailed", cancelled: "backupCancelled" },
-  restore: { running: "restoringBackup", completed: "restoreCompleted", failed: "restoreFailed", cancelled: "restoreFailed" },
+  restore: { running: "restoringBackup", completed: "restoreCompleted", failed: "restoreFailed", cancelled: "restoreCancelled" },
   export: { running: "exportingData", completed: "exportCompleted", failed: "exportJobFailed", cancelled: "exportCancelled" },
   upload: { running: "jobUpload", completed: "s3UploadDone", failed: "s3UploadFailed", cancelled: "s3UploadFailed" },
   download: { running: "jobDownload", completed: "s3DownloadDone", failed: "s3DownloadFailed", cancelled: "s3DownloadFailed" },

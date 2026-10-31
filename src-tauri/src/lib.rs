@@ -13,6 +13,7 @@ mod export;
 mod mcp;
 mod model;
 mod query_cancellation;
+mod restore_cancellation;
 mod state;
 
 use state::AppState;
@@ -137,6 +138,7 @@ pub fn run() {
             commands::backup_import::cancel_database_backup,
             commands::backup_import::start_database_backup,
             commands::backup_import::start_database_restore,
+            commands::backup_import::cancel_database_restore,
             commands::backup_import::restore_database_backup,
             commands::backup_import::get_csv_headers,
             commands::backup_import::get_json_keys,

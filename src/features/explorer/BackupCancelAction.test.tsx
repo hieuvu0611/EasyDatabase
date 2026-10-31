@@ -6,12 +6,23 @@ import type { BackupJob } from "../../stores/backupStore";
 import { BackupCancelAction } from "./BackupCancelAction";
 
 const cancel = vi.hoisted(() => vi.fn());
-vi.mock("./backupApi", () => ({ cancelDatabaseBackup: cancel }));
+const cancelRestore = vi.hoisted(() => vi.fn());
+vi.mock("./backupApi", () => ({ cancelDatabaseBackup: cancel, cancelDatabaseRestore: cancelRestore }));
 
 const job: BackupJob = { id: "job-1", connId: "conn", type: "backup", outputPath: "/tmp/test", status: "running", startTime: 0 };
 
 describe("BackupCancelAction", () => {
-  beforeEach(() => { cancel.mockReset(); });
+  beforeEach(() => { cancel.mockReset(); cancelRestore.mockReset(); });
+
+  it("sends restore cancellation through the restore command", async () => {
+    cancelRestore.mockResolvedValue(undefined);
+    render(<ToastProvider><BackupCancelAction job={{ ...job, type: "restore" }} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel restore" }));
+    await waitFor(() => expect(cancelRestore).toHaveBeenCalledWith("job-1"));
+    expect(cancel).not.toHaveBeenCalled();
+    expect(screen.getByText(/Parsing or the current database operation/)).toBeInTheDocument();
+    expect(screen.getByText(/Stopping may leave changes/)).toBeInTheDocument();
+  });
 
   it("requests cancellation and explains that the current operation may take time", async () => {
     cancel.mockResolvedValue(undefined);

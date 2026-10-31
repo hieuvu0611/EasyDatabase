@@ -1682,7 +1682,7 @@ impl Driver for PostgresDriver {
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<ScriptOutcome, AppError> {
-        self.execute_script_in(None, statements, continue_on_error, on_progress)
+        self.execute_script_in(None, statements, continue_on_error, on_progress, None)
             .await
     }
 
@@ -1692,6 +1692,7 @@ impl Driver for PostgresDriver {
         statements: &[String],
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
     ) -> Result<ScriptOutcome, AppError> {
         let schema = self.effective_schema(namespace);
         let outcome = postgres_backup::execute_script(
@@ -1700,6 +1701,7 @@ impl Driver for PostgresDriver {
             statements,
             continue_on_error,
             on_progress,
+            cancellation,
         )
         .await?;
         // Restored tables may have new column types.

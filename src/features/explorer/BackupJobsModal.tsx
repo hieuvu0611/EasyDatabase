@@ -47,10 +47,10 @@ export function BackupJobsModal({ onClose }: Props) {
           icon={kind === "restore" || kind === "download" ? "upload" : "download"}
           progress={hasPercentProgress(job) ? Math.min(100, Math.max(0, job.progress)) : undefined}
           progressLabel={hasPercentProgress(job) && job.total ? `${job.progress}% (${job.current ?? 0}/${job.total})` : undefined}
-          error={job.error}
+          error={kind === "restore" && job.status === "cancelled" ? [t("restoreCancelledWarning"), job.error].filter(Boolean).join(" ") : job.error}
         />
         {kind === "export" && <ExportJobDetails job={job} />}
-        {kind === "backup" && <BackupCancelAction job={job} />}
+        {(kind === "backup" || kind === "restore") && <BackupCancelAction job={job} />}
       </div>
     );
   };

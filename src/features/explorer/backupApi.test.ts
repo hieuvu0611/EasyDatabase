@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../../stores/backupStore", () => ({ waitForBackupStatusListener: mocks.ready }));
 
-import { cancelDatabaseBackup, startDatabaseBackup, startDatabaseRestore } from "./backupApi";
+import { cancelDatabaseBackup, cancelDatabaseRestore, startDatabaseBackup, startDatabaseRestore } from "./backupApi";
 
 describe("backup job listener", () => {
   it("waits for the status listener before starting a backup", async () => {
@@ -36,5 +36,12 @@ describe("backup job listener", () => {
     mocks.invoke.mockResolvedValueOnce(undefined);
     await cancelDatabaseBackup("job-1");
     expect(mocks.invoke).toHaveBeenCalledWith("cancel_database_backup", { jobId: "job-1" });
+  });
+
+  it("sends the restore job ID to the cancellation command", async () => {
+    mocks.invoke.mockClear();
+    mocks.invoke.mockResolvedValueOnce(undefined);
+    await cancelDatabaseRestore("restore-1");
+    expect(mocks.invoke).toHaveBeenCalledWith("cancel_database_restore", { jobId: "restore-1" });
   });
 });

@@ -513,6 +513,7 @@ pub(crate) async fn execute_script(
     statements: &[String],
     continue_on_error: bool,
     on_progress: &(dyn Fn(usize) + Send + Sync),
+    cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
 ) -> Result<ScriptOutcome, AppError> {
     let total = statements.len();
     let mut tx = pool.begin().await?;
@@ -529,6 +530,10 @@ pub(crate) async fn execute_script(
 
     let mut outcome = ScriptOutcome::default();
     for (i, stmt) in statements.iter().enumerate() {
+        if crate::restore_cancellation::cancelled(cancellation) {
+            tx.rollback().await?;
+            return Ok(outcome.cancelled());
+        }
         if continue_on_error {
             exec(&mut tx, SAVEPOINT).await?;
         }
@@ -553,6 +558,10 @@ pub(crate) async fn execute_script(
             }
         }
         on_progress(i + 1);
+    }
+    if !crate::restore_cancellation::begin_finish(cancellation) {
+        tx.rollback().await?;
+        return Ok(outcome.cancelled());
     }
     tx.commit().await?;
     Ok(outcome)
@@ -674,7 +683,7 @@ mod tests {
 
         let dump = generate_dump(&pool, &["src".to_string()]).await.unwrap();
         let statements = parse_backup_statements(&dump);
-        let outcome = execute_script(&pool, "dst", &statements, false, &|_| {})
+        let outcome = execute_script(&pool, "dst", &statements, false, &|_| {}, None)
             .await
             .unwrap_or_else(|e| panic!("{e}\n---\n{dump}"));
         assert_eq!(outcome.error_count, 0);
@@ -720,7 +729,7 @@ mod tests {
             "DROP TABLE IF EXISTS \"pair\" CASCADE".to_string(),
             "CREATE TABLE \"pair\" (x nonexistent_type)".to_string(),
         ];
-        assert!(execute_script(&pool, "dst", &broken, false, &|_| {})
+        assert!(execute_script(&pool, "dst", &broken, false, &|_| {}, None)
             .await
             .is_err());
         let (pairs,): (i64,) = sqlx::query_as("SELECT count(*) FROM dst.pair")
@@ -735,7 +744,7 @@ mod tests {
             "INSERT INTO \"pair\" VALUES (1, 2)".to_string(),
             "INSERT INTO \"pair\" VALUES (6, 6)".to_string(),
         ];
-        let outcome = execute_script(&pool, "dst", &partial, true, &|_| {})
+        let outcome = execute_script(&pool, "dst", &partial, true, &|_| {}, None)
             .await
             .unwrap();
         assert_eq!(outcome.error_count, 1);

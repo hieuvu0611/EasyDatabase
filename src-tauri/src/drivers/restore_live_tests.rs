@@ -1,0 +1,284 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::mongo::MongoDriver;
+use super::{
+    mysql::MysqlDriver,
+    redis::{RedisConnection, RedisDriver},
+    Driver,
+};
+use crate::restore_cancellation::RestoreCancellation;
+use mongodb::bson::Document;
+use sqlx::PgPool;
+
+#[tokio::test]
+#[ignore = "needs a disposable MySQL (RESTORE_TEST_MYSQL_URL)"]
+async fn mysql_restore_cancel_stops_after_completed_statement() {
+    let url = std::env::var("RESTORE_TEST_MYSQL_URL").unwrap();
+    let pool = sqlx::MySqlPool::connect(&url).await.unwrap();
+    let driver = MysqlDriver { pool: pool.clone() };
+    let name = format!("restore_cancel_{}", uuid::Uuid::new_v4().simple());
+    let statements = vec![
+        format!("CREATE TABLE `{name}` (id INT)"),
+        format!("INSERT INTO `{name}` VALUES (1)"),
+    ];
+    let cancel = RestoreCancellation::default();
+    let result = driver
+        .execute_script_in(
+            None,
+            &statements,
+            false,
+            &|n| {
+                if n == 1 {
+                    assert!(cancel.cancel());
+                }
+            },
+            Some(&cancel),
+        )
+        .await
+        .unwrap();
+    assert!(result.cancelled);
+    let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM `{name}`"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    let final_cancel = RestoreCancellation::default();
+    let completed = driver
+        .execute_script_in(
+            None,
+            &[format!("INSERT INTO `{name}` VALUES (1)")],
+            false,
+            &|_| {
+                assert!(!final_cancel.cancel());
+            },
+            Some(&final_cancel),
+        )
+        .await
+        .unwrap();
+    assert!(!completed.cancelled);
+    sqlx::query(&format!("DROP TABLE `{name}`"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable Redis (RESTORE_TEST_REDIS_URL)"]
+async fn redis_restore_cancel_stops_after_completed_command() {
+    let url = std::env::var("RESTORE_TEST_REDIS_URL").unwrap();
+    let client = ::redis::Client::open(url).unwrap();
+    let manager = RedisConnection::connect(&client).await.unwrap();
+    let driver = RedisDriver::new(client, manager).await;
+    let prefix = format!("restore_cancel_{}", uuid::Uuid::new_v4().simple());
+    let statements = vec![format!("SET {prefix}_one 1"), format!("SET {prefix}_two 2")];
+    let cancel = RestoreCancellation::default();
+    let result = driver
+        .execute_script_in(
+            None,
+            &statements,
+            false,
+            &|n| {
+                if n == 1 {
+                    assert!(cancel.cancel());
+                }
+            },
+            Some(&cancel),
+        )
+        .await
+        .unwrap();
+    assert!(result.cancelled);
+    let mut conn = driver
+        .client
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let values: Vec<Option<String>> = ::redis::cmd("MGET")
+        .arg(format!("{prefix}_one"))
+        .arg(format!("{prefix}_two"))
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(values, vec![Some("1".into()), None]);
+    let final_cancel = RestoreCancellation::default();
+    let completed = driver
+        .execute_script_in(
+            None,
+            &[format!("SET {prefix}_last 3"), "-- trailing comment".into()],
+            false,
+            &|n| {
+                if n == 1 {
+                    assert!(!final_cancel.cancel());
+                }
+            },
+            Some(&final_cancel),
+        )
+        .await
+        .unwrap();
+    assert!(!completed.cancelled);
+    let _: usize = ::redis::cmd("DEL")
+        .arg(format!("{prefix}_one"))
+        .arg(format!("{prefix}_last"))
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL (ED_TEST_PG_URL)"]
+async fn pg_restore_cancel_rolls_back_before_the_next_statement() {
+    let url = std::env::var("ED_TEST_PG_URL").expect("ED_TEST_PG_URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let name = format!("restore_cancel_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {}", name))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cancel = crate::restore_cancellation::RestoreCancellation::default();
+    let statements = vec![
+        "CREATE TABLE test (id integer)".into(),
+        "INSERT INTO test VALUES (1)".into(),
+    ];
+    let result = super::postgres_backup::execute_script(
+        &pool,
+        &name,
+        &statements,
+        false,
+        &|n| {
+            if n == 1 {
+                assert!(cancel.cancel());
+            }
+        },
+        Some(&cancel),
+    )
+    .await
+    .unwrap();
+    assert!(result.cancelled);
+    let exists: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+        .bind(format!("{name}.test"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(exists.is_none());
+    sqlx::query(&format!("DROP SCHEMA {} CASCADE", name))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable PostgreSQL (ED_TEST_PG_URL)"]
+async fn pg_restore_cancel_during_running_statement_waits_then_rolls_back() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let url = std::env::var("ED_TEST_PG_URL").expect("ED_TEST_PG_URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let observer = PgPool::connect(&url).await.unwrap();
+    let name = format!("restore_cancel_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {}", name))
+        .execute(&observer)
+        .await
+        .unwrap();
+    let cancel = Arc::new(crate::restore_cancellation::RestoreCancellation::default());
+    let task_cancel = cancel.clone();
+    let task_name = name.clone();
+    let marker = format!("restore_sleep_{}", uuid::Uuid::new_v4().simple());
+    let statement = format!("SELECT pg_sleep(2) /* {marker} */");
+    let task = tokio::spawn(async move {
+        let statements = vec![
+            "CREATE TABLE test (id integer)".into(),
+            statement,
+            "INSERT INTO test VALUES (1)".into(),
+        ];
+        super::postgres_backup::execute_script(
+            &pool,
+            &task_name,
+            &statements,
+            false,
+            &|_| {},
+            Some(&task_cancel),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1)")
+                .bind(format!("SELECT pg_sleep(2) /* {marker} */%"))
+                .fetch_one(&observer).await.unwrap();
+            if active { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("restore never entered the running statement");
+    assert!(cancel.cancel());
+    assert!(!task.is_finished());
+    assert!(task.await.unwrap().unwrap().cancelled);
+    let exists: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+        .bind(format!("{name}.test"))
+        .fetch_one(&observer)
+        .await
+        .unwrap();
+    assert!(exists.is_none());
+    sqlx::query(&format!("DROP SCHEMA {} CASCADE", name))
+        .execute(&observer)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable MongoDB (TOOLSQL_TEST_MONGO_STANDALONE_URL)"]
+async fn mongo_restore_cancel_keeps_written_batch_but_stops_before_next_batch() {
+    let uri = std::env::var("TOOLSQL_TEST_MONGO_STANDALONE_URL").unwrap();
+    let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+    let name = format!("restore_cancel_{}", uuid::Uuid::new_v4().simple());
+    let driver = MongoDriver::new(client.clone(), name.clone());
+    let cancel = crate::restore_cancellation::RestoreCancellation::default();
+    let statements: Vec<String> = (0..1001)
+        .map(|i| format!("db.items.insertOne({{\"n\":{i}}});"))
+        .collect();
+    let result = driver
+        .execute_script_in(
+            Some(&name),
+            &statements,
+            false,
+            &|n| {
+                if n == 1 {
+                    assert!(cancel.cancel());
+                }
+            },
+            Some(&cancel),
+        )
+        .await
+        .unwrap();
+    assert!(result.cancelled);
+    let db = client.database(&name);
+    assert_eq!(
+        db.collection::<Document>("items")
+            .count_documents(mongodb::bson::doc! {})
+            .await
+            .unwrap(),
+        1000
+    );
+    let final_cancel = RestoreCancellation::default();
+    let completed = driver
+        .execute_script_in(
+            Some(&name),
+            &["db.last.insertOne({\"n\":1});".into()],
+            false,
+            &|_| {
+                assert!(!final_cancel.cancel());
+            },
+            Some(&final_cancel),
+        )
+        .await
+        .unwrap();
+    assert!(!completed.cancelled);
+    db.drop().await.unwrap();
+}

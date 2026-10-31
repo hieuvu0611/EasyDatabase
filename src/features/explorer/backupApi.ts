@@ -30,3 +30,6 @@ export const restoreDatabaseBackup = (connId: string, filePath: string) =>
 
 export const cancelDatabaseBackup = (jobId: string) =>
   invoke<void>("cancel_database_backup", { jobId });
+
+export const cancelDatabaseRestore = (jobId: string) =>
+  invoke<void>("cancel_database_restore", { jobId });
