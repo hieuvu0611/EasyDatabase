@@ -21,6 +21,90 @@ async fn cancellation_is_available_for_console_and_read_only_execution() {
 }
 
 #[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn cancellation_retries_when_first_request_has_no_effect() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
+    let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+    let target = format!("{}:{}", options.get_host(), options.get_port());
+    let observer = sqlx::PgPool::connect(&url).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = requests.clone();
+    let proxy = tokio::spawn(async move {
+        loop {
+            let (mut inbound, _) = listener.accept().await.unwrap();
+            let target = target.clone();
+            let observed = observed.clone();
+            tokio::spawn(async move {
+                let mut header = [0u8; 8];
+                inbound.read_exact(&mut header).await.unwrap();
+                if u32::from_be_bytes(header[4..8].try_into().unwrap()) == 80877102 {
+                    let mut remaining = [0u8; 8];
+                    inbound.read_exact(&mut remaining).await.unwrap();
+                    if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return;
+                    }
+                    let mut outbound = tokio::net::TcpStream::connect(target).await.unwrap();
+                    outbound.write_all(&header).await.unwrap();
+                    outbound.write_all(&remaining).await.unwrap();
+                } else {
+                    let mut outbound = tokio::net::TcpStream::connect(target).await.unwrap();
+                    outbound.write_all(&header).await.unwrap();
+                    tokio::io::copy_bidirectional(&mut inbound, &mut outbound)
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let proxy_options = options
+        .host("127.0.0.1")
+        .port(port)
+        .ssl_mode(sqlx::postgres::PgSslMode::Disable);
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(proxy_options)
+        .await
+        .unwrap();
+    let driver = PostgresDriver {
+        pool,
+        schema: RwLock::new("public".into()),
+        type_cache: RwLock::new(HashMap::new()),
+    };
+    let (sender, receiver) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move {
+        driver
+            .run_cancellable_query_in(
+                None,
+                "SELECT pg_sleep(30) /* retry_cancel */",
+                false,
+                receiver,
+                Arc::new(|error| panic!("{error}")),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%retry_cancel%' AND pid <> pg_backend_pid() AND state = 'active')").fetch_one(&observer).await.unwrap();
+            if active { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("query starts");
+    sender.send(true).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("query stops")
+        .unwrap();
+    assert!(matches!(result, Err(error) if error.to_string().contains("Stop requested")));
+    assert!(requests.load(Ordering::SeqCst) >= 2);
+    proxy.abort();
+}
+
+#[tokio::test]
 #[ignore = "requires transaction-pooled QUERY_CANCEL_TEST_POOLER_URL and direct QUERY_CANCEL_TEST_DATABASE_URL"]
 async fn transaction_pooling_does_not_cancel_another_client() {
     let pooler_url = std::env::var("QUERY_CANCEL_TEST_POOLER_URL").unwrap();

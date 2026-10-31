@@ -452,11 +452,20 @@ async fn run_cancellable_statements(
     let execution = run_statements(conn, statements, Some(cancel.clone()));
     tokio::pin!(execution);
     let mut attempted = false;
+    let mut retry = false;
     loop {
         tokio::select! {
             biased;
-            result = &mut execution => return (result, attempted),
-            _ = cancel.changed() => {
+            result = &mut execution => return (
+                if attempted {
+                    result.map_err(|error| AppError::new(format!("Stop requested; earlier statements may already have completed. {error}")))
+                } else { result },
+                attempted,
+            ),
+            _ = async {
+                if retry { tokio::time::sleep(std::time::Duration::from_millis(250)).await; }
+                else { let _ = cancel.changed().await; }
+            } => {
                 attempted = true;
                 let Some(token) = &token else {
                     report_error("Could not stop the query: the server did not provide a cancellation key. It may still be running.".to_string());
@@ -465,12 +474,15 @@ async fn run_cancellable_statements(
                 let cancellation = tokio::time::timeout(std::time::Duration::from_secs(5), token.cancel()).await;
                 let reason = match cancellation {
                     Ok(Ok(())) => {
-                        let result = execution.await.map_err(|error| AppError::new(format!("Stop requested; earlier statements may already have completed. {error}")));
-                        return (result, true);
+                        // CancelRequest has no acknowledgement and can arrive before
+                        // the server starts the statement. Retry while it is running.
+                        retry = true;
+                        continue;
                     }
                     Ok(Err(error)) => error.to_string(),
                     Err(_) => "the cancellation request timed out".to_string(),
                 };
+                retry = false;
                 report_error(format!("Could not stop the query: {reason}. It may still be running; you can retry."));
             }
         }
@@ -1121,6 +1133,12 @@ impl Driver for PostgresDriver {
             let outcome =
                 run_cancellable_statements(&mut tx, statements, &mut cancel, token, &report_error)
                     .await;
+            if outcome.1 || *cancel.borrow() {
+                // A late CancelRequest must never reach a connection returned to the pool.
+                drop(tx);
+                conn.close().await?;
+                return outcome.0;
+            }
             tx.rollback().await?;
             outcome
         } else {
