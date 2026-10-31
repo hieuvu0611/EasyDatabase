@@ -19,17 +19,17 @@ import type {
   AgentToolCall,
 } from "./agentTypes";
 
-/** Runs the user asked to stop; already-started tools are allowed to finish. */
+/** Runs the user asked to stop; unsupported tools are allowed to finish. */
 const cancelRequests = new Set<string>();
 const modelRequests = new Map<string, { id: string; ready: boolean; cancelling: boolean }>();
-type ReadRequest = { id: string; ready: boolean; cancelling: boolean; stopped: boolean; host?: AgentRunHost };
-const readRequests = new Map<string, Set<ReadRequest>>();
+type QueryRequest = { id: string; ready: boolean; cancelling: boolean; stopped: boolean; host?: AgentRunHost };
+const queryRequests = new Map<string, Set<QueryRequest>>();
 
-function stopReadRequest(threadId: string, request: ReadRequest): void {
+function stopQueryRequest(threadId: string, request: QueryRequest): void {
   if (!request.ready || request.cancelling || !request.stopped) return;
   request.cancelling = true;
   void cancelConsoleQuery(request.id).catch((error: unknown) => {
-    if (!readRequests.get(threadId)?.has(request)) return;
+    if (!queryRequests.get(threadId)?.has(request)) return;
     request.cancelling = false;
     const language = useSettingsStore.getState().settings.language || "en";
     request.host?.set(() => ({ error: `${translations[language].agentStopRequestFailed}: ${String(error)}` }));
@@ -224,25 +224,35 @@ async function runGuarded(
       return { status: "error", resultSummary: msg, llmFeedback: `Write refused: ${msg}`, error: msg };
     }
   }
-  return executeAgentToolCall(call, async (connId, sql, namespace) => {
-    const request: ReadRequest = { id: crypto.randomUUID(), ready: false, cancelling: false, stopped: cancelRequests.has(runId) };
-    const requests = readRequests.get(runId) ?? new Set<ReadRequest>();
+  const runQuery = async (connId: string, sql: string, namespace: string | undefined, readOnly: boolean) => {
+    const request: QueryRequest = { id: crypto.randomUUID(), ready: false, cancelling: false, stopped: cancelRequests.has(runId) };
+    const requests = queryRequests.get(runId) ?? new Set<QueryRequest>();
     requests.add(request);
-    readRequests.set(runId, requests);
+    queryRequests.set(runId, requests);
     try {
-      return await runConsoleQuery(connId, sql, namespace, request.id, true, () => {
+      return await runConsoleQuery(connId, sql, namespace, request.id, readOnly, () => {
         request.ready = true;
-        stopReadRequest(runId, request);
+        stopQueryRequest(runId, request);
       }, (message) => {
         request.cancelling = false;
         const language = useSettingsStore.getState().settings.language || "en";
         request.host?.set(() => ({ error: `${translations[language].agentStopRequestFailed}: ${message}` }));
       });
+    } catch (error) {
+      if (!readOnly && request.stopped) {
+        throw new Error(`${String(error)}. The write may have changed data. Check the current data before retrying.`);
+      }
+      throw error;
     } finally {
       requests.delete(request);
-      if (requests.size === 0) readRequests.delete(runId);
+      if (requests.size === 0) queryRequests.delete(runId);
     }
-  });
+  };
+  return executeAgentToolCall(
+    call,
+    (connId, sql, namespace) => runQuery(connId, sql, namespace, true),
+    (connId, sql, namespace) => runQuery(connId, sql, namespace, false),
+  );
 }
 
 const callSignature = (calls: ReadonlyArray<{ name: string; arguments: unknown }>): string =>
@@ -460,16 +470,16 @@ export function normalizeInterruptedRuns(threads: AgentThread[]): AgentThread[] 
 }
 
 /**
- * Stops the model request when possible; already-started tools are allowed to finish.
+ * Stops the model and supported queries; other started tools are allowed to finish.
  */
 export function cancelRun(host: AgentRunHost, threadId: string): void {
   const thread = host.get().threads.find((t) => t.id === threadId);
   if (!thread?.run) return;
   if (thread.run.status !== "running" && thread.run.status !== "awaiting_approval") return;
-  for (const request of readRequests.get(threadId) ?? []) {
+  for (const request of queryRequests.get(threadId) ?? []) {
     request.stopped = true;
     request.host = host;
-    stopReadRequest(threadId, request);
+    stopQueryRequest(threadId, request);
   }
   cancelRequests.add(threadId);
   setRun(host, threadId, { stopRequested: true });

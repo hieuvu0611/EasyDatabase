@@ -37,7 +37,10 @@ function fakeConsole(result: { status: "completed" | "error"; rows?: unknown[][]
 describe("agent workflow evals", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((connId, sql, namespace) => schemaApi.runReadOnlyQuery(connId, sql, namespace));
+    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((connId, sql, namespace, _id, readOnly) => {
+      const query = readOnly ? schemaApi.runReadOnlyQuery : schemaApi.runQuery;
+      return namespace ? query(connId, sql, namespace) : query(connId, sql);
+    });
     useSettingsStore.setState({ settings: structuredClone(DEFAULT_SETTINGS), loaded: true });
     useAgentTraceStore.getState().clear();
     useWorkspaceStore.setState({

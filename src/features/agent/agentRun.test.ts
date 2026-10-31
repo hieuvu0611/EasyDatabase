@@ -30,7 +30,8 @@ describe("agent run state machine", () => {
     });
     vi.spyOn(schemaApi, "listTables").mockResolvedValue([{ name: "users" }] as never);
     vi.spyOn(schemaApi, "runReadOnlyQuery").mockResolvedValue({ columns: ["n"], rows: [[1]], rows_affected: null } as never);
-    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((connId, sql, namespace) => schemaApi.runReadOnlyQuery(connId, sql, namespace));
+    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((connId, sql, namespace, _id, readOnly) =>
+      readOnly ? schemaApi.runReadOnlyQuery(connId, sql, namespace) : schemaApi.runQuery(connId, sql, namespace));
   });
 
   it("continues the same run after approval and handles tool calls in the follow-up", async () => {
@@ -342,6 +343,28 @@ describe("agent run state machine", () => {
     await run;
     expect(cancel).toHaveBeenCalledOnce();
     expect(thread().run?.status).toBe("cancelled");
+  });
+
+  it("stops an approved write and reports that data may have changed", async () => {
+    let rejectQuery!: (error: Error) => void;
+    const query = vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((_conn, _sql, _ns, _id, _readOnly, onReady) => {
+      onReady(false);
+      return new Promise((_resolve, reject) => { rejectQuery = reject; });
+    });
+    vi.spyOn(consoleQueryApi, "cancelConsoleQuery").mockImplementation(async () => {
+      rejectQuery(new Error("Query stopped"));
+    });
+    vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValueOnce(reply("", [
+      { id: "write", name: "execute_write_query", arguments: { sql: "UPDATE t SET a = 1" } },
+    ]));
+    await send("ask");
+    const approval = useAgentStore.getState().approveToolCall("th", thread().messages[1].id, "write");
+    await vi.waitFor(() => expect(rejectQuery).toBeDefined());
+    useAgentStore.getState().cancelRun("th");
+    await approval;
+    expect(query.mock.calls[0][4]).toBe(false);
+    expect(thread().run?.status).toBe("cancelled");
+    expect(thread().messages[1].toolCalls?.[0].error).toContain("write may have changed data");
   });
 
   it("waits for an approved read to stop before marking the run cancelled", async () => {
