@@ -318,6 +318,31 @@ async fn select_schema_on_connection(
 }
 
 impl MysqlDriver {
+    async fn script_connection(&self) -> Result<sqlx::MySqlConnection, AppError> {
+        let timeout: Option<(u64,)> = match sqlx::query_as("SELECT @@SESSION.max_execution_time")
+            .fetch_one(&self.pool)
+            .await
+        {
+            Ok(timeout) => Some(timeout),
+            Err(sqlx::Error::Database(error))
+                if error
+                    .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+                    .is_some_and(|error| error.number() == 1193) =>
+            {
+                None
+            }
+            Err(error) => return Err(error.into()),
+        };
+        // Fresh sessions isolate script state but bypass the pool's after_connect hook.
+        let mut conn = sqlx::MySqlConnection::connect_with(&self.pool.connect_options()).await?;
+        if let Some((timeout,)) = timeout {
+            sqlx::query(&format!("SET SESSION max_execution_time = {timeout}"))
+                .execute(&mut conn)
+                .await?;
+        }
+        Ok(conn)
+    }
+
     fn schema_script_database(&self, namespace: Option<&str>) -> Result<String, AppError> {
         let options = self.pool.connect_options();
         namespace
@@ -642,27 +667,7 @@ impl Driver for MysqlDriver {
     ) -> Result<(), AppError> {
         let statements = crate::drivers::schema_script_statements(sql)?;
         let database = self.schema_script_database(namespace)?;
-        let timeout: Option<(u64,)> = match sqlx::query_as("SELECT @@SESSION.max_execution_time")
-            .fetch_one(&self.pool)
-            .await
-        {
-            Ok(timeout) => Some(timeout),
-            Err(sqlx::Error::Database(error))
-                if error
-                    .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-                    .is_some_and(|error| error.number() == 1193) =>
-            {
-                None
-            }
-            Err(error) => return Err(error.into()),
-        };
-        // Use a fresh session so USE and temporary tables cannot leak across operations.
-        let mut conn = sqlx::MySqlConnection::connect_with(&self.pool.connect_options()).await?;
-        if let Some((timeout,)) = timeout {
-            sqlx::query(&format!("SET SESSION max_execution_time = {timeout}"))
-                .execute(&mut conn)
-                .await?;
-        }
+        let mut conn = self.script_connection().await?;
         select_schema_on_connection(&mut conn, &database).await?;
         for (index, statement) in statements.iter().enumerate() {
             if let Err(error) = sqlx::query(statement).execute(&mut conn).await {
@@ -1476,6 +1481,45 @@ impl Driver for MysqlDriver {
             let _ = sqlx::query("COMMIT").execute(&mut *conn).await;
         }
 
+        Ok(outcome)
+    }
+
+    async fn execute_script_in(
+        &self,
+        namespace: Option<&str>,
+        statements: &[String],
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
+    ) -> Result<ScriptOutcome, AppError> {
+        let mut outcome = ScriptOutcome::default();
+        if crate::restore_cancellation::cancelled(cancellation) {
+            return Ok(outcome.cancelled());
+        }
+        let mut conn = self.script_connection().await?;
+        if let Some(database) = namespace.filter(|value| !value.trim().is_empty()) {
+            select_schema_on_connection(&mut conn, database).await?;
+        }
+        let total = statements.len();
+        for (i, stmt) in statements.iter().enumerate() {
+            if crate::restore_cancellation::cancelled(cancellation) {
+                return Ok(outcome.cancelled());
+            }
+            if i + 1 == total && !crate::restore_cancellation::begin_finish(cancellation) {
+                return Ok(outcome.cancelled());
+            }
+            if let Err(error) = sqlx::query(stmt).execute(&mut conn).await {
+                let message = format!("Error at statement {}/{}: {}", i + 1, total, error);
+                if !continue_on_error {
+                    return Err(AppError::new(message));
+                }
+                outcome = outcome.with_error(message);
+            }
+            on_progress(i + 1);
+        }
+        if !crate::restore_cancellation::begin_finish(cancellation) {
+            return Ok(outcome.cancelled());
+        }
         Ok(outcome)
     }
 }
