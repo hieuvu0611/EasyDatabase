@@ -130,12 +130,15 @@ fn generate_mongo_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOption
                                 "db.getCollection({coll_json}).dropIndex({idx_name_json});\n"
                             ));
                         }
+                        "ALTER" if !options.include_drops => {
+                            mql.push_str(&format!(
+                                "// SKIPPED: index {idx_name_json} on {coll_json} differs (Include drops is off)\n"
+                            ));
+                        }
                         "ALTER" => {
-                            if options.include_drops {
-                                mql.push_str(&format!(
-                                    "db.getCollection({coll_json}).dropIndex({idx_name_json});\n"
-                                ));
-                            }
+                            mql.push_str(&format!(
+                                "db.getCollection({coll_json}).dropIndex({idx_name_json});\n"
+                            ));
                             if let Some(stmt) = format_mongo_create_index(&coll_json, idx) {
                                 mql.push_str(&stmt);
                             }
@@ -282,6 +285,16 @@ fn needs_manual_index(idx: &IndexInfo) -> bool {
         || definition.contains(" WHERE ")
         || definition.contains(" INCLUDE ")
         || !matches!(kind.as_str(), "btree" | "hash" | "")
+}
+
+/// An ALTER where either side cannot be re-created automatically: neither the phase-1 drop
+/// nor the phase-2 create may run, otherwise the old index is kept and a duplicate is created.
+fn is_manual_alter(idx: &IndexDiff) -> bool {
+    idx.diff_type == "ALTER"
+        && [&idx.old_index, &idx.new_index]
+            .into_iter()
+            .flatten()
+            .any(needs_manual_index)
 }
 
 fn manual_index_comment(
@@ -477,12 +490,7 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
             }
         }
         for idx in &tbl.index_diffs {
-            let manual = idx.diff_type == "ALTER"
-                && [&idx.old_index, &idx.new_index]
-                    .into_iter()
-                    .flatten()
-                    .any(needs_manual_index);
-            if manual {
+            if is_manual_alter(idx) {
                 sql.push_str(&manual_index_comment(
                     renderer,
                     &tbl.name,
@@ -651,7 +659,9 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
                 }
                 for idx in &tbl.index_diffs {
                     let should_create = idx.diff_type == "ADD"
-                        || (idx.diff_type == "ALTER" && options.include_drops);
+                        || (idx.diff_type == "ALTER"
+                            && options.include_drops
+                            && !is_manual_alter(idx));
                     if should_create {
                         if let Some(stmt) = format_create_index_sql(renderer, &tbl.name, idx) {
                             sql.push_str(&stmt);

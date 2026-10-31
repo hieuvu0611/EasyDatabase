@@ -931,4 +931,57 @@ mod tests {
         let sql = generate_schema_ddl(&diff, &SchemaSyncOptions::default());
         assert!(sql.contains(r#"{"body":"text"}"#), "{sql}");
     }
+
+    #[test]
+    fn altered_index_with_manual_target_is_not_recreated() {
+        let src = idx(
+            "a",
+            false,
+            "btree",
+            Some("CREATE INDEX ix ON t USING btree (a)"),
+        );
+        let tgt = idx(
+            "a",
+            false,
+            "btree",
+            Some("CREATE INDEX ix ON t USING btree (a) WHERE (a > 0)"),
+        );
+        let diff = compare_schemas(
+            one_table(vec![src], vec![]),
+            one_table(vec![tgt], vec![]),
+            "postgres".to_string(),
+            "postgres".to_string(),
+        );
+        let sql = generate_schema_ddl(&diff, &SchemaSyncOptions::default());
+        assert!(sql.contains("sync it manually"), "{sql}");
+        assert!(
+            !sql.contains("DROP INDEX") && !sql.contains("CREATE INDEX"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn mongo_altered_index_is_skipped_when_drops_are_off() {
+        let diff = compare_schemas(
+            one_table(vec![idx("a: asc", true, "compound", None)], vec![]),
+            one_table(vec![idx("a: asc", false, "compound", None)], vec![]),
+            "mongodb".to_string(),
+            "mongodb".to_string(),
+        );
+        let off = SchemaSyncOptions {
+            include_drops: false,
+            selected_tables: None,
+        };
+        let mql = generate_schema_ddl(&diff, &off);
+        assert!(
+            !mql.contains("createIndex") && !mql.contains("dropIndex"),
+            "{mql}"
+        );
+        assert!(mql.contains("// SKIPPED: index"), "{mql}");
+        let on = generate_schema_ddl(&diff, &SchemaSyncOptions::default());
+        assert!(
+            on.contains("dropIndex") && on.contains("createIndex"),
+            "{on}"
+        );
+    }
 }
