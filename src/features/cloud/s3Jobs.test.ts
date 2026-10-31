@@ -39,6 +39,22 @@ describe("s3Jobs", () => {
     expect(await run).toEqual({ key: "p/public/a.sql", stagingPath: "/cache/s3-staging/u_a.sql" });
   });
 
+  it("continues when backup and upload finish before their IDs are returned", async () => {
+    s3.newS3StagingPath.mockResolvedValue("/cache/s3-staging/u_a.sql");
+    backup.startDatabaseBackup.mockImplementation(async () => {
+      complete("early-backup");
+      return "early-backup";
+    });
+    s3.startS3Upload.mockImplementation(async () => {
+      complete("early-upload");
+      return ["early-upload", "p/public/a.sql"];
+    });
+
+    await expect(startS3Backup(target, "a.sql")).resolves.toEqual({
+      key: "p/public/a.sql", stagingPath: "/cache/s3-staging/u_a.sql",
+    });
+  });
+
   it("returns null and never uploads when the backup job fails", async () => {
     s3.newS3StagingPath.mockResolvedValue("/cache/s3-staging/u_a.sql");
     backup.startDatabaseBackup.mockResolvedValue("b1");
