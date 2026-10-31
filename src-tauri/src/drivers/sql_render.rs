@@ -24,6 +24,21 @@ impl SqlRenderer for PgRenderer {
         postgres_backup::quote_ident(name)
     }
 
+    fn qualified_table(&self, namespace: Option<&str>, table: &str) -> String {
+        if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            return format!(
+                "{}.{}",
+                self.quote_ident(ns),
+                self.quote_ident(table.trim_matches('"'))
+            );
+        }
+        table
+            .split('.')
+            .map(|part| self.quote_ident(part))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
     fn literal(&self, value: &Value) -> String {
         scalar(value, |s| postgres_backup::text_literal(Some(s)))
     }
@@ -66,5 +81,25 @@ mod tests {
         assert_eq!(r.literal(&json!(false)), "FALSE");
         assert_eq!(r.literal(&json!([1, "x"])), "'[1,\"x\"]'");
         assert_eq!(r.quote_ident("a`b"), "`a``b`");
+    }
+
+    #[test]
+    fn pg_qualifies_tables_with_schema_or_dotted_name() {
+        let r = PgRenderer;
+        assert_eq!(
+            r.qualified_table(Some("sales"), "orders"),
+            "\"sales\".\"orders\""
+        );
+        assert_eq!(
+            r.qualified_table(Some(" "), "public.orders"),
+            "\"public\".\"orders\""
+        );
+        assert_eq!(r.qualified_table(None, "we\"ird"), "\"we\"\"ird\"");
+    }
+
+    #[test]
+    fn mysql_ignores_namespace_and_keeps_dots_in_one_identifier() {
+        let r = MysqlRenderer;
+        assert_eq!(r.qualified_table(Some("shop"), "a.b"), "`a.b`");
     }
 }
