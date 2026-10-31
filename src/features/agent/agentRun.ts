@@ -1,4 +1,4 @@
-import { sendAgentChatMessage } from "./agentApi";
+import { cancelAgentChatMessage, sendAgentChatMessage } from "./agentApi";
 import {
   doesToolRequireApproval,
   executeAgentToolCall,
@@ -6,6 +6,8 @@ import {
 } from "./agentTools";
 import { computeActionDigest } from "./agentActionTarget";
 import { findStaleSnapshot } from "./shareWithAgent";
+import { translations } from "../../lib/i18n/mapping";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { useAgentTraceStore, type TracePolicyDecision } from "./agentTrace";
 import type {
   AgentChatMessage,
@@ -16,8 +18,22 @@ import type {
   AgentToolCall,
 } from "./agentTypes";
 
-/** Runs the user asked to stop; checked between steps (an in-flight model call or write cannot be recalled). */
+/** Runs the user asked to stop; already-started tools are allowed to finish. */
 const cancelRequests = new Set<string>();
+const modelRequests = new Map<string, { id: string; ready: boolean; cancelling: boolean }>();
+
+function stopModelRequest(host: AgentRunHost, threadId: string): void {
+  const request = modelRequests.get(threadId);
+  if (!request?.ready || request.cancelling) return;
+  request.cancelling = true;
+  void cancelAgentChatMessage(request.id).catch((error: unknown) => {
+    if (modelRequests.get(threadId) !== request) return;
+    request.cancelling = false;
+    const message = error instanceof Error ? error.message : String(error);
+    const language = useSettingsStore.getState().settings.language || "en";
+    host.set(() => ({ error: `${translations[language].agentStopRequestFailed}: ${message}` }));
+  });
+}
 
 /** Model calls allowed per user message / approval round. */
 export const MAX_TOOL_STEPS = 4;
@@ -230,16 +246,27 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
         return;
       }
       const modelStarted = Date.now();
-      const res = await sendAgentChatMessage({
-        messages: buildHistory(thread),
-        schemaContext: ctx.schemaContext,
-        activeContext: ctx.activeContext,
-        modelId: ctx.modelId,
-        agentSystemPrompt: ctx.agentSystemPrompt,
-        dbType: ctx.dbType,
-        agentMode: ctx.mode,
-        rulesContext: ctx.rulesContext,
-      });
+      const request = { id: crypto.randomUUID(), ready: false, cancelling: false };
+      modelRequests.set(threadId, request);
+      let res;
+      try {
+        res = await sendAgentChatMessage({
+          messages: buildHistory(thread),
+          schemaContext: ctx.schemaContext,
+          activeContext: ctx.activeContext,
+          modelId: ctx.modelId,
+          agentSystemPrompt: ctx.agentSystemPrompt,
+          dbType: ctx.dbType,
+          agentMode: ctx.mode,
+          rulesContext: ctx.rulesContext,
+        }, request.id, () => {
+          if (modelRequests.get(threadId) !== request) return;
+          request.ready = true;
+          if (cancelRequests.has(threadId)) stopModelRequest(host, threadId);
+        });
+      } finally {
+        if (modelRequests.get(threadId) === request) modelRequests.delete(threadId);
+      }
       steps += 1;
       if (cancelRequests.delete(threadId)) {
         // The answer to an abandoned step is discarded, not acted on.
@@ -394,14 +421,16 @@ export function normalizeInterruptedRuns(threads: AgentThread[]): AgentThread[] 
 }
 
 /**
- * Stops a run: a run in the middle of a step stops after it finishes (its pending model
- * answer is dropped); a run waiting for approval is closed and its proposals are cancelled.
+ * Stops the model request when possible; already-started tools are allowed to finish.
  */
 export function cancelRun(host: AgentRunHost, threadId: string): void {
   const thread = host.get().threads.find((t) => t.id === threadId);
   if (!thread?.run) return;
   if (thread.run.status !== "running" && thread.run.status !== "awaiting_approval") return;
-  if (thread.run.status === "running") cancelRequests.add(threadId);
+  if (thread.run.status === "running") {
+    cancelRequests.add(threadId);
+    stopModelRequest(host, threadId);
+  }
   patchThread(host, threadId, (t) => ({
     ...t,
     messages: t.messages.map((m) =>

@@ -11,6 +11,7 @@ use super::settings::{
     load_ai_provider_settings, load_ai_settings, load_settings_internal, AiModelProfile, Settings,
 };
 use crate::error::AppError;
+use tauri::{Emitter, State};
 
 // ── Multi-turn Agent Chat DTOs ────────────────────────────────────────────────
 
@@ -1410,6 +1411,69 @@ pub async fn agent_chat(
     db_type: Option<String>,
     agent_mode: Option<String>,
     rules_context: Option<String>,
+    request_id: String,
+    window: tauri::Window,
+    state: State<'_, crate::state::AppState>,
+) -> Result<AgentChatResponse, AppError> {
+    let (registration, cancel, _) = state.agent_cancellations.register(&request_id)?;
+    window
+        .emit("agent-chat-ready", &request_id)
+        .map_err(|error| {
+            AppError::new(format!("Failed to register agent cancellation: {error}"))
+        })?;
+    let _registration = registration;
+    cancel_agent_request(
+        cancel,
+        agent_chat_impl(
+            messages,
+            schema_context,
+            active_context,
+            model_id,
+            agent_system_prompt,
+            db_type,
+            agent_mode,
+            rules_context,
+        ),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_agent_chat(
+    request_id: String,
+    state: State<'_, crate::state::AppState>,
+) -> Result<(), AppError> {
+    if state.agent_cancellations.cancel(&request_id) {
+        Ok(())
+    } else {
+        Err(AppError::new("Agent request is no longer running"))
+    }
+}
+
+async fn cancel_agent_request<T>(
+    mut cancel: tokio::sync::watch::Receiver<bool>,
+    request: impl std::future::Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
+    tokio::select! {
+        biased;
+        changed = cancel.changed() => {
+            changed.map_err(|error| AppError::new(format!("Agent cancellation channel closed: {error}")))?;
+            Err(AppError::new("Agent request cancelled"))
+        }
+        result = request => result,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn agent_chat_impl(
+    messages: Vec<AgentChatMessage>,
+    schema_context: Option<String>,
+    active_context: Option<String>,
+    model_id: Option<String>,
+    agent_system_prompt: Option<String>,
+    db_type: Option<String>,
+    agent_mode: Option<String>,
+    rules_context: Option<String>,
 ) -> Result<AgentChatResponse, AppError> {
     let cleaned: Vec<AgentChatMessage> = messages
         .into_iter()
@@ -1831,6 +1895,104 @@ pub async fn open_agent_popout_window(app: tauri::AppHandle) -> Result<String, A
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn agent_stop_drops_active_request_and_cleans_registration() {
+        struct DropNotify(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropNotify {
+            fn drop(&mut self) {
+                if let Some(sender) = self.0.take() {
+                    sender.send(()).unwrap();
+                }
+            }
+        }
+        let registry = crate::query_cancellation::QueryCancellations::default();
+        let (guard, cancel, _) = registry.register("model-1").unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (dropped, observed) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            cancel_agent_request(cancel, async move {
+                let _notify = DropNotify(Some(dropped));
+                started.send(()).unwrap();
+                std::future::pending::<Result<(), AppError>>().await
+            })
+            .await
+        });
+        ready.await.unwrap();
+        assert!(registry.cancel("model-1"));
+        assert!(task.await.unwrap().is_err());
+        observed.await.unwrap();
+        assert!(!registry.cancel("model-1"));
+    }
+
+    #[tokio::test]
+    async fn agent_stop_closes_inflight_http_request() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (received, ready) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            assert!(socket.read(&mut buffer).await.unwrap() > 0);
+            received.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        let registry = crate::query_cancellation::QueryCancellations::default();
+        let (guard, cancel, _) = registry.register("http-request").unwrap();
+        let request = tokio::spawn(async move {
+            let _guard = guard;
+            cancel_agent_request(cancel, async move {
+                reqwest::Client::new()
+                    .get(format!("http://{address}/"))
+                    .send()
+                    .await
+                    .map_err(|error| AppError::new(error.to_string()))?;
+                Ok(())
+            })
+            .await
+        });
+        ready.await.unwrap();
+        assert!(registry.cancel("http-request"));
+        assert!(request.await.unwrap().is_err());
+        assert_eq!(server.await.unwrap(), 0);
+        assert!(!registry.cancel("http-request"));
+    }
+
+    #[tokio::test]
+    async fn agent_stop_before_poll_wins_over_ready_response() {
+        let registry = crate::query_cancellation::QueryCancellations::default();
+        let (_guard, cancel, _) = registry.register("model-2").unwrap();
+        assert!(registry.cancel("model-2"));
+        assert!(
+            cancel_agent_request(cancel, async { Ok::<_, AppError>(42) })
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_response_and_errors_propagate_without_stop() {
+        let registry = crate::query_cancellation::QueryCancellations::default();
+        let (_guard, cancel, _) = registry.register("model-3").unwrap();
+        assert_eq!(
+            cancel_agent_request(cancel, async { Ok::<_, AppError>(42) })
+                .await
+                .unwrap(),
+            42
+        );
+        let (_guard2, cancel2, _) = registry.register("model-4").unwrap();
+        let error = cancel_agent_request(cancel2, async {
+            Err::<(), _>(AppError::new("provider failed"))
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("provider failed"));
+    }
 
     #[test]
     fn ai_client_is_built_once_and_shared() {

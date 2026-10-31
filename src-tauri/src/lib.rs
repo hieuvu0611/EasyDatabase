@@ -113,6 +113,7 @@ pub fn run() {
             commands::ai::check_ollama,
             commands::ai::ai_arrange_er_layout,
             commands::ai::agent_chat,
+            commands::ai::cancel_agent_chat,
             commands::ai::fetch_provider_models,
             commands::ai::test_ai_model_profile,
             commands::ai::open_agent_popout_window,

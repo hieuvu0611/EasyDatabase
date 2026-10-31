@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { describeSchema, listTables } from "../explorer/schemaApi";
 import { createEgressPolicy, currentEgressPolicy, findBlockedReference, isTableAllowed } from "../../lib/egressPolicy";
 import type {
@@ -17,19 +18,33 @@ import {
 
 const MAX_SCHEMA_TABLES = 60;
 
-export const sendAgentChatMessage = (
-  req: AgentChatRequest
-): Promise<AgentChatResponse> =>
-  invoke<AgentChatResponse>("agent_chat", {
-    messages: req.messages,
-    schemaContext: req.schemaContext ?? null,
-    activeContext: req.activeContext ?? null,
-    modelId: req.modelId ?? null,
-    agentSystemPrompt: req.agentSystemPrompt ?? null,
-    dbType: req.dbType ?? null,
-    agentMode: req.agentMode ?? null,
-    rulesContext: req.rulesContext ?? null,
+export async function sendAgentChatMessage(
+  req: AgentChatRequest,
+  requestId: string,
+  onReady: () => void,
+): Promise<AgentChatResponse> {
+  const unlisten = await listen<string>("agent-chat-ready", (event) => {
+    if (event.payload === requestId) onReady();
   });
+  try {
+    return await invoke<AgentChatResponse>("agent_chat", {
+      messages: req.messages,
+      schemaContext: req.schemaContext ?? null,
+      activeContext: req.activeContext ?? null,
+      modelId: req.modelId ?? null,
+      agentSystemPrompt: req.agentSystemPrompt ?? null,
+      dbType: req.dbType ?? null,
+      agentMode: req.agentMode ?? null,
+      rulesContext: req.rulesContext ?? null,
+      requestId,
+    });
+  } finally {
+    unlisten();
+  }
+}
+
+export const cancelAgentChatMessage = (requestId: string): Promise<void> =>
+  invoke<void>("cancel_agent_chat", { requestId });
 
 export const fetchProviderModels = (params: {
   provider: string;
