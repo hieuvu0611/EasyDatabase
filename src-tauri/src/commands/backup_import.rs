@@ -66,9 +66,12 @@ pub async fn create_database_backup(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let driver = state.driver(&conn_id)?;
-    driver
-        .backup_to_path_in(namespace.as_deref(), std::path::Path::new(&output_path))
-        .await?;
+    crate::backup_file::write_backup(
+        driver.as_ref(),
+        namespace.as_deref(),
+        std::path::Path::new(&output_path),
+    )
+    .await?;
     Ok(())
 }
 
@@ -117,9 +120,12 @@ pub fn start_database_backup(
         );
 
         // Run backup in the requested namespace without mutating connection-wide driver state.
-        match driver
-            .backup_to_path_in(db_name.as_deref(), std::path::Path::new(&output_path))
-            .await
+        match crate::backup_file::write_backup(
+            driver.as_ref(),
+            db_name.as_deref(),
+            std::path::Path::new(&output_path),
+        )
+        .await
         {
             Ok(()) => {
                 let _ = app_handle_clone.emit(

@@ -1581,8 +1581,7 @@ async fn tool_create_checkpoint(
     let file_path = data_dir.join(filename);
 
     let driver = request_driver(state, conn_id, approved_driver)?;
-    driver
-        .backup_to_path_in(namespace.as_deref(), &file_path)
+    crate::backup_file::write_backup(driver.as_ref(), namespace.as_deref(), &file_path)
         .await
         .map_err(|e| e.0)?;
 

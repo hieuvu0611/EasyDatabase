@@ -1,4 +1,5 @@
 mod agent_actions;
+mod backup_file;
 mod checkpoint;
 mod cloud;
 mod commands;
