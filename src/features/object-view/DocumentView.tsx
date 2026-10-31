@@ -60,6 +60,7 @@ export function DocumentView({ object }: { object: OpenObject }) {
             return (
               <DocumentCard
                 key={rowId}
+                objectId={object.id}
                 doc={doc}
                 index={d.page * d.pageSize + i}
                 primaryKey={d.primaryKey}

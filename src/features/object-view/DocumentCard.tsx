@@ -21,6 +21,7 @@ const COPIED_RESET_MS = 1200;
 const ID_PREVIEW_CHARS = 30;
 
 export interface DocumentCardProps {
+  objectId: string;
   doc: Record<string, unknown>;
   index: number;
   primaryKey?: string;
@@ -33,7 +34,7 @@ export interface DocumentCardProps {
 }
 
 export const DocumentCard = memo(function DocumentCard({
-  doc, index, primaryKey = "_id", onDelete, onEdit, onUpdateField, isSelected, onToggleSelect, isMongo = false,
+  objectId, doc, index, primaryKey = "_id", onDelete, onEdit, onUpdateField, isSelected, onToggleSelect, isMongo = false,
 }: DocumentCardProps) {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -202,6 +203,7 @@ export const DocumentCard = memo(function DocumentCard({
       {showDelete ? <DocDeleteDialog doc={doc} index={index} onConfirm={handleDelete} onCancel={() => setShowDelete(false)} /> : null}
       {showEdit && onEdit ? (
         <EditDocumentModal
+          objectId={objectId}
           doc={doc}
           pkValue={pkValue}
           onSave={async (id, json) => { await onEdit(id, json); setShowEdit(false); }}

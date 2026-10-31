@@ -59,17 +59,20 @@ export function BulkDeleteDialog({ count, onConfirm, onCancel }: {
   );
 }
 
-export function EditDocumentModal({ doc, pkValue, onSave, onCancel }: {
+export function EditDocumentModal({ objectId, doc, pkValue, onSave, onCancel }: {
+  objectId: string;
   doc: Record<string, unknown>;
   pkValue?: unknown;
   onSave: (pkValue: unknown, json: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
-  const [json, setJson] = useState(() => JSON.stringify(doc, null, 2));
+  const [initialJson] = useState(() => JSON.stringify(doc, null, 2));
+  const [json, setJson] = useState(initialJson);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const isValid = isValidJson(json);
+  useUnsavedDraft(objectId, json !== initialJson);
 
   const handleSave = async () => {
     if (!isValid) { setError(t("docFixJson")); return; }

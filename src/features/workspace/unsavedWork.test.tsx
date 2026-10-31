@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { DataGridStoreProvider, useDataGridStore } from "../object-view/dataGridStore";
 import { hasUnsavedWork, registerUnsavedWork } from "./unsavedWork";
 import { CellExpandModal } from "../../shared/ui/CellExpandModal";
-import { InsertDocumentForm } from "../object-view/DocumentDialogs";
+import { EditDocumentModal, InsertDocumentForm } from "../object-view/DocumentDialogs";
 import { vi } from "vitest";
 
 describe("unsaved workspace work", () => {
@@ -50,6 +50,21 @@ describe("unsaved workspace work", () => {
     const view = render(<InsertDocumentForm objectId="document" onInsert={vi.fn()} onCancel={vi.fn()} />);
     expect(hasUnsavedWork(["document"])).toBe(false);
     fireEvent.change(screen.getByLabelText(/new document/i), { target: { value: '{"name":"draft"}' } });
+    expect(hasUnsavedWork(["document"])).toBe(true);
+    view.unmount();
+    expect(hasUnsavedWork(["document"])).toBe(false);
+  });
+
+  it("tracks document edits, restored text, and cleanup", () => {
+    const view = render(<EditDocumentModal objectId="document" doc={{ name: "original" }} onSave={vi.fn()} onCancel={vi.fn()} />);
+    const editor = screen.getByRole("textbox", { name: /edit document/i });
+    const original = (editor as HTMLTextAreaElement).value;
+    expect(hasUnsavedWork(["document"])).toBe(false);
+    fireEvent.change(editor, { target: { value: '{"name":"changed"}' } });
+    expect(hasUnsavedWork(["document"])).toBe(true);
+    fireEvent.change(editor, { target: { value: original } });
+    expect(hasUnsavedWork(["document"])).toBe(false);
+    fireEvent.change(editor, { target: { value: "{" } });
     expect(hasUnsavedWork(["document"])).toBe(true);
     view.unmount();
     expect(hasUnsavedWork(["document"])).toBe(false);
