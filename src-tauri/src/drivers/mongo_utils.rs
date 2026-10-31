@@ -142,6 +142,16 @@ pub enum MqlOp {
         collection: String,
         filter: Document,
     },
+    CreateIndex {
+        collection: String,
+        keys: Document,
+        name: Option<String>,
+        unique: bool,
+    },
+    DropIndex {
+        collection: String,
+        name: String,
+    },
 }
 
 /// Extract the contents of a balanced `(...)` that `s` starts with.
@@ -183,17 +193,28 @@ pub fn extract_parens(s: &str) -> Option<(String, &str)> {
     None
 }
 
-/// Parse `db.<collection>.method(args)[.method(args)...]` (trailing `;` ok).
+/// Parse `db.<collection>.method(args)[.method(args)...]` or
+/// `db.getCollection("<collection>").method(args)[.method(args)...]` (trailing `;` ok).
 pub fn parse_mql_chain(input: &str) -> Option<(String, Vec<MqlCall>)> {
     let s = input.trim().trim_end_matches(';').trim();
     let rest = s.strip_prefix("db.")?;
-    let first_paren = rest.find('(')?;
-    let dot = rest[..first_paren].rfind('.')?;
-    let collection = rest[..dot].trim().to_string();
-    if collection.is_empty() {
-        return None;
-    }
-    let mut rest = &rest[dot + 1..];
+    let (collection, mut rest) = if let Some(after_get) = rest.strip_prefix("getCollection") {
+        let (coll_arg, after_paren) = extract_parens(after_get.trim_start())?;
+        let coll: String = serde_json::from_str(&coll_arg).ok()?;
+        if coll.trim().is_empty() {
+            return None;
+        }
+        let after_dot = after_paren.trim_start().strip_prefix('.')?;
+        (coll, after_dot)
+    } else {
+        let first_paren = rest.find('(')?;
+        let dot = rest[..first_paren].rfind('.')?;
+        let collection = rest[..dot].trim().to_string();
+        if collection.is_empty() {
+            return None;
+        }
+        (collection, &rest[dot + 1..])
+    };
     let mut calls = Vec::new();
     loop {
         let paren = rest.find('(')?;
@@ -385,6 +406,59 @@ pub fn parse_mql(input: &str) -> Result<MqlOp, AppError> {
             } else {
                 Ok(MqlOp::DeleteMany { collection, filter })
             }
+        }
+        "createIndex" => {
+            if calls.len() > 1 {
+                return Err(unsupported());
+            }
+            let parts = split_top_level_comma(&first.args);
+            if parts.is_empty() || parts.len() > 2 {
+                return Err(AppError::new(
+                    "createIndex requires (keys, options?) JSON objects",
+                ));
+            }
+            let keys = parse_json_doc(&parts[0])?;
+            if keys.is_empty() {
+                return Err(AppError::new("createIndex keys document cannot be empty"));
+            }
+            let mut name = None;
+            let mut unique = false;
+            if let Some(opts_raw) = parts.get(1) {
+                if !opts_raw.trim().is_empty() {
+                    let opts = parse_json_doc(opts_raw)?;
+                    if let Ok(n) = opts.get_str("name") {
+                        if !n.trim().is_empty() {
+                            name = Some(n.to_string());
+                        }
+                    }
+                    if let Ok(u) = opts.get_bool("unique") {
+                        unique = u;
+                    }
+                }
+            }
+            Ok(MqlOp::CreateIndex {
+                collection,
+                keys,
+                name,
+                unique,
+            })
+        }
+        "dropIndex" => {
+            if calls.len() > 1 {
+                return Err(unsupported());
+            }
+            let idx_name: String = serde_json::from_str(first.args.trim()).map_err(|e| {
+                AppError::new(format!(
+                    "dropIndex expects a double-quoted index name string: {e}"
+                ))
+            })?;
+            if idx_name.trim().is_empty() {
+                return Err(AppError::new("Index name cannot be empty"));
+            }
+            Ok(MqlOp::DropIndex {
+                collection,
+                name: idx_name,
+            })
         }
         "countDocuments" | "count" => {
             if calls.len() > 1 {
@@ -587,6 +661,24 @@ mod tests {
         assert!(matches!(
             parse_mql(r#"db.users.deleteOne({"_id": 1});"#).unwrap(),
             MqlOp::DeleteOne { ref collection, .. } if collection == "users"
+        ));
+        assert!(matches!(
+            parse_mql(r#"db.getCollection("audit.logs").drop();"#).unwrap(),
+            MqlOp::DropCollection { ref collection } if collection == "audit.logs"
+        ));
+        assert!(matches!(
+            parse_mql(r#"db.getCollection("evil\").drop(); db.users").drop();"#).unwrap(),
+            MqlOp::DropCollection { ref collection } if collection == "evil\").drop(); db.users"
+        ));
+        assert!(matches!(
+            parse_mql(r#"db.getCollection("users").createIndex({"email": 1}, {"name": "idx_email", "unique": true});"#).unwrap(),
+            MqlOp::CreateIndex { ref collection, ref name, unique: true, .. }
+                if collection == "users" && name.as_deref() == Some("idx_email")
+        ));
+        assert!(matches!(
+            parse_mql(r#"db.getCollection("users").dropIndex("idx_email");"#).unwrap(),
+            MqlOp::DropIndex { ref collection, ref name }
+                if collection == "users" && name == "idx_email"
         ));
     }
 

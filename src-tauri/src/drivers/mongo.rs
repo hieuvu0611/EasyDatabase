@@ -300,6 +300,40 @@ impl MongoDriver {
                     Some(res.deleted_count),
                 ))
             }
+            MqlOp::CreateIndex {
+                collection,
+                keys,
+                name,
+                unique,
+            } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                let opts = mongodb::options::IndexOptions::builder()
+                    .name(name)
+                    .unique(Some(unique))
+                    .build();
+                let model = mongodb::IndexModel::builder()
+                    .keys(keys)
+                    .options(opts)
+                    .build();
+                let res = coll
+                    .create_index(model)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single(
+                    "index_name",
+                    json!(res.index_name),
+                    Some(1),
+                ))
+            }
+            MqlOp::DropIndex { collection, name } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                coll.drop_index(&name)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single("dropped_index", json!(name), Some(1)))
+            }
         }
     }
 }
@@ -490,9 +524,18 @@ impl Driver for MongoDriver {
                         is_pk: true,
                     }]
                 });
+            let indexes = self
+                .list_indexes_in(namespace, &t.name)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|idx| idx.name != "_id_")
+                .collect();
             schemas.push(TableSchemaInfo {
                 table_name: t.name,
                 columns,
+                indexes,
+                foreign_keys: Vec::new(),
             });
         }
         Ok(schemas)
@@ -1271,7 +1314,7 @@ impl Driver for MongoDriver {
             }
 
             if let Some((coll, json_str)) = parse_mongo_insert_statement(trimmed) {
-                if current_coll.as_deref() != Some(coll) || pending_docs.len() >= 1000 {
+                if current_coll.as_deref() != Some(coll.as_str()) || pending_docs.len() >= 1000 {
                     if let Some(ref c) = current_coll {
                         if !pending_docs.is_empty() {
                             let collection: mongodb::Collection<Document> = db.collection(c);
@@ -1291,10 +1334,10 @@ impl Driver for MongoDriver {
                             }
                         }
                     }
-                    current_coll = Some(coll.to_string());
+                    current_coll = Some(coll);
                 }
 
-                match parse_json_doc(json_str) {
+                match parse_json_doc(&json_str) {
                     Ok(doc) => {
                         pending_docs.push(doc);
                         pending_indices.push(i);
@@ -1385,21 +1428,14 @@ impl Driver for MongoDriver {
     }
 }
 
-pub(crate) fn parse_mongo_insert_statement(stmt: &str) -> Option<(&str, &str)> {
-    let trimmed = stmt.trim();
-    let rest = trimmed.strip_prefix("db.")?;
-    let paren_idx = rest.find('(')?;
-    let before_paren = &rest[..paren_idx];
-    let coll = before_paren
-        .strip_suffix(".insert")
-        .or_else(|| before_paren.strip_suffix(".insertOne"))?;
-    if coll.is_empty() {
+pub(crate) fn parse_mongo_insert_statement(stmt: &str) -> Option<(String, String)> {
+    let (collection, calls) = parse_mql_chain(stmt)?;
+    if calls.len() != 1 {
         return None;
     }
-    let method_and_args = &rest[paren_idx + 1..];
-    let inner = method_and_args.trim_end_matches(';').trim();
-    if let Some(stripped) = inner.strip_suffix(')') {
-        Some((coll, stripped.trim()))
+    let call = &calls[0];
+    if call.method == "insert" || call.method == "insertOne" {
+        Some((collection, call.args.clone()))
     } else {
         None
     }
@@ -1424,6 +1460,11 @@ mod tests {
         let (coll2, json_str2) = parse_mongo_insert_statement(stmt2).unwrap();
         assert_eq!(coll2, "orders");
         assert_eq!(json_str2, "{ \"id\": 1 }");
+
+        let stmt3 = "db.getCollection(\"audit.logs\").insertOne({ \"id\": 2 });";
+        let (coll3, json_str3) = parse_mongo_insert_statement(stmt3).unwrap();
+        assert_eq!(coll3, "audit.logs");
+        assert_eq!(json_str3, "{ \"id\": 2 }");
 
         let non_insert = "db.users.find({})";
         assert!(parse_mongo_insert_statement(non_insert).is_none());

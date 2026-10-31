@@ -217,11 +217,13 @@ fn value_as_plain_str(val: &Value) -> String {
 
 fn generate_mongo_data_dml(diff: &TableDataDiff, options: &DataSyncOptions) -> String {
     let mut mql = String::new();
-    let coll = &diff.table_name;
+    let coll_json = serde_json::to_string(&diff.table_name).unwrap_or_else(|_| "\"\"".to_string());
 
     for row in &diff.inserts {
         let doc_json = serde_json::to_string(row).unwrap_or_else(|_| "{}".to_string());
-        mql.push_str(&format!("db.{coll}.insertOne({doc_json});\n"));
+        mql.push_str(&format!(
+            "db.getCollection({coll_json}).insertOne({doc_json});\n"
+        ));
     }
 
     for row in &diff.updates {
@@ -238,7 +240,7 @@ fn generate_mongo_data_dml(diff: &TableDataDiff, options: &DataSyncOptions) -> S
         let filter_json = serde_json::to_string(&filter_map).unwrap_or_else(|_| "{}".to_string());
         let set_json = serde_json::json!({ "$set": row.changed_columns }).to_string();
         mql.push_str(&format!(
-            "db.{coll}.updateOne({filter_json}, {set_json});\n"
+            "db.getCollection({coll_json}).updateOne({filter_json}, {set_json});\n"
         ));
     }
 
@@ -259,7 +261,9 @@ fn generate_mongo_data_dml(diff: &TableDataDiff, options: &DataSyncOptions) -> S
             };
             let filter_json =
                 serde_json::to_string(&filter_map).unwrap_or_else(|_| "{}".to_string());
-            mql.push_str(&format!("db.{coll}.deleteOne({filter_json});\n"));
+            mql.push_str(&format!(
+                "db.getCollection({coll_json}).deleteOne({filter_json});\n"
+            ));
         }
     }
 
@@ -605,9 +609,29 @@ mod tests {
         let mongo_diff =
             compare_table_data("users", &["_id".to_string()], mongo_src, mongo_tgt, false).unwrap();
         let mql = generate_data_dml(&mongo_diff, "mongodb", &DataSyncOptions::default());
-        assert!(mql.contains("db.users.insertOne("));
-        assert!(mql.contains("db.users.updateOne({\"_id\":\"id1\"}"));
-        assert!(mql.contains("db.users.deleteOne({\"_id\":\"id3\"});"));
+        assert!(mql.contains("db.getCollection(\"users\").insertOne("));
+        assert!(mql.contains("db.getCollection(\"users\").updateOne({\"_id\":\"id1\"}"));
+        assert!(mql.contains("db.getCollection(\"users\").deleteOne({\"_id\":\"id3\"});"));
+
+        // Collection name containing dots and quotes cannot break out of getCollection("...")
+        let mut injected_diff = mongo_diff.clone();
+        injected_diff.table_name = "evil\").drop(); db.users".to_string();
+        let injected_mql =
+            generate_data_dml(&injected_diff, "mongodb", &DataSyncOptions::default());
+        assert!(injected_mql.contains(
+            "db.getCollection(\"evil\\\").drop(); db.users\").deleteOne({\"_id\":\"id3\"});"
+        ));
+        for line in injected_mql.lines().filter(|l| !l.trim().is_empty()) {
+            let parsed = crate::drivers::mongo_utils::parse_mql(line).unwrap();
+            match parsed {
+                crate::drivers::mongo_utils::MqlOp::Insert { collection, .. }
+                | crate::drivers::mongo_utils::MqlOp::UpdateOne { collection, .. }
+                | crate::drivers::mongo_utils::MqlOp::DeleteOne { collection, .. } => {
+                    assert_eq!(collection, "evil\").drop(); db.users");
+                }
+                other => panic!("unexpected op: {other:?}"),
+            }
+        }
 
         let redis_src = QueryResult {
             columns: vec!["Field".to_string(), "Value".to_string()],

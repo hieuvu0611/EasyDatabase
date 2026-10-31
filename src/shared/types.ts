@@ -208,11 +208,27 @@ export interface ColumnDiff {
   is_pk?: boolean;
 }
 
+export interface IndexDiff {
+  name: string;
+  diff_type: "ADD" | "DROP" | "ALTER";
+  old_index?: IndexInfo;
+  new_index?: IndexInfo;
+}
+
+export interface ForeignKeyDiff {
+  name: string;
+  diff_type: "ADD" | "DROP" | "ALTER";
+  old_fk?: ForeignKeyInfo;
+  new_fk?: ForeignKeyInfo;
+}
+
 export interface TableDiff {
   name: string;
   diff_type: "CREATE" | "DROP" | "ALTER" | "EQUAL";
   columns: ColumnDiff[];
   pk_columns?: string[];
+  index_diffs?: IndexDiff[];
+  fk_diffs?: ForeignKeyDiff[];
 }
 
 export interface SchemaDiffResult {

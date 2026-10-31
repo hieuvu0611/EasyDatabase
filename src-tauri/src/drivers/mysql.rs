@@ -944,11 +944,52 @@ impl Driver for MysqlDriver {
             });
         }
 
+        let idx_rows = sqlx::query(
+            "SELECT s.TABLE_NAME, s.INDEX_NAME, \
+             GROUP_CONCAT(s.COLUMN_NAME ORDER BY s.SEQ_IN_INDEX SEPARATOR ', '), \
+             MIN(s.NON_UNIQUE) \
+             FROM information_schema.STATISTICS s \
+             JOIN information_schema.TABLES t \
+               ON s.TABLE_SCHEMA = t.TABLE_SCHEMA AND s.TABLE_NAME = t.TABLE_NAME \
+             WHERE s.TABLE_SCHEMA = DATABASE() \
+               AND t.TABLE_TYPE = 'BASE TABLE' \
+               AND s.INDEX_NAME <> 'PRIMARY' \
+             GROUP BY s.TABLE_NAME, s.INDEX_NAME \
+             ORDER BY s.TABLE_NAME, s.INDEX_NAME",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut index_map: std::collections::HashMap<String, Vec<IndexInfo>> =
+            std::collections::HashMap::new();
+        for row in idx_rows {
+            let table_name = row_string(&row, 0)?;
+            let name = row_string(&row, 1)?;
+            let columns = row_string(&row, 2)?;
+            let non_unique = row_i64(&row, 3)?;
+            index_map.entry(table_name).or_default().push(IndexInfo {
+                name,
+                columns,
+                is_unique: non_unique == 0,
+                index_type: "btree".to_string(),
+                definition: None,
+            });
+        }
+
+        let mut fk_map = self.list_all_foreign_keys().await?;
+
         Ok(map
             .into_iter()
-            .map(|(table_name, columns)| TableSchemaInfo {
-                table_name,
-                columns,
+            .map(|(table_name, columns)| {
+                let indexes = index_map.remove(&table_name).unwrap_or_default();
+                let mut foreign_keys = fk_map.remove(&table_name).unwrap_or_default();
+                foreign_keys.sort_by(|a, b| a.name.cmp(&b.name));
+                TableSchemaInfo {
+                    table_name,
+                    columns,
+                    indexes,
+                    foreign_keys,
+                }
             })
             .collect())
     }

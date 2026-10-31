@@ -349,4 +349,76 @@ describe("CompareSyncWorkspace", () => {
       (screen.getByRole("button", { name: /Apply to Stage DB/i }) as HTMLButtonElement).disabled
     ).toBe(false);
   });
+
+  it("renders index and foreign key diffs in SchemaDiffTree and virtualizes large DataDiffPanel rows", async () => {
+    actionsMock.compareDbSchemas.mockResolvedValue({
+      source_engine: "postgres",
+      target_engine: "postgres",
+      tables: [
+        {
+          name: "orders",
+          diff_type: "ALTER",
+          pk_columns: ["id"],
+          columns: [],
+          index_diffs: [
+            {
+              name: "idx_orders_customer",
+              diff_type: "ADD",
+              new_index: {
+                name: "idx_orders_customer",
+                columns: "customer_id",
+                is_unique: false,
+                index_type: "btree",
+              },
+            },
+          ],
+          fk_diffs: [
+            {
+              name: "fk_orders_customer",
+              diff_type: "DROP",
+              old_fk: {
+                name: "fk_orders_customer",
+                columns: "customer_id",
+                referenced_table: "customers",
+                referenced_columns: "id",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    actionsMock.generateSchemaSyncScript.mockResolvedValue(
+      'ALTER TABLE "orders" DROP CONSTRAINT "fk_orders_customer";'
+    );
+    const largeInserts = Array.from({ length: 5000 }, (_, idx) => ({
+      id: idx + 1,
+      customer_id: (idx % 50) + 1,
+    }));
+    actionsMock.compareDbTableData.mockResolvedValue({
+      table_name: "orders",
+      pk_column: "id",
+      pk_columns: ["id"],
+      inserts: largeInserts,
+      updates: [],
+      deletes: [],
+      delete_keys: [],
+      truncated: false,
+    });
+    actionsMock.generateDataSyncScript.mockResolvedValue("INSERT INTO orders VALUES (1, 1);");
+
+    const { container } = render(<CompareSyncWorkspace sourceConnId="src-1" />);
+    fireEvent.click(screen.getByRole("button", { name: /Compare Schemas/i }));
+
+    expect(
+      await screen.findByText(/IDX ADD idx_orders_customer, FK DROP fk_orders_customer/)
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByText("orders"));
+    fireEvent.click(screen.getByRole("tab", { name: /Data Sync Script \(DML\)/i }));
+
+    await screen.findByText("id=1");
+    const renderedDiffRows = container.querySelectorAll("tbody tr[data-index]");
+    expect(renderedDiffRows.length).toBeGreaterThan(0);
+    expect(renderedDiffRows.length).toBeLessThan(50);
+  });
 });

@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 
-use crate::drivers::export_stream::SqlRenderer;
-use crate::drivers::sql_render::{MysqlRenderer, PgRenderer};
 use crate::model::{
-    ColumnDiff, ColumnInfo, SchemaDiffResult, SchemaSyncOptions, TableDiff, TableSchemaInfo,
+    ColumnDiff, ColumnInfo, ForeignKeyDiff, ForeignKeyInfo, IndexDiff, IndexInfo, SchemaDiffResult,
+    TableDiff, TableSchemaInfo,
 };
+
+pub use super::schema_ddl::generate_schema_ddl;
 
 #[must_use]
 pub fn compare_schemas(
@@ -34,7 +35,10 @@ pub fn compare_schemas(
 
         if let Some(tgt_table) = target_map.remove(&table_name) {
             let col_diffs = compare_columns(&src_table.columns, &tgt_table.columns);
-            let diff_type = if col_diffs.is_empty() {
+            let index_diffs = compare_indexes(&src_table.indexes, &tgt_table.indexes);
+            let fk_diffs = compare_foreign_keys(&src_table.foreign_keys, &tgt_table.foreign_keys);
+            let diff_type = if col_diffs.is_empty() && index_diffs.is_empty() && fk_diffs.is_empty()
+            {
                 "EQUAL".to_string()
             } else {
                 "ALTER".to_string()
@@ -44,6 +48,8 @@ pub fn compare_schemas(
                 diff_type,
                 columns: col_diffs,
                 pk_columns,
+                index_diffs,
+                fk_diffs,
             });
         } else {
             let col_diffs = src_table
@@ -61,11 +67,16 @@ pub fn compare_schemas(
                 })
                 .collect();
 
+            let index_diffs = compare_indexes(&src_table.indexes, &[]);
+            let fk_diffs = compare_foreign_keys(&src_table.foreign_keys, &[]);
+
             tables.push(TableDiff {
                 name: table_name,
                 diff_type: "CREATE".to_string(),
                 columns: col_diffs,
                 pk_columns,
+                index_diffs,
+                fk_diffs,
             });
         }
     }
@@ -77,11 +88,15 @@ pub fn compare_schemas(
             .filter(|c| c.is_pk)
             .map(|c| c.name.clone())
             .collect();
+        let index_diffs = compare_indexes(&[], &tgt_table.indexes);
+        let fk_diffs = compare_foreign_keys(&[], &tgt_table.foreign_keys);
         tables.push(TableDiff {
             name: table_name,
             diff_type: "DROP".to_string(),
             columns: Vec::new(),
             pk_columns,
+            index_diffs,
+            fk_diffs,
         });
     }
 
@@ -159,7 +174,203 @@ fn compare_columns(src_cols: &[ColumnInfo], tgt_cols: &[ColumnInfo]) -> Vec<Colu
     diffs
 }
 
-fn sanitize_dtype(s: Option<&str>) -> String {
+fn is_primary_index(idx: &IndexInfo) -> bool {
+    idx.name.eq_ignore_ascii_case("primary")
+        || idx.index_type.eq_ignore_ascii_case("primary")
+        || idx.name == "_id_"
+}
+
+pub(crate) fn normalize_col_list(cols: &str) -> String {
+    cols.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_matches('"').trim_matches('`'))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(crate) fn normalize_fk_action(action: Option<&str>) -> Option<String> {
+    let raw = action?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let upper = raw.to_ascii_uppercase();
+    match upper.as_str() {
+        "A" | "NO ACTION" => Some("NO ACTION".to_string()),
+        "R" | "RESTRICT" => Some("RESTRICT".to_string()),
+        "C" | "CASCADE" => Some("CASCADE".to_string()),
+        "N" | "SET NULL" => Some("SET NULL".to_string()),
+        "D" | "SET DEFAULT" => Some("SET DEFAULT".to_string()),
+        _ => None,
+    }
+}
+
+fn compare_indexes(src_indexes: &[IndexInfo], tgt_indexes: &[IndexInfo]) -> Vec<IndexDiff> {
+    let src_filtered: Vec<&IndexInfo> = src_indexes
+        .iter()
+        .filter(|i| !is_primary_index(i))
+        .collect();
+    let tgt_filtered: Vec<&IndexInfo> = tgt_indexes
+        .iter()
+        .filter(|i| !is_primary_index(i))
+        .collect();
+
+    let tgt_by_name: BTreeMap<&str, &IndexInfo> =
+        tgt_filtered.iter().map(|i| (i.name.as_str(), *i)).collect();
+    let src_names: HashSet<&str> = src_filtered.iter().map(|i| i.name.as_str()).collect();
+
+    let mut diffs = Vec::new();
+
+    for src_idx in &src_filtered {
+        let src_cols = normalize_col_list(&src_idx.columns);
+        let normalized_src = IndexInfo {
+            name: src_idx.name.clone(),
+            columns: src_cols.clone(),
+            is_unique: src_idx.is_unique,
+            index_type: src_idx.index_type.clone(),
+            definition: src_idx.definition.clone(),
+        };
+        if let Some(tgt_idx) = tgt_by_name.get(src_idx.name.as_str()) {
+            let tgt_cols = normalize_col_list(&tgt_idx.columns);
+            let cols_changed = !src_cols.eq_ignore_ascii_case(&tgt_cols);
+            let unique_changed = src_idx.is_unique != tgt_idx.is_unique;
+            let type_changed = !src_idx.index_type.eq_ignore_ascii_case(&tgt_idx.index_type);
+
+            if cols_changed || unique_changed || type_changed {
+                let normalized_tgt = IndexInfo {
+                    name: tgt_idx.name.clone(),
+                    columns: tgt_cols,
+                    is_unique: tgt_idx.is_unique,
+                    index_type: tgt_idx.index_type.clone(),
+                    definition: tgt_idx.definition.clone(),
+                };
+                diffs.push(IndexDiff {
+                    name: src_idx.name.clone(),
+                    diff_type: "ALTER".to_string(),
+                    old_index: Some(normalized_tgt),
+                    new_index: Some(normalized_src),
+                });
+            }
+        } else {
+            diffs.push(IndexDiff {
+                name: src_idx.name.clone(),
+                diff_type: "ADD".to_string(),
+                old_index: None,
+                new_index: Some(normalized_src),
+            });
+        }
+    }
+
+    for tgt_idx in &tgt_filtered {
+        if !src_names.contains(tgt_idx.name.as_str()) {
+            let normalized_tgt = IndexInfo {
+                name: tgt_idx.name.clone(),
+                columns: normalize_col_list(&tgt_idx.columns),
+                is_unique: tgt_idx.is_unique,
+                index_type: tgt_idx.index_type.clone(),
+                definition: tgt_idx.definition.clone(),
+            };
+            diffs.push(IndexDiff {
+                name: tgt_idx.name.clone(),
+                diff_type: "DROP".to_string(),
+                old_index: Some(normalized_tgt),
+                new_index: None,
+            });
+        }
+    }
+
+    diffs
+}
+
+fn compare_foreign_keys(
+    src_fks: &[ForeignKeyInfo],
+    tgt_fks: &[ForeignKeyInfo],
+) -> Vec<ForeignKeyDiff> {
+    let tgt_by_name: BTreeMap<&str, &ForeignKeyInfo> =
+        tgt_fks.iter().map(|fk| (fk.name.as_str(), fk)).collect();
+    let src_names: HashSet<&str> = src_fks.iter().map(|fk| fk.name.as_str()).collect();
+
+    let mut diffs = Vec::new();
+
+    for src_fk in src_fks {
+        let src_cols = normalize_col_list(&src_fk.columns);
+        let src_ref_cols = normalize_col_list(&src_fk.referenced_columns);
+        let src_upd = normalize_fk_action(src_fk.on_update.as_deref());
+        let src_del = normalize_fk_action(src_fk.on_delete.as_deref());
+        let normalized_src = ForeignKeyInfo {
+            name: src_fk.name.clone(),
+            columns: src_cols.clone(),
+            referenced_table: src_fk.referenced_table.clone(),
+            referenced_columns: src_ref_cols.clone(),
+            on_update: src_upd.clone(),
+            on_delete: src_del.clone(),
+        };
+
+        if let Some(tgt_fk) = tgt_by_name.get(src_fk.name.as_str()) {
+            let tgt_cols = normalize_col_list(&tgt_fk.columns);
+            let tgt_ref_cols = normalize_col_list(&tgt_fk.referenced_columns);
+            let tgt_upd = normalize_fk_action(tgt_fk.on_update.as_deref());
+            let tgt_del = normalize_fk_action(tgt_fk.on_delete.as_deref());
+
+            let cols_changed = !src_cols.eq_ignore_ascii_case(&tgt_cols);
+            let ref_table_changed = !src_fk
+                .referenced_table
+                .eq_ignore_ascii_case(&tgt_fk.referenced_table);
+            let ref_cols_changed = !src_ref_cols.eq_ignore_ascii_case(&tgt_ref_cols);
+            let upd_changed = src_upd.as_deref().unwrap_or("NO ACTION")
+                != tgt_upd.as_deref().unwrap_or("NO ACTION");
+            let del_changed = src_del.as_deref().unwrap_or("NO ACTION")
+                != tgt_del.as_deref().unwrap_or("NO ACTION");
+
+            if cols_changed || ref_table_changed || ref_cols_changed || upd_changed || del_changed {
+                let normalized_tgt = ForeignKeyInfo {
+                    name: tgt_fk.name.clone(),
+                    columns: tgt_cols,
+                    referenced_table: tgt_fk.referenced_table.clone(),
+                    referenced_columns: tgt_ref_cols,
+                    on_update: tgt_upd,
+                    on_delete: tgt_del,
+                };
+                diffs.push(ForeignKeyDiff {
+                    name: src_fk.name.clone(),
+                    diff_type: "ALTER".to_string(),
+                    old_fk: Some(normalized_tgt),
+                    new_fk: Some(normalized_src),
+                });
+            }
+        } else {
+            diffs.push(ForeignKeyDiff {
+                name: src_fk.name.clone(),
+                diff_type: "ADD".to_string(),
+                old_fk: None,
+                new_fk: Some(normalized_src),
+            });
+        }
+    }
+
+    for tgt_fk in tgt_fks {
+        if !src_names.contains(tgt_fk.name.as_str()) {
+            let normalized_tgt = ForeignKeyInfo {
+                name: tgt_fk.name.clone(),
+                columns: normalize_col_list(&tgt_fk.columns),
+                referenced_table: tgt_fk.referenced_table.clone(),
+                referenced_columns: normalize_col_list(&tgt_fk.referenced_columns),
+                on_update: normalize_fk_action(tgt_fk.on_update.as_deref()),
+                on_delete: normalize_fk_action(tgt_fk.on_delete.as_deref()),
+            };
+            diffs.push(ForeignKeyDiff {
+                name: tgt_fk.name.clone(),
+                diff_type: "DROP".to_string(),
+                old_fk: Some(normalized_tgt),
+                new_fk: None,
+            });
+        }
+    }
+
+    diffs
+}
+
+pub(crate) fn sanitize_dtype(s: Option<&str>) -> String {
     let raw = s.unwrap_or("TEXT").trim();
     if raw.is_empty()
         || raw.contains(';')
@@ -185,329 +396,11 @@ pub(crate) fn quote_redis_arg(s: &str) -> String {
     )
 }
 
-fn decode_redis_tagged(raw: &str, prefix: &str) -> Option<String> {
-    let rest = raw.strip_prefix(prefix)?;
-    serde_json::from_str::<String>(rest)
-        .ok()
-        .or_else(|| Some(rest.to_string()))
-}
-
-fn generate_mongo_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions) -> String {
-    let mut mql = String::new();
-    let selected_set: Option<HashSet<&str>> = options
-        .selected_tables
-        .as_ref()
-        .map(|list| list.iter().map(String::as_str).collect());
-
-    for tbl in &diff.tables {
-        if let Some(ref set) = selected_set {
-            if !set.contains(tbl.name.as_str()) {
-                continue;
-            }
-        }
-        let coll_json =
-            serde_json::to_string(&tbl.name).unwrap_or_else(|_| format!("\"{}\"", tbl.name));
-        match tbl.diff_type.as_str() {
-            "CREATE" => {
-                mql.push_str(&format!("db.createCollection({coll_json});\n"));
-            }
-            "DROP" => {
-                if options.include_drops {
-                    mql.push_str(&format!("db.{}.drop();\n", tbl.name));
-                }
-            }
-            "ALTER" => {
-                for col in &tbl.columns {
-                    if col.name == "_id" {
-                        continue;
-                    }
-                    let field_json = serde_json::to_string(&col.name)
-                        .unwrap_or_else(|_| format!("\"{}\"", col.name));
-                    match col.diff_type.as_str() {
-                        "ADD" => {
-                            mql.push_str(&format!(
-                                "db.{}.updateMany({{ {field_json}: {{ \"$exists\": false }} }}, {{ \"$set\": {{ {field_json}: null }} }});\n",
-                                tbl.name
-                            ));
-                        }
-                        "DROP" if options.include_drops => {
-                            mql.push_str(&format!(
-                                "db.{}.updateMany({{}}, {{ \"$unset\": {{ {field_json}: \"\" }} }});\n",
-                                tbl.name
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    mql
-}
-
-fn generate_redis_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions) -> String {
-    let mut script = String::new();
-    let selected_set: Option<HashSet<&str>> = options
-        .selected_tables
-        .as_ref()
-        .map(|list| list.iter().map(String::as_str).collect());
-
-    for tbl in &diff.tables {
-        if let Some(ref set) = selected_set {
-            if !set.contains(tbl.name.as_str()) {
-                continue;
-            }
-        }
-        let quoted_key = quote_redis_arg(&tbl.name);
-
-        match tbl.diff_type.as_str() {
-            "DROP" => {
-                if options.include_drops {
-                    script.push_str(&format!("DEL {quoted_key}\n"));
-                }
-            }
-            "CREATE" | "ALTER" => {
-                let pk_type_changed = tbl.diff_type == "ALTER"
-                    && tbl
-                        .columns
-                        .iter()
-                        .any(|c| c.is_pk && c.diff_type != "EQUAL");
-                if pk_type_changed && options.include_drops {
-                    script.push_str(&format!("DEL {quoted_key}\n"));
-                }
-
-                for col in &tbl.columns {
-                    match col.diff_type.as_str() {
-                        "ADD" | "ALTER" => {
-                            let Some(ref new_dt) = col.new_data_type else {
-                                continue;
-                            };
-                            if let Some(val) = decode_redis_tagged(new_dt, "string_val:") {
-                                script.push_str(&format!(
-                                    "SET {quoted_key} {}\n",
-                                    quote_redis_arg(&val)
-                                ));
-                            } else if let Some(val) = decode_redis_tagged(new_dt, "hash_field:") {
-                                script.push_str(&format!(
-                                    "HSET {quoted_key} {} {}\n",
-                                    quote_redis_arg(&col.name),
-                                    quote_redis_arg(&val)
-                                ));
-                            } else if new_dt == "set_member" {
-                                script.push_str(&format!(
-                                    "SADD {quoted_key} {}\n",
-                                    quote_redis_arg(&col.name)
-                                ));
-                            } else if let Some(score) = new_dt.strip_prefix("zset_score:") {
-                                script.push_str(&format!(
-                                    "ZADD {quoted_key} {} {}\n",
-                                    score,
-                                    quote_redis_arg(&col.name)
-                                ));
-                            } else if let Some(val) = decode_redis_tagged(new_dt, "list_item:") {
-                                if tbl.diff_type == "CREATE" || col.diff_type == "ADD" {
-                                    script.push_str(&format!(
-                                        "RPUSH {quoted_key} {}\n",
-                                        quote_redis_arg(&val)
-                                    ));
-                                } else {
-                                    script.push_str(&format!(
-                                        "LSET {quoted_key} {} {}\n",
-                                        col.name,
-                                        quote_redis_arg(&val)
-                                    ));
-                                }
-                            }
-                        }
-                        "DROP" if options.include_drops => {
-                            let Some(ref old_dt) = col.old_data_type else {
-                                continue;
-                            };
-                            if old_dt.starts_with("hash_field:") {
-                                script.push_str(&format!(
-                                    "HDEL {quoted_key} {}\n",
-                                    quote_redis_arg(&col.name)
-                                ));
-                            } else if old_dt == "set_member" {
-                                script.push_str(&format!(
-                                    "SREM {quoted_key} {}\n",
-                                    quote_redis_arg(&col.name)
-                                ));
-                            } else if old_dt.starts_with("zset_score:") {
-                                script.push_str(&format!(
-                                    "ZREM {quoted_key} {}\n",
-                                    quote_redis_arg(&col.name)
-                                ));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    script
-}
-
-#[must_use]
-pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions) -> String {
-    match diff.target_engine.as_str() {
-        "mongodb" => return generate_mongo_schema_ddl(diff, options),
-        "redis" => return generate_redis_schema_ddl(diff, options),
-        _ => {}
-    }
-
-    let mut sql = String::new();
-    let is_mysql = diff.target_engine == "mysql";
-    let renderer: &dyn SqlRenderer = if is_mysql {
-        &MysqlRenderer
-    } else {
-        &PgRenderer
-    };
-    let selected_set: Option<HashSet<&str>> = options
-        .selected_tables
-        .as_ref()
-        .map(|list| list.iter().map(String::as_str).collect());
-
-    for tbl in &diff.tables {
-        if let Some(ref set) = selected_set {
-            if !set.contains(tbl.name.as_str()) {
-                continue;
-            }
-        }
-
-        match tbl.diff_type.as_str() {
-            "CREATE" => {
-                let mut col_defs: Vec<String> = tbl
-                    .columns
-                    .iter()
-                    .map(|c| {
-                        let dtype = sanitize_dtype(c.new_data_type.as_deref());
-                        let null_str = if c.new_nullable.unwrap_or(true) {
-                            "NULL"
-                        } else {
-                            "NOT NULL"
-                        };
-                        format!("{} {} {}", renderer.quote_ident(&c.name), dtype, null_str)
-                    })
-                    .collect();
-                let pk_cols: Vec<String> = tbl
-                    .columns
-                    .iter()
-                    .filter(|c| c.is_pk)
-                    .map(|c| renderer.quote_ident(&c.name))
-                    .collect();
-                if !pk_cols.is_empty() {
-                    col_defs.push(format!("PRIMARY KEY ({})", pk_cols.join(", ")));
-                }
-                sql.push_str(&format!(
-                    "CREATE TABLE {} (\n  {}\n);\n\n",
-                    renderer.quote_ident(&tbl.name),
-                    col_defs.join(",\n  ")
-                ));
-            }
-            "DROP" => {
-                if options.include_drops {
-                    sql.push_str(&format!(
-                        "DROP TABLE {};\n\n",
-                        renderer.quote_ident(&tbl.name)
-                    ));
-                }
-            }
-            "ALTER" => {
-                let mut alter_cmds = Vec::new();
-                for col in &tbl.columns {
-                    match col.diff_type.as_str() {
-                        "ADD" => {
-                            let dtype = sanitize_dtype(col.new_data_type.as_deref());
-                            let null_str = if col.new_nullable.unwrap_or(true) {
-                                "NULL"
-                            } else {
-                                "NOT NULL"
-                            };
-                            alter_cmds.push(format!(
-                                "ADD COLUMN {} {} {}",
-                                renderer.quote_ident(&col.name),
-                                dtype,
-                                null_str
-                            ));
-                        }
-                        "DROP" => {
-                            if options.include_drops {
-                                alter_cmds.push(format!(
-                                    "DROP COLUMN {}",
-                                    renderer.quote_ident(&col.name)
-                                ));
-                            }
-                        }
-                        "ALTER" => {
-                            let dtype = sanitize_dtype(col.new_data_type.as_deref());
-                            let type_changed = match (&col.old_data_type, &col.new_data_type) {
-                                (Some(old_t), Some(new_t)) => !old_t.eq_ignore_ascii_case(new_t),
-                                _ => true,
-                            };
-                            let null_changed = col.old_nullable != col.new_nullable;
-
-                            if is_mysql {
-                                if type_changed || null_changed {
-                                    let null_str = if col.new_nullable.unwrap_or(true) {
-                                        "NULL"
-                                    } else {
-                                        "NOT NULL"
-                                    };
-                                    alter_cmds.push(format!(
-                                        "MODIFY COLUMN {} {} {}",
-                                        renderer.quote_ident(&col.name),
-                                        dtype,
-                                        null_str
-                                    ));
-                                }
-                            } else {
-                                if type_changed {
-                                    alter_cmds.push(format!(
-                                        "ALTER COLUMN {} TYPE {}",
-                                        renderer.quote_ident(&col.name),
-                                        dtype
-                                    ));
-                                }
-                                if null_changed {
-                                    if col.new_nullable.unwrap_or(true) {
-                                        alter_cmds.push(format!(
-                                            "ALTER COLUMN {} DROP NOT NULL",
-                                            renderer.quote_ident(&col.name)
-                                        ));
-                                    } else {
-                                        alter_cmds.push(format!(
-                                            "ALTER COLUMN {} SET NOT NULL",
-                                            renderer.quote_ident(&col.name)
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if !alter_cmds.is_empty() {
-                    sql.push_str(&format!(
-                        "ALTER TABLE {}\n  {};\n\n",
-                        renderer.quote_ident(&tbl.name),
-                        alter_cmds.join(",\n  ")
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-    sql
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::model::SchemaSyncOptions;
 
     #[test]
     fn compare_schemas_retains_equal_tables_and_preserves_column_order() {
@@ -528,6 +421,8 @@ mod tests {
                         is_pk: false,
                     },
                 ],
+                indexes: vec![],
+                foreign_keys: vec![],
             },
             TableSchemaInfo {
                 table_name: "audit_logs".to_string(),
@@ -545,6 +440,8 @@ mod tests {
                         is_pk: true,
                     },
                 ],
+                indexes: vec![],
+                foreign_keys: vec![],
             },
         ];
         let target = vec![TableSchemaInfo {
@@ -563,6 +460,8 @@ mod tests {
                     is_pk: false,
                 },
             ],
+            indexes: vec![],
+            foreign_keys: vec![],
         }];
 
         let result = compare_schemas(
@@ -614,12 +513,16 @@ mod tests {
                             is_pk: false,
                         },
                     ],
+                    index_diffs: vec![],
+                    fk_diffs: vec![],
                 },
                 TableDiff {
                     name: "old_log".to_string(),
                     diff_type: "DROP".to_string(),
                     pk_columns: vec![],
                     columns: Vec::new(),
+                    index_diffs: vec![],
+                    fk_diffs: vec![],
                 },
             ],
             source_engine: "postgres".to_string(),
@@ -651,12 +554,35 @@ mod tests {
                     diff_type: "CREATE".to_string(),
                     pk_columns: vec!["_id".to_string()],
                     columns: vec![],
+                    index_diffs: vec![IndexDiff {
+                        name: "idx_events_ts".to_string(),
+                        diff_type: "ADD".to_string(),
+                        old_index: None,
+                        new_index: Some(IndexInfo {
+                            name: "idx_events_ts".to_string(),
+                            columns: "ts: -1".to_string(),
+                            is_unique: false,
+                            index_type: "compound".to_string(),
+                            definition: None,
+                        }),
+                    }],
+                    fk_diffs: vec![],
                 },
                 TableDiff {
                     name: "legacy".to_string(),
                     diff_type: "DROP".to_string(),
                     pk_columns: vec!["_id".to_string()],
                     columns: vec![],
+                    index_diffs: vec![],
+                    fk_diffs: vec![],
+                },
+                TableDiff {
+                    name: "evil\").drop(); db.users".to_string(),
+                    diff_type: "DROP".to_string(),
+                    pk_columns: vec!["_id".to_string()],
+                    columns: vec![],
+                    index_diffs: vec![],
+                    fk_diffs: vec![],
                 },
             ],
             source_engine: "mongodb".to_string(),
@@ -664,7 +590,14 @@ mod tests {
         };
         let mql = generate_schema_ddl(&mongo_diff, &SchemaSyncOptions::default());
         assert!(mql.contains("db.createCollection(\"events\");"));
-        assert!(mql.contains("db.legacy.drop();"));
+        assert!(mql.contains(
+            "db.getCollection(\"events\").createIndex({\"ts\":-1}, {\"name\":\"idx_events_ts\",\"unique\":false});"
+        ));
+        assert!(mql.contains("db.getCollection(\"legacy\").drop();"));
+        assert!(mql.contains("db.getCollection(\"evil\\\").drop(); db.users\").drop();"));
+        for line in mql.lines().filter(|l| !l.trim().is_empty()) {
+            assert!(crate::drivers::mongo_utils::parse_mql(line).is_ok());
+        }
 
         let redis_diff = SchemaDiffResult {
             tables: vec![
@@ -682,12 +615,16 @@ mod tests {
                         old_is_pk: Some(false),
                         is_pk: false,
                     }],
+                    index_diffs: vec![],
+                    fk_diffs: vec![],
                 },
                 TableDiff {
                     name: "old:key".to_string(),
                     diff_type: "DROP".to_string(),
                     pk_columns: vec!["Key".to_string()],
                     columns: vec![],
+                    index_diffs: vec![],
+                    fk_diffs: vec![],
                 },
             ],
             source_engine: "redis".to_string(),
@@ -696,5 +633,148 @@ mod tests {
         let redis_cmds = generate_schema_ddl(&redis_diff, &SchemaSyncOptions::default());
         assert!(redis_cmds.contains("SET \"app:ver\" \"2.0\""));
         assert!(redis_cmds.contains("DEL \"old:key\""));
+    }
+
+    #[test]
+    fn compare_and_generate_ddl_for_indexes_foreign_keys_and_drop_ordering() {
+        let source = vec![TableSchemaInfo {
+            table_name: "orders".to_string(),
+            columns: vec![
+                ColumnInfo {
+                    name: "id".to_string(),
+                    data_type: "integer".to_string(),
+                    nullable: false,
+                    is_pk: true,
+                },
+                ColumnInfo {
+                    name: "customer_id".to_string(),
+                    data_type: "integer".to_string(),
+                    nullable: false,
+                    is_pk: false,
+                },
+            ],
+            indexes: vec![IndexInfo {
+                name: "idx_orders_customer".to_string(),
+                columns: "customer_id".to_string(),
+                is_unique: true,
+                index_type: "btree".to_string(),
+                definition: None,
+            }],
+            foreign_keys: vec![ForeignKeyInfo {
+                name: "fk_orders_customer".to_string(),
+                columns: "customer_id".to_string(),
+                referenced_table: "customers".to_string(),
+                referenced_columns: "id".to_string(),
+                on_update: Some("a".to_string()),
+                on_delete: Some("c".to_string()),
+            }],
+        }];
+
+        let target = vec![
+            TableSchemaInfo {
+                table_name: "orders".to_string(),
+                columns: vec![
+                    ColumnInfo {
+                        name: "id".to_string(),
+                        data_type: "integer".to_string(),
+                        nullable: false,
+                        is_pk: true,
+                    },
+                    ColumnInfo {
+                        name: "customer_id".to_string(),
+                        data_type: "integer".to_string(),
+                        nullable: false,
+                        is_pk: false,
+                    },
+                ],
+                indexes: vec![IndexInfo {
+                    name: "idx_orders_old".to_string(),
+                    columns: "customer_id".to_string(),
+                    is_unique: false,
+                    index_type: "btree".to_string(),
+                    definition: None,
+                }],
+                foreign_keys: vec![ForeignKeyInfo {
+                    name: "fk_orders_old".to_string(),
+                    columns: "customer_id".to_string(),
+                    referenced_table: "customers".to_string(),
+                    referenced_columns: "id".to_string(),
+                    on_update: Some("NO ACTION".to_string()),
+                    on_delete: Some("RESTRICT".to_string()),
+                }],
+            },
+            // Parent table alphabetically BEFORE child table ("a_parent" < "z_child")
+            TableSchemaInfo {
+                table_name: "a_parent".to_string(),
+                columns: vec![ColumnInfo {
+                    name: "id".to_string(),
+                    data_type: "integer".to_string(),
+                    nullable: false,
+                    is_pk: true,
+                }],
+                indexes: vec![],
+                foreign_keys: vec![],
+            },
+            TableSchemaInfo {
+                table_name: "z_child".to_string(),
+                columns: vec![ColumnInfo {
+                    name: "parent_id".to_string(),
+                    data_type: "integer".to_string(),
+                    nullable: false,
+                    is_pk: false,
+                }],
+                indexes: vec![],
+                foreign_keys: vec![ForeignKeyInfo {
+                    name: "fk_child_parent".to_string(),
+                    columns: "parent_id".to_string(),
+                    referenced_table: "a_parent".to_string(),
+                    referenced_columns: "id".to_string(),
+                    on_update: None,
+                    on_delete: None,
+                }],
+            },
+        ];
+
+        let diff = compare_schemas(
+            source,
+            target,
+            "postgres".to_string(),
+            "postgres".to_string(),
+        );
+
+        let orders_diff = diff.tables.iter().find(|t| t.name == "orders").unwrap();
+        assert_eq!(orders_diff.diff_type, "ALTER");
+        assert_eq!(orders_diff.index_diffs.len(), 2);
+        assert_eq!(orders_diff.fk_diffs.len(), 2);
+
+        let ddl = generate_schema_ddl(&diff, &SchemaSyncOptions::default());
+        assert!(ddl.contains("ALTER TABLE \"orders\" DROP CONSTRAINT \"fk_orders_old\";"));
+        assert!(ddl.contains("DROP INDEX IF EXISTS \"idx_orders_old\";"));
+        assert!(ddl.contains(
+            "CREATE UNIQUE INDEX \"idx_orders_customer\" ON \"orders\" (\"customer_id\");"
+        ));
+        assert!(ddl.contains(
+            "ALTER TABLE \"orders\" ADD CONSTRAINT \"fk_orders_customer\" FOREIGN KEY (\"customer_id\") REFERENCES \"customers\" (\"id\") ON DELETE CASCADE;"
+        ));
+
+        // z_child must be dropped BEFORE a_parent because z_child references a_parent
+        let child_drop_pos = ddl.find("DROP TABLE \"z_child\";").unwrap();
+        let parent_drop_pos = ddl.find("DROP TABLE \"a_parent\";").unwrap();
+        assert!(
+            child_drop_pos < parent_drop_pos,
+            "Expected child table drop before parent table drop in:\n{ddl}"
+        );
+
+        // If only a_parent is selected for drop (z_child not selected), emit a warning comment
+        let partial_ddl = generate_schema_ddl(
+            &diff,
+            &SchemaSyncOptions {
+                include_drops: true,
+                selected_tables: Some(vec!["a_parent".to_string()]),
+            },
+        );
+        assert!(partial_ddl.contains(
+            "-- WARNING: Table \"z_child\" has foreign key \"fk_child_parent\" referencing dropped table \"a_parent\""
+        ));
     }
 }

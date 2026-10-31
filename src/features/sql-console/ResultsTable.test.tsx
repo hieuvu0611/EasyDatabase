@@ -142,17 +142,43 @@ describe("ResultsTable", () => {
 
     render(<ResultsTable result={bigResult} />);
 
-    // Default pageSize is 100, page 1 shows user_1 to user_100
+    // Default pageSize is 100, page 1 renders the initial virtualized window starting at user_1
     expect(screen.getByText("user_1")).toBeInTheDocument();
-    expect(screen.getByText("user_100")).toBeInTheDocument();
     expect(screen.queryByText("user_101")).not.toBeInTheDocument();
 
-    // Click Next
+    // Click Next -> page 2 (rows 101..120, 20 rows fit within the initial virtualized window)
     const nextBtn = screen.getByRole("button", { name: "Next page" });
     fireEvent.click(nextBtn);
 
-    expect(screen.queryByText("user_100")).not.toBeInTheDocument();
+    expect(screen.queryByText("user_1")).not.toBeInTheDocument();
     expect(screen.getByText("user_101")).toBeInTheDocument();
     expect(screen.getByText("user_120")).toBeInTheDocument();
+  });
+
+  it("virtualizes both rows and columns for large result sets (500 rows x 100 columns)", () => {
+    const columns = Array.from({ length: 100 }, (_, c) => `col_${c + 1}`);
+    const rows: unknown[][] = Array.from({ length: 500 }, (_, r) =>
+      Array.from({ length: 100 }, (__, c) => `val_${r + 1}_${c + 1}`)
+    );
+
+    const hugeResult: QueryResult = {
+      columns,
+      rows,
+      rows_affected: null,
+      execution_log: [],
+    };
+
+    const { container } = render(<ResultsTable result={hugeResult} />);
+    const renderedRows = container.querySelectorAll("tbody tr[data-index]");
+    const renderedCells = container.querySelectorAll("tbody td");
+    const renderedHeaders = container.querySelectorAll("thead th");
+
+    // Instead of mounting 100x100 = 10,000 (or 500x100 = 50,000) cells, only a small window is mounted
+    expect(renderedRows.length).toBeGreaterThan(0);
+    expect(renderedRows.length).toBeLessThanOrEqual(35);
+    expect(renderedHeaders.length).toBeLessThan(20);
+    expect(renderedCells.length).toBeLessThan(500);
+    expect(screen.getByText("val_1_1")).toBeInTheDocument();
+    expect(screen.queryByText("val_1_100")).not.toBeInTheDocument();
   });
 });

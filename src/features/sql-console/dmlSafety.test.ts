@@ -49,6 +49,8 @@ describe("SQL DML safety", () => {
 describe("MongoDB DML safety", () => {
   it.each([
     ['db.users.deleteMany({})', "DELETE"],
+    ['db.getCollection("audit.logs").deleteMany({})', "DELETE"],
+    ['db.getCollection("evil\\").drop()").updateMany({}, {"$set":{"x":1}})', "UPDATE"],
     ['/* comment */ db.users.updateMany( { }, {"$set":{"x":1}})', "UPDATE"],
     ['db.users.deleteOne()', "DELETE"],
     ['db.users.updateMany({invalid}, {"$set":{"x":1}})', "UPDATE"],
@@ -56,6 +58,7 @@ describe("MongoDB DML safety", () => {
 
   it.each([
     'db.users.deleteMany({"name":"} WHERE"})',
+    'db.getCollection("audit.logs").deleteOne({"_id":"1"})',
     'db.users.updateOne({"id":1}, {"$set":{"x":1}})',
     'db.users.find({})',
   ])("does not warn for %s", (query) => expect(unsafeMongoDml(query)).toBeNull());

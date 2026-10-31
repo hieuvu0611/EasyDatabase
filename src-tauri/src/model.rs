@@ -60,7 +60,7 @@ pub struct SchemaInfo {
     pub name: String,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColumnInfo {
     pub name: String,
     pub data_type: String,
@@ -68,10 +68,14 @@ pub struct ColumnInfo {
     pub is_pk: bool,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableSchemaInfo {
     pub table_name: String,
     pub columns: Vec<ColumnInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<IndexInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_keys: Vec<ForeignKeyInfo>,
 }
 
 /// Kind of a searchable schema object.
@@ -107,23 +111,25 @@ pub struct RefactorPreview {
     pub generated_ddl: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct IndexInfo {
     pub name: String,
     pub columns: String,
     pub is_unique: bool,
     pub index_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ForeignKeyInfo {
     pub name: String,
     pub columns: String,
     pub referenced_table: String,
     pub referenced_columns: String,
+    #[serde(default)]
     pub on_update: Option<String>,
+    #[serde(default)]
     pub on_delete: Option<String>,
 }
 
@@ -369,13 +375,37 @@ pub struct ColumnDiff {
     pub is_pk: bool,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexDiff {
+    pub name: String,
+    pub diff_type: String, // "ADD", "DROP", "ALTER"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_index: Option<IndexInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_index: Option<IndexInfo>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForeignKeyDiff {
+    pub name: String,
+    pub diff_type: String, // "ADD", "DROP", "ALTER"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_fk: Option<ForeignKeyInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_fk: Option<ForeignKeyInfo>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableDiff {
     pub name: String,
     pub diff_type: String, // "CREATE", "DROP", "ALTER", "EQUAL"
     pub columns: Vec<ColumnDiff>,
     #[serde(default)]
     pub pk_columns: Vec<String>,
+    #[serde(default)]
+    pub index_diffs: Vec<IndexDiff>,
+    #[serde(default)]
+    pub fk_diffs: Vec<ForeignKeyDiff>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

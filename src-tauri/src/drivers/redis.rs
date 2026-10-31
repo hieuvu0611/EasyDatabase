@@ -481,6 +481,8 @@ impl Driver for RedisDriver {
             result.push(TableSchemaInfo {
                 table_name: t.name,
                 columns,
+                indexes: Vec::new(),
+                foreign_keys: Vec::new(),
             });
         }
 
