@@ -47,11 +47,14 @@ interface BackupState {
 export const MAX_FINISHED_JOBS = 50;
 const MAX_PENDING_EVENTS = 256;
 
-/** Keep all running jobs plus the newest `max` finished ones (jobs are newest-first). */
-export function capFinishedJobs(jobs: BackupJob[], max: number = MAX_FINISHED_JOBS): BackupJob[] {
+/** Keep running jobs and up to `max` finished jobs, including a newly finished job if supplied. */
+export function capFinishedJobs(jobs: BackupJob[], max: number = MAX_FINISHED_JOBS, retainId?: string): BackupJob[] {
+  const finished = jobs.filter((j) => j.status !== "running");
+  const retained = retainId && max > 0 ? finished.find((j) => j.id === retainId) : undefined;
   const finishedIds = new Set(
-    jobs.filter((j) => j.status !== "running").slice(0, max).map((j) => j.id)
+    finished.filter((j) => j.id !== retained?.id).slice(0, max - (retained ? 1 : 0)).map((j) => j.id)
   );
+  if (retained) finishedIds.add(retained.id);
   return jobs.filter((j) => j.status === "running" || finishedIds.has(j.id));
 }
 
@@ -88,7 +91,7 @@ export const useBackupStore = create<BackupState>((set) => ({
         jobs: capFinishedJobs(
           state.jobs.map((job) =>
             job.id === id && job.status === "running" ? { ...job, ...update } : job
-          )
+          ), MAX_FINISHED_JOBS, status !== "running" && state.jobs.some((job) => job.id === id && job.status === "running") ? id : undefined
         ),
       };
     }),
