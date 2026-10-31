@@ -31,9 +31,11 @@ export function CheckpointRestorePanel({ target, versions, isReadOnly, isProduct
   const handleRestore = async () => {
     if (!restoreTarget) return;
     try {
-      await startCheckpointRestore(target, restoreTarget);
+      const succeeded = await startCheckpointRestore(target, restoreTarget);
       setRestoreTarget(null);
-      toast(t("restoreStartedSuccess"), "success");
+      if (succeeded) {
+        toast(t(restoreTarget.remote_key ? "restoreCompleted" : "restoreStartedSuccess"), "success");
+      }
     } catch (e) {
       toast(`${t("restoreFailed")}: ${e}`, "error");
     }
