@@ -35,7 +35,7 @@ pub async fn run_console_query(
         }
     }
     let driver = state.driver(&conn_id)?;
-    if !driver.supports_query_cancellation() {
+    if !driver.supports_query_cancellation(&sql) {
         return run_console_without_cancellation(
             driver.as_ref(),
             namespace.as_deref(),
@@ -44,7 +44,7 @@ pub async fn run_console_query(
         )
         .await;
     }
-    let (_registration, cancel) = state.query_cancellations.register(&request_id)?;
+    let (registration, cancel, sender) = state.query_cancellations.register(&request_id)?;
     window
         .emit("console-query-ready", &request_id)
         .map_err(|error| {
@@ -61,9 +61,12 @@ pub async fn run_console_query(
             eprintln!("Failed to report query cancellation error: {error}");
         }
     });
-    driver
-        .run_cancellable_query_in(namespace.as_deref(), &sql, read_only, cancel, report_error)
-        .await
+    crate::query_cancellation::run_managed(registration, sender, async move {
+        driver
+            .run_cancellable_query_in(namespace.as_deref(), &sql, read_only, cancel, report_error)
+            .await
+    })
+    .await
 }
 
 pub(crate) async fn run_console_without_cancellation(

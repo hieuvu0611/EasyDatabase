@@ -1,12 +1,15 @@
 use async_trait::async_trait;
 
+#[path = "redis_cancellation.rs"]
+mod cancellation;
+
 use crate::drivers::{Driver, ScriptOutcome};
 use crate::error::AppError;
 use crate::model::{
     ColumnInfo, IndexInfo, QueryResult, RefactorPreview, SchemaInfo, TableInfo, TableSchemaInfo,
 };
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::Mutex;
 
 pub struct RedisDriver {
@@ -15,15 +18,35 @@ pub struct RedisDriver {
     pub manager: Mutex<::redis::aio::ConnectionManager>,
     pub db_index: std::sync::RwLock<u32>,
     pub current_conn_db: AtomicU32,
+    cancellation_identity: Result<(u64, String, String), String>,
+    cancellation_quarantined: AtomicBool,
 }
 
 impl RedisDriver {
-    pub fn new(client: ::redis::Client, manager: ::redis::aio::ConnectionManager) -> Self {
+    pub async fn new(
+        client: ::redis::Client,
+        mut manager: ::redis::aio::ConnectionManager,
+    ) -> Self {
+        let cancellation_identity = match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            cancellation::identify(&mut manager),
+        )
+        .await
+        {
+            Ok(Ok(identity)) => Ok(identity),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("Timed out identifying the Redis client".to_string()),
+        };
+        if let Err(error) = &cancellation_identity {
+            eprintln!("Redis query cancellation is unavailable: {error}");
+        }
         Self {
             client,
             manager: Mutex::new(manager),
             db_index: std::sync::RwLock::new(0),
             current_conn_db: AtomicU32::new(0),
+            cancellation_identity,
+            cancellation_quarantined: AtomicBool::new(false),
         }
     }
 
@@ -37,17 +60,35 @@ impl RedisDriver {
         &self,
         namespace: Option<&str>,
     ) -> Result<tokio::sync::MutexGuard<'_, ::redis::aio::ConnectionManager>, AppError> {
+        self.ensure_not_quarantined()?;
         let db = self.resolve_db_index(namespace)?;
         let mut manager = self.manager.lock().await;
+        self.ensure_not_quarantined()?;
+        self.select_database(&mut manager, db).await?;
+        Ok(manager)
+    }
+
+    fn ensure_not_quarantined(&self) -> Result<(), AppError> {
+        if self.cancellation_quarantined.load(Ordering::Acquire) {
+            return Err(AppError::new("Redis connection cannot be safely reused after an uncertain stop request. Disconnect and reconnect."));
+        }
+        Ok(())
+    }
+
+    async fn select_database(
+        &self,
+        manager: &mut ::redis::aio::ConnectionManager,
+        db: u32,
+    ) -> Result<(), AppError> {
         if self.current_conn_db.load(Ordering::Relaxed) != db {
             let _: () = ::redis::cmd("SELECT")
                 .arg(db)
-                .query_async(&mut *manager)
+                .query_async(manager)
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
             self.current_conn_db.store(db, Ordering::Relaxed);
         }
-        Ok(manager)
+        Ok(())
     }
 }
 
@@ -69,6 +110,20 @@ fn parse_db_index(namespace: Option<&str>, fallback: u32) -> Result<u32, AppErro
 
 #[async_trait]
 impl Driver for RedisDriver {
+    fn supports_query_cancellation(&self, sql: &str) -> bool {
+        self.cancellation_identity.is_ok() && cancellation::supports(sql)
+    }
+
+    async fn run_cancellable_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+        _read_only: bool,
+        cancel: tokio::sync::watch::Receiver<bool>,
+        report_error: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<QueryResult, AppError> {
+        cancellation::run(self, namespace, sql, cancel, report_error).await
+    }
     fn supports_mcp_write_approval(&self) -> bool {
         true
     }

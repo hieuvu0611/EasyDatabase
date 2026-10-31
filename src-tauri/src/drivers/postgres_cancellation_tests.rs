@@ -210,6 +210,62 @@ async fn cancellation_interrupts_a_read_only_transaction() {
 
 #[tokio::test]
 #[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn dropping_the_caller_stops_the_query_without_cancelling_the_next_query() {
+    use crate::query_cancellation::{run_managed, QueryCancellations};
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url)
+        .await
+        .unwrap();
+    let driver = Arc::new(PostgresDriver {
+        pool: pool.clone(),
+        schema: RwLock::new("public".into()),
+        type_cache: RwLock::new(HashMap::new()),
+    });
+    let registry = QueryCancellations::default();
+    let (registration, receiver, sender) = registry.register("abandoned-pg").unwrap();
+    let task_driver = driver.clone();
+    let task = tokio::spawn(run_managed(registration, sender, async move {
+        task_driver
+            .run_cancellable_query_in(
+                None,
+                "SELECT pg_sleep(30)",
+                false,
+                receiver,
+                Arc::new(|_| {}),
+            )
+            .await
+    }));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%pg_sleep(30)%' AND pid <> pg_backend_pid() AND state = 'active')").fetch_one(&pool).await.unwrap();
+            if active { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("query did not start");
+    task.abort();
+    assert!(task.await.is_err());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while registry.cancel("abandoned-pg") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%pg_sleep(30)%' AND pid <> pg_backend_pid() AND state = 'active')").fetch_one(&pool).await.unwrap();
+    assert!(!active);
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        driver.run_query("SELECT pg_sleep(2)"),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_ok());
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
 async fn failed_cancellation_is_reported_and_can_be_retried() {
     let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
     let pool = sqlx::postgres::PgPoolOptions::new()

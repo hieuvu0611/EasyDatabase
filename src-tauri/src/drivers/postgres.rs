@@ -1064,7 +1064,7 @@ impl Driver for PostgresDriver {
         self.run_query_in(None, sql).await
     }
 
-    fn supports_query_cancellation(&self) -> bool {
+    fn supports_query_cancellation(&self, _sql: &str) -> bool {
         true
     }
 
