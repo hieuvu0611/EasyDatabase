@@ -27,7 +27,8 @@ async fn cancellation_retries_when_first_request_has_no_effect() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
-    let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+    let target_url = std::env::var("QUERY_CANCEL_TEST_POOLER_URL").unwrap_or_else(|_| url.clone());
+    let options: sqlx::postgres::PgConnectOptions = target_url.parse().unwrap();
     let target = format!("{}:{}", options.get_host(), options.get_port());
     let observer = sqlx::PgPool::connect(&url).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -70,6 +71,7 @@ async fn cancellation_retries_when_first_request_has_no_effect() {
         .connect_with(proxy_options)
         .await
         .unwrap();
+    let other_pool = pool.clone();
     let driver = PostgresDriver {
         pool,
         schema: RwLock::new("public".into()),
@@ -87,10 +89,15 @@ async fn cancellation_retries_when_first_request_has_no_effect() {
             )
             .await
     });
+    let other = tokio::spawn(async move {
+        sqlx::query("SELECT pg_sleep(3) /* retry_other_client */")
+            .execute(&other_pool)
+            .await
+    });
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%retry_cancel%' AND pid <> pg_backend_pid() AND state = 'active')").fetch_one(&observer).await.unwrap();
-            if active { break; }
+            let active: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE (query LIKE '%retry_cancel%' OR query LIKE '%retry_other_client%') AND pid <> pg_backend_pid() AND state = 'active'").fetch_one(&observer).await.unwrap();
+            if active == 2 { break; }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await.expect("query starts");
@@ -101,6 +108,11 @@ async fn cancellation_retries_when_first_request_has_no_effect() {
         .unwrap();
     assert!(matches!(result, Err(error) if error.to_string().contains("Stop requested")));
     assert!(requests.load(Ordering::SeqCst) >= 2);
+    tokio::time::timeout(Duration::from_secs(5), other)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     proxy.abort();
 }
 
