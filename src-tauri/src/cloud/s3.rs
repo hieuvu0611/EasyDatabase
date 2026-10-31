@@ -136,10 +136,8 @@ pub async fn upload_file(
             break;
         }
         if parts.len() >= MAX_IN_FLIGHT_PARTS {
-            if let Some(result) = parts.join_next().await {
-                if let Err(error) = part_result(result) {
-                    return abort_upload(upload.as_mut(), &mut parts, Some(error)).await;
-                }
+            if let Err(error) = wait_for_part(&mut parts, cancellation).await {
+                return abort_upload(upload.as_mut(), &mut parts, error).await;
             }
         }
         if cancellation.is_cancelled() {
@@ -149,12 +147,9 @@ pub async fn upload_file(
         sent += n as u64;
         on_progress(percent(sent, total));
     }
-    while let Some(result) = parts.join_next().await {
-        if let Err(error) = part_result(result) {
-            return abort_upload(upload.as_mut(), &mut parts, Some(error)).await;
-        }
-        if cancellation.is_cancelled() {
-            return abort_upload(upload.as_mut(), &mut parts, None).await;
+    while !parts.is_empty() {
+        if let Err(error) = wait_for_part(&mut parts, cancellation).await {
+            return abort_upload(upload.as_mut(), &mut parts, error).await;
         }
     }
     if !cancellation.begin_publish() {
@@ -171,6 +166,20 @@ pub async fn upload_file(
         .await;
     }
     Ok(true)
+}
+
+async fn wait_for_part(
+    parts: &mut tokio::task::JoinSet<object_store::Result<()>>,
+    cancellation: &crate::backup_cancellation::BackupCancellation,
+) -> Result<(), Option<AppError>> {
+    tokio::select! {
+        biased;
+        result = parts.join_next() => match result {
+            Some(result) => part_result(result).map_err(Some),
+            None => Ok(()),
+        },
+        _ = cancellation.cancelled() => Err(None),
+    }
 }
 
 fn part_result(
@@ -207,12 +216,23 @@ pub async fn download_file(
         if cancellation.is_cancelled() {
             return Ok(false);
         }
-        let got = store.get(&ObjectPath::from(key)).await.map_err(err)?;
+        let path = ObjectPath::from(key);
+        let got = tokio::select! {
+            biased;
+            result = store.get(&path) => result.map_err(err)?,
+            _ = cancellation.cancelled() => return Ok(false),
+        };
         let total = got.meta.size.max(1);
         let mut stream = got.into_stream();
         let mut file = tokio::fs::File::create(local).await.map_err(err)?;
         let mut received: u64 = 0;
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let next = tokio::select! {
+                biased;
+                result = stream.next() => result,
+                _ = cancellation.cancelled() => return Ok(false),
+            };
+            let Some(chunk) = next else { break };
             let chunk = chunk.map_err(err)?;
             if cancellation.is_cancelled() {
                 return Ok(false);
@@ -369,6 +389,86 @@ mod tests {
         let result = abort_upload(&mut upload, &mut tokio::task::JoinSet::new(), None).await;
         assert!(result.unwrap_err().to_string().contains("abort refused"));
         assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_a_stalled_part_before_aborting_upload() {
+        let state = Arc::new(crate::backup_cancellation::BackupCancellation::default());
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        struct ActivePart(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ActivePart {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let mut parts = tokio::task::JoinSet::new();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let running = active.clone();
+        parts.spawn(async move {
+            running.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _guard = ActivePart(running);
+            started.send(()).unwrap();
+            std::future::pending::<object_store::Result<()>>().await
+        });
+        ready.await.unwrap();
+        let cancel = state.clone();
+        let waiting = tokio::spawn(async move {
+            let result = wait_for_part(&mut parts, &cancel).await;
+            let mut upload = AbortProbe {
+                active,
+                called,
+                fail: false,
+            };
+            assert!(matches!(result, Err(None)));
+            abort_upload(&mut upload, &mut parts, None).await
+        });
+        assert!(state.cancel());
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!outcome);
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_a_stalled_download_and_removes_partial_file() {
+        use object_store::throttle::{ThrottleConfig, ThrottledStore};
+
+        let store = ThrottledStore::new(
+            InMemory::new(),
+            ThrottleConfig {
+                wait_get_per_byte: std::time::Duration::from_secs(30),
+                ..Default::default()
+            },
+        );
+        store
+            .put(&ObjectPath::from("slow"), vec![42].into())
+            .await
+            .unwrap();
+        let dst = std::env::temp_dir().join(format!("ed-s3-stalled-{}", uuid::Uuid::new_v4()));
+        let state = Arc::new(crate::backup_cancellation::BackupCancellation::default());
+        let worker_state = state.clone();
+        let worker_path = dst.clone();
+        let task = tokio::spawn(async move {
+            download_file(&store, "slow", &worker_path, |_| {}, &worker_state).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !dst.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(state.cancel());
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!result);
+        assert!(!dst.exists());
     }
 
     #[tokio::test]
