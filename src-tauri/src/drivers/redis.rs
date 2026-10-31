@@ -25,8 +25,9 @@ struct KeyScan {
     truncated: bool,
 }
 
-/// Cursor `SCAN` (non-blocking) that stops after `limit` distinct keys. `truncated` is true
-/// only when keys remain unscanned, so a keyspace of exactly `limit` keys is complete.
+/// Cursor `SCAN` (non-blocking) that keeps at most `limit` distinct keys. It scans until it
+/// has seen more than `limit` keys or the cursor ends, so `truncated` is true only when more
+/// than `limit` keys exist and a keyspace of exactly `limit` keys is complete.
 async fn scan_keys<C>(conn: &mut C, limit: usize) -> Result<KeyScan, AppError>
 where
     C: ::redis::aio::ConnectionLike + Send,
@@ -44,14 +45,11 @@ where
         // SCAN may return a key more than once; the set keeps each key once.
         keys.extend(batch);
         cursor = next_cursor;
-        if cursor == "0" {
-            break;
-        }
-        if keys.len() >= limit {
+        if cursor == "0" || keys.len() > limit {
             break;
         }
     }
-    let truncated = cursor != "0" || keys.len() > limit;
+    let truncated = keys.len() > limit;
     Ok(KeyScan {
         keys: keys.into_iter().take(limit).collect(),
         truncated,

@@ -29,6 +29,8 @@ const MYSQL_MODES: Record<string, SslMode> = {
 
 interface EngineKeys {
   modeKeys: string[];
+  /** Boolean `ssl=true|false` switch some drivers (node-postgres, Heroku URLs) use. */
+  boolKey: string;
   modes: Record<string, SslMode>;
   ca: string;
   cert: string;
@@ -36,14 +38,17 @@ interface EngineKeys {
 }
 
 const ENGINE_KEYS: Partial<Record<ParsedConnectionUri["db_type"], EngineKeys>> = {
-  postgres: { modeKeys: ["sslmode"], modes: PG_MODES, ca: "sslrootcert", cert: "sslcert", key: "sslkey" },
-  mysql: { modeKeys: ["ssl-mode", "sslmode"], modes: MYSQL_MODES, ca: "ssl-ca", cert: "ssl-cert", key: "ssl-key" },
+  postgres: { modeKeys: ["sslmode"], boolKey: "ssl", modes: PG_MODES, ca: "sslrootcert", cert: "sslcert", key: "sslkey" },
+  mysql: { modeKeys: ["ssl-mode", "sslmode"], boolKey: "ssl", modes: MYSQL_MODES, ca: "ssl-ca", cert: "ssl-cert", key: "ssl-key" },
 };
 
 const REDIS_TLS: SslConfig = { enabled: true, mode: "require", skip_verify: false };
+const BOOL_MODES: Record<string, SslMode> = { true: "require", "1": "require", false: "disable", "0": "disable" };
 
 /** SSL settings and unsupported options carried by a pasted connection URL. */
 export function sslFromUri(parsed: ParsedConnectionUri): UriSslResult {
+  // MongoDB keeps the whole URL as its connection string, so every option reaches the driver.
+  if (parsed.db_type === "mongodb") return { ignored: [] };
   const options = parsed.options ?? {};
   const keys = ENGINE_KEYS[parsed.db_type];
   if (!keys) {
@@ -58,6 +63,10 @@ export function sslFromUri(parsed: ParsedConnectionUri): UriSslResult {
     if (keys.modeKeys.includes(name)) {
       const mapped = keys.modes[value.toLowerCase()];
       if (mapped) mode = mapped;
+      else ignored.push(`${name}=${value}`);
+    } else if (name === keys.boolKey) {
+      const mapped = BOOL_MODES[value.toLowerCase()];
+      if (mapped) mode = mode ?? mapped;
       else ignored.push(`${name}=${value}`);
     } else if (name === keys.ca) paths.ca_cert_path = value;
     else if (name === keys.cert) paths.client_cert_path = value;

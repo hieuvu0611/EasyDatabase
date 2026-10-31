@@ -65,6 +65,17 @@ describe("sslFromUri", () => {
     expect(fromUri("redis://:pw@cache:6379/0")).toEqual({ ignored: [] });
   });
 
+  it("maps the boolean ssl=true|false switch, letting an explicit sslmode win", () => {
+    expect(fromUri("postgres://u@db/app?ssl=true").ssl?.mode).toBe("require");
+    expect(fromUri("mysql://u@db/app?ssl=false").ssl?.mode).toBe("disable");
+    expect(fromUri("postgres://u@db/app?sslmode=verify-full&ssl=true").ssl?.mode).toBe("verify-full");
+    expect(fromUri("postgres://u@db/app?ssl=maybe").ignored).toEqual(["ssl=maybe"]);
+  });
+
+  it("never reports MongoDB options as ignored, since the whole URL is kept", () => {
+    expect(fromUri("mongodb+srv://u:p@c.x.net/db?retryWrites=true&w=majority&tls=true")).toEqual({ ignored: [] });
+  });
+
   it("ignores every query option for Redis", () => {
     expect(fromUri("redis://cache:6379/0?timeout=5").ignored).toEqual(["timeout"]);
   });

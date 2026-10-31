@@ -1326,7 +1326,10 @@ fn append_query_param(url: &str, key: &str, value: &str) -> String {
 /// instead of silently falling back to plaintext `redis://`.
 fn ensure_redis_tls_supported(config: &ConnectionConfig) -> Result<(), AppError> {
     let wants_tls = config.ssl.as_ref().is_some_and(|ssl| ssl.enabled)
-        || config.connection_string.starts_with("rediss://");
+        || config
+            .connection_string
+            .get(..9)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("rediss://"));
     if wants_tls {
         return Err(AppError::new(
             "TLS (rediss://) is not supported for Redis connections yet",
@@ -1610,6 +1613,11 @@ mod tests {
             ..plain.clone()
         };
         assert!(ensure_redis_tls_supported(&by_uri).is_err());
+        let upper = ConnectionConfig {
+            connection_string: "REDISS://cache:6380/0".into(),
+            ..plain.clone()
+        };
+        assert!(ensure_redis_tls_supported(&upper).is_err());
         let by_flag = ConnectionConfig {
             ssl: Some(crate::model::SslConfig {
                 enabled: true,
