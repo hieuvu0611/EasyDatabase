@@ -226,7 +226,9 @@ function resolveToolNamespace(call: AgentToolCall): string | undefined {
  * The current UI selection and model-supplied ids are never used to pick a connection.
  */
 export async function executeAgentToolCall(
-  call: AgentToolCall
+  call: AgentToolCall,
+  runRead: typeof runReadOnlyQuery = runReadOnlyQuery,
+  runWrite: typeof runQuery = runQuery,
 ): Promise<AgentToolExecutionOutcome> {
   const args = call.arguments ?? {};
   const targetError = resolveTargetError(call);
@@ -338,8 +340,8 @@ export async function executeAgentToolCall(
         assertNotBlocked(sql);
         const started = performance.now();
         const res = await (namespace
-          ? runReadOnlyQuery(connId, sql, namespace)
-          : runReadOnlyQuery(connId, sql));
+          ? runRead(connId, sql, namespace)
+          : runRead(connId, sql));
         const durationMs = Math.round(performance.now() - started);
         const allRows = res.rows ?? [];
         const uiRows = allRows.slice(0, 50).map((r) => [...r]);
@@ -403,14 +405,17 @@ export async function executeAgentToolCall(
         }
         assertNotBlocked(sql);
         const started = performance.now();
-        const res = await (namespace ? runQuery(connId, sql, namespace) : runQuery(connId, sql));
+        let res: Awaited<ReturnType<typeof runQuery>>;
+        try {
+          res = await (namespace ? runWrite(connId, sql, namespace) : runWrite(connId, sql));
+        } finally {
+          // A failed or interrupted write may still have changed data.
+          const ws = useWorkspaceStore.getState();
+          ws.openObjects.forEach((obj) => {
+            if (obj.connId === connId) ws.bumpDataVersion(obj.id);
+          });
+        }
         const durationMs = Math.round(performance.now() - started);
-        const ws = useWorkspaceStore.getState();
-        ws.openObjects.forEach((obj) => {
-          if (obj.connId === connId) {
-            ws.bumpDataVersion(obj.id);
-          }
-        });
         const affected = res.rows_affected ?? res.rows?.length ?? 0;
         return {
           status: "completed",

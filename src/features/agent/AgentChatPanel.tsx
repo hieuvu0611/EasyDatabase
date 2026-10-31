@@ -228,7 +228,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
         {(sending || activeThread?.run?.status === "awaiting_approval") && (
           <div data-testid="agent-sending-indicator" className="flex items-center gap-2 px-3 py-2 ed-t-caption">
             {sending && <Spinner size={15} />}
-            <span>{sending ? t("agentSendingStatus") : t("agentAwaitingApprovalStatus")}</span>
+            <span>{activeThread?.run?.stopRequested ? t("agentStoppingStatus") : sending ? t("agentSendingStatus") : t("agentAwaitingApprovalStatus")}</span>
             <Button size="sm" icon="stop" data-testid="agent-stop-btn" onClick={() => activeThread && cancelRunAction(activeThread.id)}>
               {t("agentStopBtn")}
             </Button>

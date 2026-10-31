@@ -8,11 +8,11 @@ export async function runConsoleQuery(
   namespace: string | undefined,
   requestId: string,
   readOnly: boolean,
-  onReady: () => void,
+  onReady: (cooperative: boolean) => void,
   onCancelError: (message: string) => void,
 ): Promise<QueryResult> {
-  const unlistenReady = await listen<string>("console-query-ready", (event) => {
-    if (event.payload === requestId) onReady();
+  const unlistenReady = await listen<{ request_id: string; cooperative: boolean }>("console-query-ready", (event) => {
+    if (event.payload.request_id === requestId) onReady(event.payload.cooperative);
   });
   let unlistenError: (() => void) | undefined;
   try {

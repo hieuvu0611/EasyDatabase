@@ -66,8 +66,12 @@ pub trait Driver: Send + Sync {
     /// Total rows (SQL) / documents (Mongo) in a table or collection.
     async fn count_rows(&self, table: &str) -> Result<u64, AppError>;
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError>;
-    /// Whether this driver can interrupt an active console query on the server.
+    /// Whether this driver offers a stop action for console execution.
     fn supports_query_cancellation(&self, _sql: &str, _read_only: bool) -> bool {
+        false
+    }
+    /// Cooperative drivers wait for the current statement before stopping.
+    fn query_cancellation_is_cooperative(&self) -> bool {
         false
     }
     async fn run_cancellable_query_in(
@@ -1504,7 +1508,9 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppEr
                 }
             }
 
-            let (client, default_db) = db::connect_mongo(&conn_str).await?;
+            let options = db::mongo_options(&conn_str).await?;
+            let default_db = options.default_database.clone();
+            let client = mongodb::Client::with_options(options.clone())?;
             // Explicit Database field wins; otherwise use the default database
             // from the connection string; only then fall back to Mongo's "test".
             let initial = if !config.database.is_empty() {
@@ -1512,7 +1518,9 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppEr
             } else {
                 default_db.unwrap_or_else(|| "test".to_string())
             };
-            Ok(Arc::new(mongo::MongoDriver::new(client, initial)))
+            Ok(Arc::new(mongo::MongoDriver::with_cancellation_options(
+                client, initial, options,
+            )))
         }
         "redis" => {
             let conn_url = if config.connection_string.is_empty()

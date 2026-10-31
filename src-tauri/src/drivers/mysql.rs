@@ -4,6 +4,10 @@ use serde_json::{json, Value};
 use sqlx::{Column, Connection, Executor, Row, TypeInfo};
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "mysql_cancellation_tests.rs"]
+mod cancellation_tests;
+
 use super::catalog::{group_catalog_rows, CatalogRow, CATALOG_ROW_LIMIT};
 use crate::drivers::export_stream::{ChunkSender, RecordBatcher};
 use crate::drivers::{apply_server_limit, is_select, split_sql_statements, Driver, ScriptOutcome};
@@ -375,12 +379,12 @@ impl MysqlDriver {
 
         let mut conn = self.pool.acquire().await.map_err(AppError::from)?;
         if !read_only {
-            return run_statements(&mut conn, statements).await;
+            return run_statements(&mut conn, statements, None).await;
         }
         // `Transaction` rolls back on drop, so a cancelled future (e.g. a timeout)
         // cannot return the connection to the pool inside an open transaction.
         let mut tx = conn.begin_with("START TRANSACTION READ ONLY").await?;
-        let result = run_statements(&mut tx, statements).await;
+        let result = run_statements(&mut tx, statements, None).await;
         // The outcome is already decided; a failed rollback is retried by sqlx on drop.
         tx.rollback().await.ok();
         result
@@ -543,6 +547,7 @@ impl MysqlDriver {
 async fn run_statements(
     conn: &mut sqlx::MySqlConnection,
     statements: Vec<String>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<QueryResult, AppError> {
     let mut logs = Vec::new();
     let mut last_columns = Vec::new();
@@ -551,6 +556,11 @@ async fn run_statements(
     let mut has_dml = false;
 
     for stmt in statements {
+        if cancel.as_ref().is_some_and(|signal| *signal.borrow()) {
+            return Err(AppError::new(
+                "Stopped before the next statement. Earlier statements may already have completed.",
+            ));
+        }
         let start = std::time::Instant::now();
         if is_select(&stmt) {
             let row_cap = if crate::drivers::has_top_level_limit(&stmt) {
@@ -660,6 +670,42 @@ async fn run_statements(
 
 #[async_trait]
 impl Driver for MysqlDriver {
+    fn supports_query_cancellation(&self, _sql: &str, _read_only: bool) -> bool {
+        true
+    }
+
+    fn query_cancellation_is_cooperative(&self) -> bool {
+        true
+    }
+
+    async fn run_cancellable_query_in(
+        &self,
+        _namespace: Option<&str>,
+        sql: &str,
+        read_only: bool,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+        _report_error: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<QueryResult, AppError> {
+        if *cancel.borrow() {
+            return Err(AppError::new("Query stopped before execution."));
+        }
+        let statements = split_sql_statements(sql);
+        if statements.is_empty() {
+            return self.run_statements_checked(sql, read_only).await;
+        }
+        let mut conn = tokio::select! {
+            result = self.pool.acquire() => result?,
+            _ = cancel.changed() => return Err(AppError::new("Query stopped before execution.")),
+        };
+        if !read_only {
+            return run_statements(&mut conn, statements, Some(cancel)).await;
+        }
+        let mut tx = conn.begin_with("START TRANSACTION READ ONLY").await?;
+        let result = run_statements(&mut tx, statements, Some(cancel)).await;
+        tx.rollback().await?;
+        result
+    }
+
     async fn execute_schema_script_in(
         &self,
         namespace: Option<&str>,

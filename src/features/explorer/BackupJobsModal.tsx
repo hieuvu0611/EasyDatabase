@@ -4,7 +4,7 @@ import { Button, Drawer, EmptyState, JobRow, Tabs } from "../../shared/ds";
 import { useBackupStore, type BackupJob } from "../../stores/backupStore";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ExportJobDetails } from "../export/ExportJobDetails";
-import { JOB_SCOPE_CONN_LABEL, JOB_TYPE_LABEL, hasPercentProgress, jobType } from "./jobMeta";
+import { JOB_SCOPE_CONN_LABEL, JOB_TYPE_LABEL, hasPercentProgress, jobType, jobWarningKey } from "./jobMeta";
 import { BackupCancelAction } from "./BackupCancelAction";
 
 interface Props {
@@ -37,6 +37,7 @@ export function BackupJobsModal({ onClose }: Props) {
   const renderJob = (job: BackupJob) => {
     const path = job.filePath || job.outputPath;
     const kind = jobType(job);
+    const warning = jobWarningKey(job);
     const scope = job.dbName ?? t(JOB_SCOPE_CONN_LABEL[kind]);
     return (
       <div key={job.id} className="flex flex-col gap-1">
@@ -47,10 +48,10 @@ export function BackupJobsModal({ onClose }: Props) {
           icon={kind === "restore" || kind === "download" ? "upload" : "download"}
           progress={hasPercentProgress(job) ? Math.min(100, Math.max(0, job.progress)) : undefined}
           progressLabel={hasPercentProgress(job) && job.total ? `${job.progress}% (${job.current ?? 0}/${job.total})` : undefined}
-          error={kind === "restore" && job.status === "cancelled" ? [t("restoreCancelledWarning"), job.error].filter(Boolean).join(" ") : job.error}
+          error={warning ? [t(warning), job.error].filter(Boolean).join(" ") : job.error}
         />
         {kind === "export" && <ExportJobDetails job={job} />}
-        {(kind === "backup" || kind === "restore") && <BackupCancelAction job={job} />}
+        {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction job={job} />}
       </div>
     );
   };

@@ -123,6 +123,7 @@ export interface AgentRunState {
   stepsUsed: number;
   context: AgentRunContext;
   error?: string | null;
+  stopRequested?: boolean;
   /** How the last model call carried tools; "text" is the limited fallback mode. */
   toolMode?: "native" | "text";
 }

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as schemaApi from "../explorer/schemaApi";
 import * as agentApi from "./agentApi";
+import * as consoleQueryApi from "../sql-console/consoleQueryApi";
 import { useAgentStore } from "./agentStore";
 import { buildHistory, normalizeInterruptedRuns, MAX_TOOL_STEPS } from "./agentRun";
 import { useConnectionStore } from "../connection/connectionStore";
@@ -29,6 +30,8 @@ describe("agent run state machine", () => {
     });
     vi.spyOn(schemaApi, "listTables").mockResolvedValue([{ name: "users" }] as never);
     vi.spyOn(schemaApi, "runReadOnlyQuery").mockResolvedValue({ columns: ["n"], rows: [[1]], rows_affected: null } as never);
+    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((connId, sql, namespace, _id, readOnly) =>
+      readOnly ? schemaApi.runReadOnlyQuery(connId, sql, namespace) : schemaApi.runQuery(connId, sql, namespace));
   });
 
   it("continues the same run after approval and handles tool calls in the follow-up", async () => {
@@ -317,6 +320,101 @@ describe("agent run state machine", () => {
     await run;
     expect(thread().run?.status).toBe("cancelled");
     expect(thread().messages[1].toolCalls?.[0].status).toBe("completed");
+  });
+
+  it("stops an active read once the backend registers its request", async () => {
+    let ready!: (cooperative: boolean) => void;
+    let rejectQuery!: (error: Error) => void;
+    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((_conn, _sql, _ns, _id, _readOnly, onReady) => {
+      ready = onReady;
+      return new Promise((_resolve, reject) => { rejectQuery = reject; });
+    });
+    const cancel = vi.spyOn(consoleQueryApi, "cancelConsoleQuery").mockImplementation(async () => {
+      rejectQuery(new Error("Query stopped"));
+    });
+    vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValueOnce(reply("", [
+      { id: "read", name: "run_read_query", arguments: { sql: "SELECT 1" } },
+    ]));
+    const run = send("auto-safe");
+    await vi.waitFor(() => expect(ready).toBeDefined());
+    useAgentStore.getState().cancelRun("th");
+    expect(cancel).not.toHaveBeenCalled();
+    ready(false);
+    await run;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(thread().run?.status).toBe("cancelled");
+  });
+
+  it("stops an approved write and reports that data may have changed", async () => {
+    let rejectQuery!: (error: Error) => void;
+    const query = vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((_conn, _sql, _ns, _id, _readOnly, onReady) => {
+      onReady(false);
+      return new Promise((_resolve, reject) => { rejectQuery = reject; });
+    });
+    vi.spyOn(consoleQueryApi, "cancelConsoleQuery").mockImplementation(async () => {
+      rejectQuery(new Error("Query stopped"));
+    });
+    vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValueOnce(reply("", [
+      { id: "write", name: "execute_write_query", arguments: { sql: "UPDATE t SET a = 1" } },
+    ]));
+    await send("ask");
+    const approval = useAgentStore.getState().approveToolCall("th", thread().messages[1].id, "write");
+    await vi.waitFor(() => expect(rejectQuery).toBeDefined());
+    useAgentStore.getState().cancelRun("th");
+    await approval;
+    expect(query.mock.calls[0][4]).toBe(false);
+    expect(thread().run?.status).toBe("cancelled");
+    expect(thread().messages[1].toolCalls?.[0].error).toContain("write may have changed data");
+  });
+
+  it("stops each concurrently approved write without finishing the run early", async () => {
+    const pending = new Map<string, (error: Error) => void>();
+    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((_conn, _sql, _ns, id, _readOnly, onReady) => {
+      onReady(false);
+      return new Promise((_resolve, reject) => { pending.set(id, reject); });
+    });
+    const cancel = vi.spyOn(consoleQueryApi, "cancelConsoleQuery").mockResolvedValue();
+    vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValueOnce(reply("", [
+      { id: "w1", name: "execute_write_query", arguments: { sql: "UPDATE t SET a = 1" } },
+      { id: "w2", name: "execute_write_query", arguments: { sql: "UPDATE t SET a = 2" } },
+    ]));
+    await send("ask");
+    const messageId = thread().messages[1].id;
+    const first = useAgentStore.getState().approveToolCall("th", messageId, "w1");
+    const second = useAgentStore.getState().approveToolCall("th", messageId, "w2");
+    await vi.waitFor(() => expect(pending.size).toBe(2));
+    useAgentStore.getState().cancelRun("th");
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(new Set(cancel.mock.calls.map(([id]) => id))).toEqual(new Set(pending.keys()));
+    const rejects = [...pending.values()];
+    rejects[0](new Error("Query stopped"));
+    await first;
+    expect(thread().run?.status).toBe("awaiting_approval");
+    rejects[1](new Error("Query stopped"));
+    await second;
+    expect(thread().run?.status).toBe("cancelled");
+    expect(thread().messages[1].toolCalls?.every((call) => call.error?.includes("write may have changed data"))).toBe(true);
+  });
+
+  it("waits for an approved read to stop before marking the run cancelled", async () => {
+    let rejectQuery!: (error: Error) => void;
+    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((_conn, _sql, _ns, _id, _readOnly, onReady) => {
+      onReady(false);
+      return new Promise((_resolve, reject) => { rejectQuery = reject; });
+    });
+    const cancel = vi.spyOn(consoleQueryApi, "cancelConsoleQuery").mockResolvedValue();
+    vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValueOnce(reply("", [
+      { id: "read", name: "run_read_query", arguments: { sql: "SELECT 1" } },
+    ]));
+    await send("ask");
+    const approval = useAgentStore.getState().approveToolCall("th", thread().messages[1].id, "read");
+    await vi.waitFor(() => expect(rejectQuery).toBeDefined());
+    useAgentStore.getState().cancelRun("th");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(thread().run?.status).toBe("awaiting_approval");
+    rejectQuery(new Error("Query stopped"));
+    await approval;
+    expect(thread().run?.status).toBe("cancelled");
   });
 
   it("reports cancellation when the model fails after Stop", async () => {

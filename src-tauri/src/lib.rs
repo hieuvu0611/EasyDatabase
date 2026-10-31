@@ -160,6 +160,7 @@ pub fn run() {
             commands::cloud_backup::new_s3_staging_path,
             commands::cloud_backup::start_s3_upload,
             commands::cloud_backup::start_s3_download,
+            commands::cloud_backup::cancel_s3_transfer,
             commands::cloud_backup::delete_s3_backup,
             commands::cloud_backup::discard_staging_file,
             commands::mock::generate_mock_data,

@@ -16,16 +16,37 @@ use crate::model::{
 use super::catalog::CATALOG_ENTRY_LIMIT;
 use super::mongo_utils::*;
 
+#[path = "mongo_cancellation.rs"]
+mod cancellation;
+
+#[cfg(test)]
+#[path = "mongo_cancellation_tests.rs"]
+mod cancellation_tests;
+
 pub struct MongoDriver {
     client: mongodb::Client,
     db: RwLock<String>,
+    cancellation_options: Option<mongodb::options::ClientOptions>,
 }
 
 impl MongoDriver {
+    #[cfg(test)]
     pub fn new(client: mongodb::Client, db: String) -> Self {
         Self {
             client,
             db: RwLock::new(db),
+            cancellation_options: None,
+        }
+    }
+    pub(crate) fn with_cancellation_options(
+        client: mongodb::Client,
+        db: String,
+        options: mongodb::options::ClientOptions,
+    ) -> Self {
+        Self {
+            client,
+            db: RwLock::new(db),
+            cancellation_options: Some(options),
         }
     }
     #[allow(clippy::unwrap_used)]
@@ -285,6 +306,22 @@ impl MongoDriver {
 
 #[async_trait]
 impl Driver for MongoDriver {
+    fn supports_query_cancellation(&self, sql: &str, _read_only: bool) -> bool {
+        self.can_cancel_query(sql)
+    }
+
+    async fn run_cancellable_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+        _read_only: bool,
+        cancel: tokio::sync::watch::Receiver<bool>,
+        report_error: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<QueryResult, AppError> {
+        self.execute_cancellable_query(namespace, sql, cancel, report_error)
+            .await
+    }
+
     fn supports_mcp_write_approval(&self) -> bool {
         true
     }
