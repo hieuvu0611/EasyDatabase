@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("@tauri-apps/api/path", () => ({ join: vi.fn(async (...parts: string[]) => parts.join("/")) }));
@@ -146,6 +146,20 @@ describe("CheckpointModal", () => {
     await waitFor(() => expect(api.addCheckpoint).toHaveBeenCalledWith(
       expect.objectContaining({ name: "v3", remoteKey: "p/public/x.sql" })
     ));
+  });
+
+  it("does not upload or save a checkpoint when the S3 backup is cancelled", async () => {
+    useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS, backup: { default_dir: null, s3: s3Config } } });
+    s3.newS3StagingPath.mockResolvedValue("/cache/s3-staging/u_x.sql");
+    renderModal();
+    fireEvent.click(await screen.findByRole("radio", { name: /S3/ }));
+    fireEvent.change(screen.getByPlaceholderText(/Version name/), { target: { value: "v3" } });
+    fireEvent.click(screen.getByRole("button", { name: /Back up & save version/ }));
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "job-1")).toBe(true));
+    await act(async () => { useBackupStore.getState().updateJob("job-1", "cancelled"); });
+    expect(s3.startS3Upload).not.toHaveBeenCalled();
+    expect(api.addCheckpoint).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Checkpoint saved"), "success");
   });
 
   it("restores an S3 version by downloading it first", async () => {

@@ -67,6 +67,18 @@ describe("s3Jobs", () => {
     expect(s3.startS3Upload).not.toHaveBeenCalled();
   });
 
+  it("distinguishes a cancelled backup from an upload failure", async () => {
+    s3.newS3StagingPath.mockResolvedValue("/cache/s3-staging/u_a.sql");
+    backup.startDatabaseBackup.mockResolvedValue("b1");
+
+    const run = startS3Backup(target, "a.sql");
+    await vi.waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "b1")).toBe(true));
+    useBackupStore.getState().updateJob("b1", "cancelled");
+
+    expect(await run).toEqual({ status: "cancelled" });
+    expect(s3.startS3Upload).not.toHaveBeenCalled();
+  });
+
   it("downloads, restores, then discards the staging file", async () => {
     s3.startS3Download.mockResolvedValue(["d1", "/cache/s3-staging/x_a.sql"]);
     backup.startDatabaseRestore.mockResolvedValue("r1");

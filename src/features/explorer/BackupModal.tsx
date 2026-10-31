@@ -61,7 +61,11 @@ export function BackupModal({ connId, dbName, engine, onClose, onSuccess }: Prop
     onClose();
     try {
       const uploaded = await startS3Backup({ connId, namespace: dbName, engine }, s3FileName.trim());
-      toast(uploaded ? `${t("s3UploadDone")}: ${uploaded.key}` : t("s3UploadFailed"), uploaded ? "success" : "error");
+      if (uploaded && "status" in uploaded) {
+        toast(t("backupCancelled"), "info");
+      } else {
+        toast(uploaded ? `${t("s3UploadDone")}: ${uploaded.key}` : t("s3UploadFailed"), uploaded ? "success" : "error");
+      }
     } catch (e) {
       toast(`${t("s3UploadFailed")}: ${e}`, "error");
     }
