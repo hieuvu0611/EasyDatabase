@@ -38,12 +38,13 @@ const setMockStore = (overrides?: Record<string, unknown>) => {
   return currentMockStore;
 };
 
-vi.mock("./dataGridStore", () => {
+vi.mock("./dataGridStore", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./dataGridStore")>();
   const useDataGridStore = vi.fn((selector?: (s: any) => any) => {
     return selector ? selector(currentMockStore) : currentMockStore;
   });
   (useDataGridStore as any).getState = () => currentMockStore;
-  return { useDataGridStore };
+  return { ...original, useDataGridStore };
 });
 
 describe("DataGridCell", () => {

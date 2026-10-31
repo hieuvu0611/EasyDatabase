@@ -4,6 +4,8 @@ import { useBackupStore } from "../../stores/backupStore";
 import { useConnectionStore } from "../connection/connectionStore";
 import { ConfirmDialog } from "../../shared/ds";
 import { exitApp } from "./appLifecycleApi";
+import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { hasUnsavedWork } from "../workspace/unsavedWork";
 
 export interface ConfirmCloseModalProps {
   onClose: () => void;
@@ -19,6 +21,8 @@ export function ConfirmCloseModal({ onClose }: ConfirmCloseModalProps) {
   const runningJobsCount = jobs.filter((j) => j.status === "running").length;
   const activeConnections = useConnectionStore((s) => s.activeConnections);
   const activeConnectionsCount = activeConnections.length;
+  const openObjects = useWorkspaceStore((s) => s.openObjects);
+  const hasUnsaved = hasUnsavedWork(openObjects.map((object) => object.id));
 
   const handleConfirm = async () => {
     if (isExiting) return;
@@ -57,6 +61,7 @@ export function ConfirmCloseModal({ onClose }: ConfirmCloseModalProps) {
         onCancel={() => { if (!isExiting) onClose(); }}
       >
         <div data-testid="confirm-close-modal">
+          {hasUnsaved && <p data-testid="confirm-close-unsaved-warning" className="ed-t-body" style={{ color: "var(--destructive)" }}>{t("workspaceExitUnsaved")}</p>}
           {runningJobsCount > 0 ? (
             <p data-testid="confirm-close-running-jobs-warning" className="ed-t-body" style={{ color: "var(--destructive)", margin: 0 }}>
               {t(runningJobsCount === 1 ? "shellExitRunningOne" : "shellExitRunningMany").replace("{count}", String(runningJobsCount))}

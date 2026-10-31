@@ -1,9 +1,9 @@
-import { useState, useEffect, useCallback, useRef, useMemo, memo } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, useContext, memo } from "react";
 import { Maximize2, Link2, Copy, Check } from "lucide-react";
 import { Input, Select, Textarea } from "../../shared/ds";
 import { CellExpandModal } from "../../shared/ui/CellExpandModal";
 import { useShallow } from "zustand/react/shallow";
-import { useDataGridStore, type DirtyCell, type DataGridState } from "./dataGridStore";
+import { DataGridObjectIdContext, useDataGridStore, type DirtyCell, type DataGridState } from "./dataGridStore";
 import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { useTranslation } from "../../hooks/useTranslation";
 import { CELL_CONTENT_HEIGHT_CLASS } from "./gridLayout";
@@ -51,6 +51,7 @@ export const DataGridCell = memo(function DataGridCell({
   const [isHovered, setIsHovered] = useState(false);
   const scheduleTimeout = useSafeTimeout();
   const { t } = useTranslation();
+  const objectId = useContext(DataGridObjectIdContext);
 
   // One store subscription per cell (not one per field): cells mount by the hundred on every
   // horizontal scroll step, so each extra subscription is paid ~700 times per commit.
@@ -441,6 +442,7 @@ export const DataGridCell = memo(function DataGridCell({
         <CellExpandModal
           column={column}
           value={currentValue}
+          objectId={objectId}
           onClose={() => setShowExpandModal(false)}
           onSave={isPrimaryKey ? undefined : commitValue}
         />

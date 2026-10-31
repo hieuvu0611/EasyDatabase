@@ -1,4 +1,5 @@
-import { Badge, Button, Pagination } from "../../shared/ds";
+import { useState } from "react";
+import { Badge, Button, ConfirmDialog, Pagination } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 
 interface PagerProps {
@@ -39,7 +40,9 @@ interface ChangesBarProps {
 /** Staged-edit bar: counts as neutral/tone badges, Revert (secondary) + Save (the single primary). */
 export function ChangesBar({ inserted, modified, deleted, isSaving, onRevert, onSave }: ChangesBarProps) {
   const { t } = useTranslation();
+  const [confirming, setConfirming] = useState(false);
   return (
+    <>
     <div className="flex items-center justify-between gap-3 px-4 py-2 bg-surface border-t border-separator shrink-0">
       <span className="flex items-center gap-2 text-muted">
         <span>{t("gridUnsavedChanges")}</span>
@@ -51,10 +54,19 @@ export function ChangesBar({ inserted, modified, deleted, isSaving, onRevert, on
         <Button size="sm" variant="borderless" onClick={onRevert} disabled={isSaving}>
           {t("gridRevert")}
         </Button>
-        <Button size="sm" variant="primary" onClick={onSave} loading={isSaving}>
+        <Button size="sm" variant="primary" onClick={() => setConfirming(true)} loading={isSaving}>
           {t("gridSaveChanges")}
         </Button>
       </span>
     </div>
+    {confirming && <ConfirmDialog open title={t("reviewBatchTitle")} subtitle={t("batchConfirmDesc")}
+      impact={[
+        { label: t("batchConfirmInserts"), value: inserted },
+        { label: t("batchConfirmModified"), value: modified },
+        { label: t("batchConfirmDeletes"), value: deleted },
+      ]}
+      confirmLabel={t("applyChangesBtn")} cancelLabel={t("cancelButton")}
+      onCancel={() => setConfirming(false)} onConfirm={() => { setConfirming(false); onSave(); }} />}
+    </>
   );
 }

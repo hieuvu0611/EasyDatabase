@@ -12,6 +12,7 @@ import { runQuery } from "../object-view/objectApi";
 import { runReadOnlyQuery } from "../explorer/schemaApi";
 import { useExportResults } from "./useExportResults";
 import { consoleConnectionMismatch } from "../workspace/receipts";
+import { registerUnsavedWork } from "../workspace/unsavedWork";
 import { useTranslation } from "../../hooks/useTranslation";
 import { listDatabases, describeSchema } from "../explorer/schemaApi";
 import { QueryTabsBar, type QueryTab } from "./QueryTabsBar";
@@ -133,6 +134,17 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
+
+  useEffect(() => {
+    if (!objectId) return;
+    return registerUnsavedWork(objectId, () => {
+      const liveText = viewRef.current?.state.doc.toString();
+      return tabsRef.current.some((tab) => {
+        const query = tab.id === activeTabIdRef.current && liveText !== undefined ? liveText : tab.query;
+        return tab.isModified || (tab.id === activeTabIdRef.current && liveText !== undefined && query !== tab.query);
+      });
+    });
+  }, [objectId]);
 
   // Sync query with active tab
   const currentQuery = tabs.find((t) => t.id === activeTabId)?.query ?? "";

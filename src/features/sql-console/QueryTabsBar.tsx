@@ -28,7 +28,7 @@ interface QueryTabsBarProps {
 
 const MIDDLE_BUTTON = 1;
 
-const hasUnsavedWork = (tab: QueryTab) => tab.isModified && tab.query.trim() !== "";
+const hasUnsavedWork = (tab: QueryTab) => tab.isModified;
 
 export function QueryTabsBar({
   tabs,

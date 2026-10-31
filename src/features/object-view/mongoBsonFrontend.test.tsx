@@ -115,6 +115,7 @@ describe("MongoDB BSON frontend preservation", () => {
 
     render(
       <DocumentCard
+        objectId="document"
         doc={doc}
         index={0}
         primaryKey="_id"
