@@ -94,7 +94,7 @@ export function unsafeSqlDml(sql: string, mysql = false): "UPDATE" | "DELETE" | 
 // Mongo's console accepts strict JSON filters. Warn on empty or unparseable filters.
 export function unsafeMongoDml(query: string): "UPDATE" | "DELETE" | null {
   const match = query.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, "")
-    .match(/^db\.[^(]+\.(updateOne|updateMany|deleteOne|deleteMany)\s*\(/);
+    .match(/^db\.(?:getCollection\s*\(\s*"(?:\\.|[^"\\])*"\s*\)|[^(]+)\.(updateOne|updateMany|deleteOne|deleteMany)\s*\(/);
   if (!match) return null;
   const action = match[1].startsWith("update") ? "UPDATE" : "DELETE";
   const args = query.slice(query.indexOf(match[0]) + match[0].length).trimStart();

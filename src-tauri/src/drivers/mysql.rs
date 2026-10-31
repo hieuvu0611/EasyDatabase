@@ -131,6 +131,26 @@ fn bytes_to_json_value(bytes: Vec<u8>) -> Value {
 
 /// Decodes a non-null string column at `idx`, falling back to `Vec<u8>` (UTF-8 lossy)
 /// when MySQL 8.0+ returns metadata/system columns with binary collation (`VARBINARY`/`BLOB`).
+/// Secondary-index listing for `describe_schema`. `expr_sql` renders a functional key part;
+/// prefix lengths are rendered as `col(N)` so they are never mistaken for plain columns.
+fn mysql_index_query(expr_sql: &str) -> String {
+    format!(
+        "SELECT s.TABLE_NAME, s.INDEX_NAME, \
+         GROUP_CONCAT(CONCAT(COALESCE(s.COLUMN_NAME, {expr_sql}), \
+           IF(s.SUB_PART IS NULL, '', CONCAT('(', s.SUB_PART, ')'))) \
+           ORDER BY s.SEQ_IN_INDEX SEPARATOR ', '), \
+         MIN(s.NON_UNIQUE), MIN(s.INDEX_TYPE) \
+         FROM information_schema.STATISTICS s \
+         JOIN information_schema.TABLES t \
+           ON s.TABLE_SCHEMA = t.TABLE_SCHEMA AND s.TABLE_NAME = t.TABLE_NAME \
+         WHERE s.TABLE_SCHEMA = DATABASE() \
+           AND t.TABLE_TYPE = 'BASE TABLE' \
+           AND s.INDEX_NAME <> 'PRIMARY' \
+         GROUP BY s.TABLE_NAME, s.INDEX_NAME \
+         ORDER BY s.TABLE_NAME, s.INDEX_NAME"
+    )
+}
+
 fn row_string(row: &sqlx::mysql::MySqlRow, idx: usize) -> Result<String, sqlx::Error> {
     row.try_get::<String, _>(idx).or_else(|_| {
         row.try_get::<Vec<u8>, _>(idx)
@@ -944,11 +964,50 @@ impl Driver for MysqlDriver {
             });
         }
 
+        // `EXPRESSION` (functional key parts) exists only on MySQL 8.0.13+; fall back without it.
+        let idx_rows = match sqlx::query(&mysql_index_query("CONCAT('(', s.EXPRESSION, ')')"))
+            .fetch_all(&self.pool)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(_) => {
+                sqlx::query(&mysql_index_query("'(expression)'"))
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+        };
+
+        let mut index_map: std::collections::HashMap<String, Vec<IndexInfo>> =
+            std::collections::HashMap::new();
+        for row in idx_rows {
+            let table_name = row_string(&row, 0)?;
+            let name = row_string(&row, 1)?;
+            let columns = row_string(&row, 2)?;
+            let non_unique = row_i64(&row, 3)?;
+            let index_type = row_string(&row, 4)?.to_ascii_lowercase();
+            index_map.entry(table_name).or_default().push(IndexInfo {
+                name,
+                columns,
+                is_unique: non_unique == 0,
+                index_type,
+                definition: None,
+            });
+        }
+
+        let mut fk_map = self.list_all_foreign_keys().await?;
+
         Ok(map
             .into_iter()
-            .map(|(table_name, columns)| TableSchemaInfo {
-                table_name,
-                columns,
+            .map(|(table_name, columns)| {
+                let indexes = index_map.remove(&table_name).unwrap_or_default();
+                let mut foreign_keys = fk_map.remove(&table_name).unwrap_or_default();
+                foreign_keys.sort_by(|a, b| a.name.cmp(&b.name));
+                TableSchemaInfo {
+                    table_name,
+                    columns,
+                    indexes,
+                    foreign_keys,
+                }
             })
             .collect())
     }

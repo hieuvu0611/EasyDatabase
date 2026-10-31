@@ -79,16 +79,24 @@ export function SchemaDiffTree({
 
   const renderRow = (table: TableDiff) => {
     const isChanged = table.diff_type !== "EQUAL";
+    const indexDiffs = table.index_diffs ?? [];
+    const fkDiffs = table.fk_diffs ?? [];
     const isDestructive =
       table.diff_type === "DROP" ||
-      table.columns.some((col) => col.diff_type === "DROP");
-    const previewCols = table.columns
+      table.columns.some((col) => col.diff_type === "DROP") ||
+      indexDiffs.some((idx) => idx.diff_type === "DROP" || idx.diff_type === "ALTER") ||
+      fkDiffs.some((fk) => fk.diff_type === "DROP" || fk.diff_type === "ALTER");
+    const allChanges = [
+      ...table.columns.map((col) => `${col.diff_type} ${col.name}`),
+      ...indexDiffs.map((idx) => `IDX ${idx.diff_type} ${idx.name}`),
+      ...fkDiffs.map((fk) => `FK ${fk.diff_type} ${fk.name}`),
+    ];
+    const previewCols = allChanges
       .slice(0, PREVIEW_COLUMNS)
-      .map((col) => `${col.diff_type} ${col.name}`)
       .join(", ");
-    const extra = table.columns.length - PREVIEW_COLUMNS;
+    const extra = allChanges.length - PREVIEW_COLUMNS;
     const description =
-      table.columns.length > 0
+      allChanges.length > 0
         ? extra > 0
           ? `${previewCols}, ${t("csMoreColumns").replace("{count}", String(extra))}`
           : previewCols

@@ -150,6 +150,41 @@ async fn run_cancellable_mongo_operation(
                 Some(result.deleted_count),
             ))
         }
+        MqlOp::CreateIndex {
+            collection,
+            keys,
+            name,
+            unique,
+        } => {
+            let opts = mongodb::options::IndexOptions::builder()
+                .name(name)
+                .unique(Some(unique))
+                .build();
+            let model = mongodb::IndexModel::builder()
+                .keys(keys)
+                .options(opts)
+                .build();
+            let result = client
+                .database(database)
+                .collection::<Document>(&collection)
+                .create_index(model)
+                .session(session)
+                .await?;
+            Ok(QueryResult::single(
+                "index_name",
+                json!(result.index_name),
+                Some(1),
+            ))
+        }
+        MqlOp::DropIndex { collection, name } => {
+            client
+                .database(database)
+                .collection::<Document>(&collection)
+                .drop_index(&name)
+                .session(session)
+                .await?;
+            Ok(QueryResult::single("dropped_index", json!(name), Some(1)))
+        }
     }
 }
 

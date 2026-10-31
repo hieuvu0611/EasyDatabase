@@ -707,11 +707,60 @@ impl Driver for PostgresDriver {
             });
         }
 
+        let idx_rows = sqlx::query_as::<_, (String, String, String, bool, String, String)>(
+            "SELECT \
+               t.relname::text AS table_name, \
+               i.relname::text AS index_name, \
+               COALESCE( \
+                 (SELECT string_agg(pg_get_indexdef(ix.indexrelid, k::int, true), ', ' ORDER BY k) \
+                  FROM generate_series(1, ix.indnkeyatts::int) AS k), \
+                 pg_get_indexdef(ix.indexrelid) \
+               ) AS columns, \
+               ix.indisunique, \
+               am.amname::text, \
+               pg_get_indexdef(ix.indexrelid) AS definition \
+             FROM pg_class t \
+             JOIN pg_index ix ON t.oid = ix.indrelid \
+             JOIN pg_class i  ON i.oid = ix.indexrelid \
+             JOIN pg_am am    ON am.oid = i.relam \
+             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             WHERE n.nspname = $1 AND t.relkind = 'r' AND NOT ix.indisprimary \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM pg_constraint c \
+                 WHERE c.conindid = ix.indexrelid AND c.contype IN ('u', 'x') \
+               ) \
+             ORDER BY t.relname, i.relname",
+        )
+        .bind(&schema)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut index_map: std::collections::HashMap<String, Vec<IndexInfo>> =
+            std::collections::HashMap::new();
+        for (table_name, name, columns, is_unique, index_type, definition) in idx_rows {
+            index_map.entry(table_name).or_default().push(IndexInfo {
+                name,
+                columns,
+                is_unique,
+                index_type,
+                definition: Some(definition),
+            });
+        }
+
+        let mut fk_map = self.list_all_foreign_keys_in(namespace).await?;
+
         Ok(map
             .into_iter()
-            .map(|(table_name, columns)| TableSchemaInfo {
-                table_name,
-                columns,
+            .map(|(table_name, columns)| {
+                let indexes = index_map.remove(&table_name).unwrap_or_default();
+                let mut foreign_keys = fk_map.remove(&table_name).unwrap_or_default();
+                foreign_keys.sort_by(|a, b| a.name.cmp(&b.name));
+                TableSchemaInfo {
+                    table_name,
+                    columns,
+                    indexes,
+                    foreign_keys,
+                }
             })
             .collect())
     }
@@ -828,7 +877,7 @@ impl Driver for PostgresDriver {
                i.relname, \
                COALESCE( \
                  (SELECT string_agg(pg_get_indexdef(ix.indexrelid, k::int, true), ', ' ORDER BY k) \
-                  FROM generate_subscripts(ix.indkey, 1) AS k), \
+                  FROM generate_series(1, ix.indnkeyatts::int) AS k), \
                  pg_get_indexdef(ix.indexrelid) \
                ) AS columns, \
                ix.indisunique, \
