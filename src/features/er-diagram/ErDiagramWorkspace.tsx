@@ -872,6 +872,7 @@ function ErDiagramWorkspaceInner({
     staticWorldBounds,
     computeEdgeGeometries,
     isMiniMapVisible,
+    syncZoomState,
   ]);
 
   const scheduleRender = useCallback(() => {
@@ -1305,6 +1306,7 @@ function ErDiagramWorkspaceInner({
     deleteEdgeConnection,
     handleFitView,
     handleZoomStep,
+    handleToggleFullscreen,
   ]);
 
   // Interactive MiniMap Click & Drag Navigation

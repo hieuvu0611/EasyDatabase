@@ -108,6 +108,8 @@ export function SettingsShell({ onClose, initialTab = "general" }: Props) {
   // Live preview of font settings; saved values are restored on close.
   useEffect(() => {
     applyFontSettings(draft);
+    // applyFontSettings reads exactly these fields; typing elsewhere must not re-apply fonts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     draft.system_font_size,
     draft.table_font_size,

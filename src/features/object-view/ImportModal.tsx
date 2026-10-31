@@ -66,6 +66,8 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
       })
       .catch((e) => setError(`${t("failedLoadTableStructure")}: ${e}`))
       .finally(() => setLoadingSchema(false));
+    // `t` changes with the language; re-running would wipe the user's column mappings.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connId, table, database, engine]);
 
   // Handle select file

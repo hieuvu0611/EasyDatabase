@@ -92,7 +92,7 @@ export function useDocumentData(object: OpenObject) {
     
     const fetchMeta = async () => {
       try {
-        await ensureMongoDb(object);
+        await ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database });
         const [cols, total] = await Promise.all([
           describeTable(object.connId, object.table, object.database),
           countRows(object.connId, object.table, object.database),
@@ -105,7 +105,7 @@ export function useDocumentData(object: OpenObject) {
       }
     };
     fetchMeta();
-  }, [object.connId, object.table, object.database, refreshKey, object.id]);
+  }, [object.connId, object.table, object.database, refreshKey, object.id, object.engine, setRowCount]);
 
   // Load documents
   useEffect(() => {
@@ -115,7 +115,7 @@ export function useDocumentData(object: OpenObject) {
     setError(null);
     const fetchPage = async () => {
       try {
-        await ensureMongoDb(object);
+        await ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database });
         if (isCancelled || seq !== fetchSeqRef.current) return;
         let queryStr = "";
         let filterJson = "{}";
@@ -227,6 +227,8 @@ export function useDocumentData(object: OpenObject) {
     appliedSkip,
     appliedLimit,
     refreshKey,
+    object.id,
+    setRowCount,
   ]);
 
   const handleInsert = async (json: string) => {
