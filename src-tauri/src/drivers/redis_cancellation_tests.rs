@@ -46,6 +46,46 @@ mod live_tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated Redis server in QUERY_CANCEL_TEST_REDIS_URL"]
+    async fn renamed_client_can_stop_a_blocking_command() {
+        use crate::drivers::Driver;
+        let driver = test_driver().await;
+        driver.run_query("CLIENT SETNAME myclient").await.unwrap();
+        assert!(driver.supports_query_cancellation("BLPOP missing 0", false));
+        let (sender, receiver) = watch::channel(false);
+        let task_driver = driver.clone();
+        let task = tokio::spawn(async move {
+            run(&task_driver, Some("2"), "BLPOP renamed_client_test 0", receiver,
+                Arc::new(|error| panic!("unexpected stop error: {error}"))).await
+        });
+        blocked_client(&driver).await;
+        sender.send_replace(true);
+        let error = tokio::time::timeout(Duration::from_secs(5), task)
+            .await.unwrap().unwrap().err().unwrap();
+        assert!(error.to_string().contains("Stop requested"));
+        let mut conn = driver.manager.lock().await;
+        let name: Option<String> = redis::cmd("CLIENT").arg("GETNAME")
+            .query_async(&mut *conn).await.unwrap();
+        assert_eq!(name.as_deref(), Some("myclient"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated Redis server in QUERY_CANCEL_TEST_REDIS_URL"]
+    async fn queued_client_rename_disables_cancellation() {
+        use crate::drivers::Driver;
+        let driver = test_driver().await;
+        driver.run_query("MULTI").await.unwrap();
+        driver.run_query("CLIENT SETNAME queued_name").await.unwrap();
+        assert!(!driver.supports_query_cancellation("BLPOP missing 0", false));
+        driver.run_query("EXEC").await.unwrap();
+        assert!(!driver.supports_query_cancellation("BLPOP missing 0", false));
+        let (_sender, receiver) = watch::channel(false);
+        let error = run(&driver, None, "BLPOP missing 0", receiver, Arc::new(|_| {}))
+            .await.err().unwrap();
+        assert!(error.to_string().contains("cancellation is unavailable"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated Redis server in QUERY_CANCEL_TEST_REDIS_URL"]
     async fn quarantined_connection_rejects_a_waiting_command() {
         use crate::drivers::Driver;
         let driver = test_driver().await;

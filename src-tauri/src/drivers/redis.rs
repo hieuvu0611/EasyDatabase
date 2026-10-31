@@ -592,10 +592,36 @@ impl Driver for RedisDriver {
             cmd.arg(arg);
         }
 
+        let renames_client = args[0].eq_ignore_ascii_case("CLIENT")
+            && args
+                .get(1)
+                .is_some_and(|arg| arg.eq_ignore_ascii_case("SETNAME"));
+        let previous_identity = if renames_client {
+            let mut identity = self
+                .cancellation_identity
+                .write()
+                .map_err(|_| AppError::new("Redis cancellation identity lock is poisoned"))?;
+            Some(std::mem::replace(
+                &mut *identity,
+                Err("Redis client name may have changed; reconnect to enable Stop".into()),
+            ))
+        } else {
+            None
+        };
         let res_val: ::redis::Value = cmd
             .query_async(&mut *conn)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
+
+        if let (Some(Ok((id, run_id, _))), ::redis::Value::Okay, Some(name)) =
+            (previous_identity, &res_val, args.get(2))
+        {
+            *self
+                .cancellation_identity
+                .write()
+                .map_err(|_| AppError::new("Redis cancellation identity lock is poisoned"))? =
+                Ok((id, run_id, name.clone()));
+        }
 
         if args[0].eq_ignore_ascii_case("SELECT") {
             if let Some(Ok(db_idx)) = args.get(1).map(|s| s.parse::<u32>()) {
