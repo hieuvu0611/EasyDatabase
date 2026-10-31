@@ -212,6 +212,7 @@ pub async fn download_file(
     on_progress: impl Fn(u32),
     cancellation: &crate::backup_cancellation::BackupCancellation,
 ) -> Result<bool, AppError> {
+    let mut created = false;
     let result = async {
         if cancellation.is_cancelled() {
             return Ok(false);
@@ -224,7 +225,13 @@ pub async fn download_file(
         };
         let total = got.meta.size.max(1);
         let mut stream = got.into_stream();
-        let mut file = tokio::fs::File::create(local).await.map_err(err)?;
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(local)
+            .await
+            .map_err(err)?;
+        created = true;
         let mut received: u64 = 0;
         loop {
             let next = tokio::select! {
@@ -245,7 +252,7 @@ pub async fn download_file(
         Ok(cancellation.begin_publish())
     }
     .await;
-    if !matches!(result, Ok(true)) {
+    if created && !matches!(result, Ok(true)) {
         if let Err(cleanup) = tokio::fs::remove_file(local).await {
             if cleanup.kind() != std::io::ErrorKind::NotFound {
                 let original = match result {
@@ -509,6 +516,36 @@ mod tests {
                 .is_err()
         );
         assert!(!dst.exists());
+    }
+
+    #[tokio::test]
+    async fn failed_or_cancelled_download_preserves_an_existing_destination() {
+        let store = InMemory::new();
+        let dst = std::env::temp_dir().join(format!("ed-s3-existing-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&dst, "original").unwrap();
+        let cancelled = crate::backup_cancellation::BackupCancellation::default();
+        assert!(cancelled.cancel());
+        assert!(!download_file(&store, "missing", &dst, |_| {}, &cancelled)
+            .await
+            .unwrap());
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "original");
+        assert!(
+            download_file(&store, "missing", &dst, |_| {}, &Default::default())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "original");
+        store
+            .put(&ObjectPath::from("available"), vec![1].into())
+            .await
+            .unwrap();
+        assert!(
+            download_file(&store, "available", &dst, |_| {}, &Default::default())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "original");
+        std::fs::remove_file(dst).unwrap();
     }
 
     #[tokio::test]
