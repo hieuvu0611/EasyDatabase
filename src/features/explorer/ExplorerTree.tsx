@@ -4,7 +4,7 @@ import { loadSavedConnections, connectConnection, disconnectConnection, deleteSa
 import { MoveGroupModal, CreateGroupModal, RenameGroupModal } from "./GroupModals";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ENGINE_META } from "../connection/engineMeta";
-import { listTables, listDatabases, runQuery } from "./schemaApi";
+import { listTableListing, listDatabases, runQuery } from "./schemaApi";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { tableObject, consoleObject, erObject, compareObject } from "../workspace/workspaceObjects";
 import { useToast } from "../../shared/ui/Toast";
@@ -22,7 +22,7 @@ import { CredentialMigrationAlert } from "./CredentialMigrationAlert";
 import { useExplorerGroups } from "./useExplorerGroups";
 import { buildClearQuery, buildDropQuery, hasDatabaseLevel } from "./explorerQueries";
 import type { ExplorerActions } from "./explorerTypes";
-import type { ConnectionConfig, TableInfo, DbType } from "../../shared/types";
+import type { ConnectionConfig, TableInfo, TableListing, DbType } from "../../shared/types";
 
 const FILTER_DEBOUNCE_MS = 200;
 const SIDEBAR_STYLE = { width: "100%", minWidth: 0, maxWidth: "none", borderRight: "none", flex: 1, minHeight: 0 } as const;
@@ -56,6 +56,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
   const [loadError, setLoadError] = useState("");
   const credentialMigrationDeferred = useConnectionStore((s) => s.credentialMigrationDeferred);
   const [tables, setTables] = useState<Record<string, TableInfo[]>>({});
+  const [truncatedKeys, setTruncatedKeys] = useState<Set<string>>(new Set());
   const [tablesBusy, setTablesBusy] = useState<string | null>(null);
   // Databases per connection (Mongo/Redis/Postgres schemas); their tables live in `tables` under "connId:db".
   const [databases, setDatabases] = useState<Record<string, string[]>>({});
@@ -89,15 +90,25 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
 
   const isActive = (id: string) => activeConnections.some((c) => c.id === id);
 
+  const storeListing = (key: string, listing: TableListing) => {
+    setTables((prev) => ({ ...prev, [key]: listing.tables }));
+    setTruncatedKeys((prev) => {
+      if (prev.has(key) === listing.truncated) return prev;
+      const next = new Set(prev);
+      if (listing.truncated) next.add(key); else next.delete(key);
+      return next;
+    });
+  };
+
   /** Open the export dialog for a namespace's tables, loading them if the node was never expanded. */
   const openExport = async (connId: string, namespace: string | undefined, initialTable?: string) => {
     const key = namespace ? `${connId}:${namespace}` : connId;
     try {
       let list = tables[key];
       if (!list) {
-        list = await (namespace ? listTables(connId, namespace) : listTables(connId));
-        const loaded = list;
-        setTables((prev) => ({ ...prev, [key]: loaded }));
+        const listing = await (namespace ? listTableListing(connId, namespace) : listTableListing(connId));
+        storeListing(key, listing);
+        list = listing.tables;
       }
       const names = list.map((tbl) => tbl.name);
       const engine = savedConnections.find((c) => c.id === connId)?.db_type;
@@ -173,8 +184,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     if (!force && tables[id]) return;
     setTablesBusy(id);
     try {
-      const list = await listTables(id);
-      setTables((prev) => ({ ...prev, [id]: list }));
+      storeListing(id, await listTableListing(id));
     } catch (e) {
       setConnError(id, String(e));
     } finally {
@@ -229,8 +239,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     const key = `${connId}:${db}`;
     setDbBusy(key);
     try {
-      const list = await listTables(connId, db);
-      setTables((prev) => ({ ...prev, [key]: list }));
+      storeListing(key, await listTableListing(connId, db));
     } catch (e) {
       setConnError(connId, String(e));
     } finally {
@@ -365,7 +374,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
         error: connectionErrors[conn.id],
         isLoadingChildren: tablesBusy === conn.id,
         databases: databases[conn.id],
-        tables, openDbs, dbBusy, activeObjectId,
+        tables, truncatedKeys, openDbs, dbBusy, activeObjectId,
       }}
     />
   );

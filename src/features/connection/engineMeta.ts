@@ -4,13 +4,15 @@ export interface EngineMeta {
   label: string;
   /** Table export can emit SQL INSERT statements. */
   supportsSqlExport: boolean;
+  /** Mock data can be generated (the backend can bulk-insert rows into a table/collection). */
+  supportsMockData: boolean;
 }
 
 export const ENGINE_META: Record<DbType, EngineMeta> = {
-  postgres: { label: "PostgreSQL", supportsSqlExport: true },
-  mysql: { label: "MySQL", supportsSqlExport: true },
-  mongodb: { label: "MongoDB", supportsSqlExport: false },
-  redis: { label: "Redis", supportsSqlExport: false },
+  postgres: { label: "PostgreSQL", supportsSqlExport: true, supportsMockData: true },
+  mysql: { label: "MySQL", supportsSqlExport: true, supportsMockData: true },
+  mongodb: { label: "MongoDB", supportsSqlExport: false, supportsMockData: true },
+  redis: { label: "Redis", supportsSqlExport: false, supportsMockData: false },
 };
 
 /** ds `Engine` id for a backend `DbType` (ds uses "mongo", backend "mongodb"). */

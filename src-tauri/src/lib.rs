@@ -74,6 +74,7 @@ pub fn run() {
             commands::schema::list_databases,
             commands::schema::list_schemas,
             commands::schema::list_tables,
+            commands::schema::list_table_listing,
             commands::schema::list_catalog,
             commands::schema::describe_table,
             commands::schema::describe_schema,

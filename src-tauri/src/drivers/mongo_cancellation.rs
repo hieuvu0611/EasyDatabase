@@ -74,6 +74,17 @@ async fn run_cancellable_mongo_operation(
                 .await?;
             Ok(QueryResult::single("dropped", json!(collection), Some(1)))
         }
+        MqlOp::RenameCollection {
+            collection,
+            new_name,
+        } => {
+            client
+                .database("admin")
+                .run_command(rename_collection_command(database, &collection, &new_name))
+                .session(session)
+                .await?;
+            Ok(QueryResult::single("renamed", json!(new_name), Some(1)))
+        }
         MqlOp::Insert {
             collection,
             document,

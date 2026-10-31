@@ -47,6 +47,7 @@ export const shellEn = {
   exToastDeleteGroupFailed: "Failed to delete group",
   exToastCopiedDb: "Copied database name",
   exLoadingChildren: "Loading…",
+  exListTruncated: "Showing the first {count} only; more exist. Use the console to look up others.",
 } as const;
 
 export const shellVi = {
@@ -97,4 +98,5 @@ export const shellVi = {
   exToastDeleteGroupFailed: "Xóa nhóm thất bại",
   exToastCopiedDb: "Đã sao chép tên cơ sở dữ liệu",
   exLoadingChildren: "Đang tải…",
+  exListTruncated: "Chỉ hiển thị {count} mục đầu tiên; vẫn còn mục khác. Dùng console để tìm các mục còn lại.",
 } as const;

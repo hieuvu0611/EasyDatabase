@@ -55,6 +55,13 @@ pub struct TableInfo {
     pub name: String,
 }
 
+/// Tables of a namespace plus whether the engine stopped listing early (e.g. a capped Redis SCAN).
+#[derive(Serialize)]
+pub struct TableListing {
+    pub tables: Vec<TableInfo>,
+    pub truncated: bool,
+}
+
 #[derive(Serialize)]
 pub struct SchemaInfo {
     pub name: String,

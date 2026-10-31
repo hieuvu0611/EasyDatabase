@@ -1,9 +1,10 @@
 import { useState } from "react";
 import type { ConnectionConfig, DbType } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
-import { EnvironmentBadge, FormField, Input, ListRow, EngineBadge, SectionLabel, SegmentedControl, Select, Tabs } from "../../shared/ds";
+import { Alert, Checkbox, EnvironmentBadge, FormField, Input, ListRow, EngineBadge, SectionLabel, SegmentedControl, Select, Tabs } from "../../shared/ds";
 import { ENV_COLORS, ENGINE_META, URI_PLACEHOLDER, toDsEngine } from "./engineMeta";
 import type { TranslationKey } from "../../lib/i18n/mapping";
+import type { UriSslResult } from "./uriSsl";
 
 export const ENGINE_IDS: DbType[] = ["postgres", "mysql", "mongodb", "redis"];
 const ENV_IDS = ["development", "staging", "production"] as const;
@@ -68,8 +69,9 @@ export function ConnectionSection({ form, patch }: FormProps) {
             onChange={(id) =>
               patch({
                 advanced: {
+                  ...form.advanced,
                   auto_commit: form.advanced?.auto_commit ?? true,
-                  read_only: false,
+                  read_only: form.advanced?.read_only ?? false,
                   environment_tag: id as EnvId,
                   environment_color: ENV_COLORS[id as EnvId],
                 },
@@ -78,7 +80,38 @@ export function ConnectionSection({ form, patch }: FormProps) {
           />
         </div>
       </FormField>
+      <Checkbox
+        label={t("connReadOnlyLabel")}
+        description={t("connReadOnlyDesc")}
+        checked={form.advanced?.read_only ?? false}
+        onChange={(e) =>
+          patch({
+            advanced: {
+              auto_commit: true,
+              environment_tag: env,
+              environment_color: ENV_COLORS[env],
+              ...form.advanced,
+              read_only: e.target.checked,
+            },
+          })
+        }
+      />
     </section>
+  );
+}
+
+/** What a pasted URL changed about SSL, and which of its options the form could not keep. */
+export function UriSslNotes({ result, isRedis }: { result: UriSslResult; isRedis: boolean }) {
+  const { t } = useTranslation();
+  const ssl = result.ssl;
+  return (
+    <>
+      {ssl && isRedis && <Alert tone="warning" compact>{t("connUriRedisTlsUnsupported")}</Alert>}
+      {ssl && !isRedis && <Alert tone="info" compact>{t("connUriSslApplied").replace("{mode}", ssl.mode)}</Alert>}
+      {result.ignored.length > 0 && (
+        <Alert tone="warning" compact>{t("connUriIgnoredOptions").replace("{options}", result.ignored.join(", "))}</Alert>
+      )}
+    </>
   );
 }
 

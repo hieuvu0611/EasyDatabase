@@ -34,6 +34,8 @@ export interface ExplorerNodeState {
   isLoadingChildren: boolean;
   databases?: string[];
   tables: Record<string, TableInfo[]>;
+  /** Table-list keys whose listing was capped by the engine. */
+  truncatedKeys: Set<string>;
   openDbs: Set<string>;
   dbBusy: string | null;
   activeObjectId: string | null;

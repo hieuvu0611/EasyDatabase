@@ -191,6 +191,17 @@ impl MongoDriver {
                     .map_err(|e| AppError::new(e.to_string()))?;
                 Ok(QueryResult::single("dropped", json!(collection), Some(1)))
             }
+            MqlOp::RenameCollection {
+                collection,
+                new_name,
+            } => {
+                self.client
+                    .database("admin")
+                    .run_command(rename_collection_command(db, &collection, &new_name))
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                Ok(QueryResult::single("renamed", json!(new_name), Some(1)))
+            }
             MqlOp::Count { collection, filter } => {
                 let coll: mongodb::Collection<Document> =
                     self.client.database(db).collection(&collection);
@@ -549,24 +560,21 @@ impl Driver for MongoDriver {
         column: Option<&str>,
         new_name: &str,
     ) -> Result<RefactorPreview, AppError> {
-        let safe_table = table.replace('\\', "\\\\").replace('"', "\\\"");
-        let safe_new = new_name.replace('\\', "\\\\").replace('"', "\\\"");
-        let generated_ddl = if let Some(col) = column {
-            let safe_col = col.replace('\\', "\\\\").replace('"', "\\\"");
-            // MongoDB rename field in collection
-            format!(
-                "db.{}.updateMany(\n  {{}},\n  {{ $rename: {{ \"{}\": \"{}\" }} }}\n)",
-                safe_table, safe_col, safe_new
-            )
-        } else {
-            // MongoDB rename collection
-            format!("db.{}.renameCollection(\"{}\")", safe_table, safe_new)
-        };
+        let generated_ddl = refactor_mql(table, column, new_name);
 
         Ok(RefactorPreview {
             dependencies: vec![],
             generated_ddl,
         })
+    }
+
+    async fn execute_schema_script_in(
+        &self,
+        namespace: Option<&str>,
+        script: &str,
+    ) -> Result<(), AppError> {
+        let db = self.resolve_db(namespace);
+        self.run_mql(&db, script).await.map(|_| ())
     }
 
     async fn list_indexes(&self, table: &str) -> Result<Vec<IndexInfo>, AppError> {

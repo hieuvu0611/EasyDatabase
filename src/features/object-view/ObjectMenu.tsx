@@ -26,7 +26,9 @@ export function ObjectMenu({ object, extraItems }: Props) {
   const items: MenuEntry[] = [
     { label: t("exportTableAction"), icon: "download", onSelect: () => setModal("export") },
     { label: t("importDataAction"), icon: "upload", onSelect: () => setModal("import") },
-    { label: t("generateMockDataAction"), icon: "sparkles", onSelect: () => setModal("mock") },
+    ...(ENGINE_META[object.engine].supportsMockData
+      ? [{ label: t("generateMockDataAction"), icon: "sparkles" as const, onSelect: () => setModal("mock") }]
+      : []),
     ...(extraItems && extraItems.length > 0 ? [{ separator: true as const }, ...extraItems] : []),
   ];
 
