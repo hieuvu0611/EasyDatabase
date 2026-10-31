@@ -21,7 +21,7 @@ describe("console query cancellation transport", () => {
       return { columns: [], rows: [] };
     });
     const onReady = vi.fn();
-    await runConsoleQuery("connection", "SELECT 1", undefined, "current", onReady, vi.fn());
+    await runConsoleQuery("connection", "SELECT 1", undefined, "current", false, onReady, vi.fn());
     expect(onReady).toHaveBeenCalledTimes(1);
     expect(mocks.listen.mock.invocationCallOrder[0]).toBeLessThan(mocks.invoke.mock.invocationCallOrder[0]);
     expect(mocks.unlisten).toHaveBeenCalledTimes(2);
@@ -29,7 +29,7 @@ describe("console query cancellation transport", () => {
 
   it("releases the listener after a query error and sends the target ID when stopping", async () => {
     mocks.invoke.mockRejectedValueOnce(new Error("query failed")).mockResolvedValueOnce(undefined);
-    await expect(runConsoleQuery("connection", "bad", undefined, "current", vi.fn(), vi.fn())).rejects.toThrow("query failed");
+    await expect(runConsoleQuery("connection", "bad", undefined, "current", false, vi.fn(), vi.fn())).rejects.toThrow("query failed");
     expect(mocks.unlisten).toHaveBeenCalledTimes(2);
     await cancelConsoleQuery("current");
     expect(mocks.invoke).toHaveBeenLastCalledWith("cancel_console_query", { requestId: "current" });
@@ -47,7 +47,8 @@ describe("console query cancellation transport", () => {
       return { columns: [], rows: [] };
     });
     const onCancelError = vi.fn();
-    await runConsoleQuery("connection", "SELECT 1", undefined, "current", vi.fn(), onCancelError);
+    await runConsoleQuery("connection", "SELECT 1", undefined, "current", true, vi.fn(), onCancelError);
+    expect(mocks.invoke).toHaveBeenCalledWith("run_console_query", expect.objectContaining({ readOnly: true }));
     expect(onCancelError).toHaveBeenCalledOnce();
     expect(onCancelError).toHaveBeenCalledWith("retry");
   });

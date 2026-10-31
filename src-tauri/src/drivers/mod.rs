@@ -72,6 +72,7 @@ pub trait Driver: Send + Sync {
         &self,
         _namespace: Option<&str>,
         _sql: &str,
+        _read_only: bool,
         _cancel: tokio::sync::watch::Receiver<bool>,
         _report_error: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<QueryResult, AppError> {
@@ -1910,6 +1911,28 @@ mod tests {
             .run_read_only_query_in(Some("analytics"), "SELECT 1")
             .await
             .unwrap();
+        assert!(driver
+            .read_only_called
+            .load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!driver
+            .write_called
+            .load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn noncancellable_console_read_preserves_the_read_only_driver_path() {
+        let driver = ReadOnlyTrackingDriver {
+            read_only_called: std::sync::atomic::AtomicBool::new(false),
+            write_called: std::sync::atomic::AtomicBool::new(false),
+        };
+        crate::commands::query::run_console_without_cancellation(
+            &driver,
+            Some("analytics"),
+            "SELECT 1",
+            true,
+        )
+        .await
+        .unwrap();
         assert!(driver
             .read_only_called
             .load(std::sync::atomic::Ordering::Relaxed));

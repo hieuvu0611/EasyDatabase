@@ -317,6 +317,21 @@ impl PostgresDriver {
     }
 }
 
+async fn run_cancellable_statements(
+    conn: &mut sqlx::PgConnection,
+    statements: Vec<String>,
+    read_only: bool,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<QueryResult, AppError> {
+    if !read_only {
+        return run_statements(conn, statements, Some(cancel)).await;
+    }
+    let mut tx = conn.begin_with("BEGIN READ ONLY").await?;
+    let result = run_statements(&mut tx, statements, Some(cancel)).await;
+    tx.rollback().await?;
+    result
+}
+
 /// Runs every statement on `conn`, returning the last result set (or the DML total).
 async fn run_statements(
     conn: &mut sqlx::PgConnection,
@@ -1057,12 +1072,17 @@ impl Driver for PostgresDriver {
         &self,
         namespace: Option<&str>,
         sql: &str,
+        read_only: bool,
         mut cancel: tokio::sync::watch::Receiver<bool>,
         report_error: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<QueryResult, AppError> {
         let statements = split_sql_statements(sql);
         if statements.is_empty() {
-            return self.run_query_in(namespace, sql).await;
+            return if read_only {
+                self.run_read_only_query_in(namespace, sql).await
+            } else {
+                self.run_query_in(namespace, sql).await
+            };
         }
         if *cancel.borrow() {
             return Err(AppError::new("Query stopped before execution."));
@@ -1082,7 +1102,8 @@ impl Driver for PostgresDriver {
         .await?;
 
         let (result, stopped) = {
-            let execution = run_statements(&mut conn, statements, Some(cancel.clone()));
+            let execution =
+                run_cancellable_statements(&mut conn, statements, read_only, cancel.clone());
             tokio::pin!(execution);
             let mut attempted = false;
             loop {

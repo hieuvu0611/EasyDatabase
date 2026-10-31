@@ -7,6 +7,7 @@ export async function runConsoleQuery(
   sql: string,
   namespace: string | undefined,
   requestId: string,
+  readOnly: boolean,
   onReady: () => void,
   onCancelError: (message: string) => void,
 ): Promise<QueryResult> {
@@ -18,7 +19,7 @@ export async function runConsoleQuery(
     unlistenError = await listen<{ request_id: string; message: string }>("console-query-cancel-error", (event) => {
       if (event.payload.request_id === requestId) onCancelError(event.payload.message);
     });
-    return await invoke<QueryResult>("run_console_query", { connId, sql, namespace, requestId });
+    return await invoke<QueryResult>("run_console_query", { connId, sql, namespace, requestId, readOnly });
   } finally {
     unlistenError?.();
     unlistenReady();

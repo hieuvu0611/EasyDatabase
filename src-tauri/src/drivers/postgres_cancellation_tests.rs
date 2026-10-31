@@ -26,6 +26,7 @@ async fn cancellation_interrupts_server_and_does_not_run_later_statement() {
             .run_cancellable_query_in(
                 None,
                 "SELECT pg_sleep(30); CREATE TABLE cancellation_must_not_exist (id int)",
+                false,
                 receiver,
                 Arc::new(|_| {}),
             )
@@ -78,7 +79,7 @@ async fn cancellation_while_waiting_for_pool_does_not_execute() {
     let (sender, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
         driver
-            .run_cancellable_query_in(None, "SELECT 1", receiver, Arc::new(|_| {}))
+            .run_cancellable_query_in(None, "SELECT 1", false, receiver, Arc::new(|_| {}))
             .await
     });
     sender.send(true).unwrap();
@@ -111,6 +112,7 @@ async fn completed_query_preserves_its_session_for_next_query() {
         .run_cancellable_query_in(
             None,
             "CREATE TEMP TABLE cancellation_session_test (id int)",
+            false,
             receiver,
             Arc::new(|_| {}),
         )
@@ -121,6 +123,89 @@ async fn completed_query_preserves_its_session_for_next_query() {
         .await
         .unwrap();
     assert_eq!(result.rows.len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn cancellable_read_only_query_rejects_writes_hidden_in_a_function() {
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let driver = PostgresDriver {
+        pool: pool.clone(),
+        schema: RwLock::new("public".into()),
+        type_cache: RwLock::new(HashMap::new()),
+    };
+    sqlx::query("CREATE TABLE cancel_read_only_test (id int)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE FUNCTION pg_temp.cancel_write_test() RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO cancel_read_only_test VALUES (1); RETURN 1; END $$").execute(&pool).await.unwrap();
+    let (_sender, receiver) = tokio::sync::watch::channel(false);
+    let result = driver
+        .run_cancellable_query_in(
+            None,
+            "SELECT pg_temp.cancel_write_test()",
+            true,
+            receiver,
+            Arc::new(|_| {}),
+        )
+        .await;
+    assert!(result.is_err(), "read-only execution must reject writes");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM cancel_read_only_test")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn cancellation_interrupts_a_read_only_transaction() {
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url)
+        .await
+        .unwrap();
+    let driver = PostgresDriver {
+        pool: pool.clone(),
+        schema: RwLock::new("public".into()),
+        type_cache: RwLock::new(HashMap::new()),
+    };
+    let (sender, receiver) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move {
+        driver
+            .run_cancellable_query_in(
+                None,
+                "SELECT pg_sleep(30)",
+                true,
+                receiver,
+                Arc::new(|_| {}),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%pg_sleep(30)%' AND pid <> pg_backend_pid() AND state = 'active' AND xact_start IS NOT NULL)").fetch_one(&pool).await.unwrap();
+            if active { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("read-only query did not start");
+    sender.send(true).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.is_err());
+    let value: i32 = sqlx::query_scalar("SELECT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(value, 1);
 }
 
 #[tokio::test]
@@ -145,6 +230,7 @@ async fn failed_cancellation_is_reported_and_can_be_retried() {
             .run_cancellable_query_in(
                 None,
                 "SELECT pg_sleep(30)",
+                false,
                 receiver,
                 Arc::new(move |error| {
                     error_sender.send(error).unwrap();

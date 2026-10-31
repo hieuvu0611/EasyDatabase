@@ -9,7 +9,6 @@ import { autocompletion } from "@codemirror/autocomplete";
 import { linter, setDiagnostics } from "@codemirror/lint";
 import { format } from "sql-formatter";
 import { cancelConsoleQuery, runConsoleQuery } from "./consoleQueryApi";
-import { runReadOnlyQuery } from "../explorer/schemaApi";
 import { useExportResults } from "./useExportResults";
 import { consoleConnectionMismatch } from "../workspace/receipts";
 import { registerUnsavedWork } from "../workspace/unsavedWork";
@@ -475,18 +474,14 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     const requestId = crypto.randomUUID();
     activeRequest.current = requestId;
     try {
-      const r = await (readOnly
-        ? effectiveNamespace
-          ? runReadOnlyQuery(connId, textToRun, effectiveNamespace)
-          : runReadOnlyQuery(connId, textToRun)
-        : runConsoleQuery(connId, textToRun, effectiveNamespace, requestId, () => {
-            if (activeRequest.current === requestId) setCancellableRequest(requestId);
-          }, (message) => {
-            if (activeRequest.current === requestId) {
-              setStopping(false);
-              toast(message, "error");
-            }
-          }));
+      const r = await runConsoleQuery(connId, textToRun, effectiveNamespace, requestId, readOnly, () => {
+        if (activeRequest.current === requestId) setCancellableRequest(requestId);
+      }, (message) => {
+        if (activeRequest.current === requestId) {
+          setStopping(false);
+          toast(message, "error");
+        }
+      });
       setResult(r);
       if (r.rows && r.rows.length > 0) {
         setBottomTab("results");
