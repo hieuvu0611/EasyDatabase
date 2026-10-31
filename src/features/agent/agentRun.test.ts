@@ -237,6 +237,45 @@ describe("agent run state machine", () => {
     expect(useAgentStore.getState().sending).toBe(false);
   });
 
+  it("sends a stop requested before model registration once that request is ready", async () => {
+    let ready!: () => void;
+    let rejectModel!: (error: Error) => void;
+    const cancel = vi.spyOn(agentApi, "cancelAgentChatMessage").mockImplementation(async () => {
+      rejectModel(new Error("Agent request cancelled"));
+    });
+    const api = vi.spyOn(agentApi, "sendAgentChatMessage").mockImplementation((_req, _id, onReady) => {
+      ready = onReady;
+      return new Promise((_resolve, reject) => { rejectModel = reject; });
+    });
+    const run = send("auto-safe");
+    useAgentStore.getState().cancelRun("th");
+    expect(cancel).not.toHaveBeenCalled();
+    ready();
+    await run;
+    expect(cancel).toHaveBeenCalledWith(api.mock.calls[0][1]);
+    expect(thread().run?.status).toBe("cancelled");
+    expect(useAgentStore.getState().sending).toBe(false);
+  });
+
+  it("surfaces a failed stop request and allows retry while the model remains active", async () => {
+    let rejectModel!: (error: Error) => void;
+    const cancel = vi.spyOn(agentApi, "cancelAgentChatMessage")
+      .mockRejectedValueOnce(new Error("transport failed"))
+      .mockImplementationOnce(async () => { rejectModel(new Error("cancelled")); });
+    vi.spyOn(agentApi, "sendAgentChatMessage").mockImplementation((_req, _id, onReady) => {
+      const result = new Promise<never>((_resolve, reject) => { rejectModel = reject; });
+      onReady();
+      return result;
+    });
+    const run = send("auto-safe");
+    useAgentStore.getState().cancelRun("th");
+    await vi.waitFor(() => expect(useAgentStore.getState().error).toContain("transport failed"));
+    useAgentStore.getState().cancelRun("th");
+    await run;
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(thread().run?.status).toBe("cancelled");
+  });
+
   it("closes a run that is waiting for approval and cancels its proposals", async () => {
     const write = vi.spyOn(schemaApi, "runQuery");
     vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValueOnce(

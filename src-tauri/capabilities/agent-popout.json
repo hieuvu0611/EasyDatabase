@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "agent-popout-events",
+  "description": "Allow the detached agent to subscribe to and remove event listeners",
+  "windows": ["agent-popout"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
