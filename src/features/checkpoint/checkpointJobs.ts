@@ -96,10 +96,10 @@ export async function linkExistingCheckpoint(target: CheckpointTarget, version: 
 
 export async function startCheckpointRestore(target: CheckpointTarget, cp: { file_path: string; remote_key?: string; remote_bucket?: string }) {
   if (cp.remote_key) {
-    await startS3Restore(target, cp.remote_key, undefined, cp.remote_bucket);
-    return;
+    return startS3Restore(target, cp.remote_key, undefined, cp.remote_bucket);
   }
   await switchIfNeeded(target);
   const jobId = await startDatabaseRestore(target.connId, cp.file_path, target.namespace);
   track(jobId, "restore", target, cp.file_path);
+  return true;
 }

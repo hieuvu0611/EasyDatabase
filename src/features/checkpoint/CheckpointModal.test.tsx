@@ -14,8 +14,10 @@ const api = vi.hoisted(() => ({
   linkCheckpoint: vi.fn(),
 }));
 const backup = vi.hoisted(() => ({ startDatabaseBackup: vi.fn(), startDatabaseRestore: vi.fn() }));
+const toast = vi.hoisted(() => vi.fn());
 vi.mock("./checkpointApi", () => api);
 vi.mock("../explorer/backupApi", () => backup);
+vi.mock("../../shared/ui/Toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("../explorer/schemaApi", () => ({ switchMongoDb: vi.fn(() => Promise.resolve()) }));
 const s3 = vi.hoisted(() => ({
   newS3StagingPath: vi.fn(),
@@ -156,6 +158,38 @@ describe("CheckpointModal", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Restore now/ }));
 
     await waitFor(() => expect(s3.startS3Download).toHaveBeenCalledWith("p/public/v1.sql", undefined));
+  });
+
+  it.each(["cancelled", "failed"] as const)("does not report success when an S3 checkpoint restore is %s", async (status) => {
+    api.listCheckpoints.mockResolvedValue([{ ...version, file_exists: false, remote_key: "p/public/v1.sql" }]);
+    s3.startS3Download.mockResolvedValue(["dl-1", "/cache/s3-staging/d_v1.sql"]);
+    backup.startDatabaseRestore.mockResolvedValue("restore-1");
+    renderModal();
+    await openRestoreTab();
+    fireEvent.click(screen.getByRole("button", { name: /Restore this version/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore now/ }));
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "dl-1")).toBe(true));
+    useBackupStore.getState().updateJob("dl-1", "completed");
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "restore-1")).toBe(true));
+    useBackupStore.getState().updateJob("restore-1", status);
+    await waitFor(() => expect(s3.discardStagingFile).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Restore now/ })).not.toBeInTheDocument());
+    expect(toast).not.toHaveBeenCalledWith(expect.anything(), "success");
+  });
+
+  it("reports completion after an S3 checkpoint restore succeeds", async () => {
+    api.listCheckpoints.mockResolvedValue([{ ...version, file_exists: false, remote_key: "p/public/v1.sql" }]);
+    s3.startS3Download.mockResolvedValue(["dl-1", "/cache/s3-staging/d_v1.sql"]);
+    backup.startDatabaseRestore.mockResolvedValue("restore-1");
+    renderModal();
+    await openRestoreTab();
+    fireEvent.click(screen.getByRole("button", { name: /Restore this version/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore now/ }));
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "dl-1")).toBe(true));
+    useBackupStore.getState().updateJob("dl-1", "completed");
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "restore-1")).toBe(true));
+    useBackupStore.getState().updateJob("restore-1", "completed");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Restore Completed!", "success"));
   });
 
   it("links a typed local path, prefilling the version name from it", async () => {
