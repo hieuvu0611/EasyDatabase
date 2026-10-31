@@ -62,15 +62,29 @@ pub struct RedisDriver {
     pub manager: Mutex<RedisConnection>,
     pub db_index: std::sync::RwLock<u32>,
     pub current_conn_db: AtomicU32,
-    cancellation_identity: Result<(u64, String, String), String>,
+    cancellation_identity: std::sync::RwLock<Result<(u64, String, String), String>>,
     cancellation_quarantined: AtomicBool,
 }
 
 impl RedisDriver {
     pub async fn new(client: ::redis::Client, mut manager: RedisConnection) -> Self {
-        let cancellation_identity = match tokio::time::timeout(
+        let cancellation_identity = Self::identify_connection(&mut manager).await;
+        Self {
+            client,
+            manager: Mutex::new(manager),
+            db_index: std::sync::RwLock::new(0),
+            current_conn_db: AtomicU32::new(0),
+            cancellation_identity: std::sync::RwLock::new(cancellation_identity),
+            cancellation_quarantined: AtomicBool::new(false),
+        }
+    }
+
+    async fn identify_connection(
+        manager: &mut RedisConnection,
+    ) -> Result<(u64, String, String), String> {
+        let identity = match tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            cancellation::identify(&mut manager),
+            cancellation::identify(manager),
         )
         .await
         {
@@ -78,17 +92,10 @@ impl RedisDriver {
             Ok(Err(error)) => Err(error.to_string()),
             Err(_) => Err("Timed out identifying the Redis client".to_string()),
         };
-        if let Err(error) = &cancellation_identity {
+        if let Err(error) = &identity {
             eprintln!("Redis query cancellation is unavailable: {error}");
         }
-        Self {
-            client,
-            manager: Mutex::new(manager),
-            db_index: std::sync::RwLock::new(0),
-            current_conn_db: AtomicU32::new(0),
-            cancellation_identity,
-            cancellation_quarantined: AtomicBool::new(false),
-        }
+        identity
     }
 
     #[allow(clippy::unwrap_used)]
@@ -112,11 +119,18 @@ impl RedisDriver {
 
     async fn reconnect_if_closed(&self, manager: &mut RedisConnection) -> Result<(), AppError> {
         if manager.task.is_finished() {
-            *manager = RedisConnection::connect(&self.client)
+            let mut replacement = RedisConnection::connect(&self.client)
                 .await
                 .map_err(|error| AppError::new(format!("Cannot reconnect to Redis: {error}")))?;
+            let identity = Self::identify_connection(&mut replacement).await;
             let db = u32::try_from(self.client.get_connection_info().redis.db)
                 .map_err(|error| AppError::new(format!("Invalid Redis database index: {error}")))?;
+            let mut stored_identity = self
+                .cancellation_identity
+                .write()
+                .map_err(|_| AppError::new("Redis cancellation identity lock is poisoned"))?;
+            *manager = replacement;
+            *stored_identity = identity;
             self.current_conn_db.store(db, Ordering::Relaxed);
         }
         Ok(())
@@ -165,7 +179,11 @@ fn parse_db_index(namespace: Option<&str>, fallback: u32) -> Result<u32, AppErro
 #[async_trait]
 impl Driver for RedisDriver {
     fn supports_query_cancellation(&self, sql: &str, _read_only: bool) -> bool {
-        self.cancellation_identity.is_ok() && cancellation::supports(sql)
+        self.cancellation_identity
+            .read()
+            .is_ok_and(|identity| identity.is_ok())
+            && !self.cancellation_quarantined.load(Ordering::Acquire)
+            && cancellation::supports(sql)
     }
 
     async fn run_cancellable_query_in(

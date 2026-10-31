@@ -39,8 +39,8 @@ mod live_tests {
     #[ignore = "requires an isolated Redis server in QUERY_CANCEL_TEST_REDIS_URL"]
     async fn stop_is_unavailable_when_the_client_cannot_be_identified() {
         use crate::drivers::Driver;
-        let mut driver = test_driver().await;
-        Arc::get_mut(&mut driver).unwrap().cancellation_identity = Err("unavailable".into());
+        let driver = test_driver().await;
+        *driver.cancellation_identity.write().unwrap() = Err("unavailable".into());
         assert!(!driver.supports_query_cancellation("BLPOP missing 0", false));
     }
 
@@ -292,11 +292,11 @@ mod live_tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             2
         );
-        let (id, _, _) = driver.cancellation_identity.as_ref().unwrap();
+        let (id, _, _) = driver.cancellation_identity.read().unwrap().clone().unwrap();
         let clients: String = redis::cmd("CLIENT")
             .arg("LIST")
             .arg("ID")
-            .arg(*id)
+            .arg(id)
             .query_async(&mut control)
             .await
             .unwrap();
@@ -314,7 +314,7 @@ mod live_tests {
         let clients: String = redis::cmd("CLIENT")
             .arg("LIST")
             .arg("ID")
-            .arg(*id)
+            .arg(id)
             .query_async(&mut control)
             .await
             .unwrap();
@@ -387,15 +387,15 @@ mod live_tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated Redis server in QUERY_CANCEL_TEST_REDIS_URL"]
-    async fn reconnect_does_not_unblock_an_unverified_client() {
+    async fn reconnect_refreshes_identity_and_stops_blocking_command() {
         use crate::drivers::Driver;
         let driver = test_driver().await;
-        let (old_id, _, _) = driver.cancellation_identity.as_ref().unwrap();
+        let (old_id, _, _) = driver.cancellation_identity.read().unwrap().clone().unwrap();
         let mut admin = driver.client.get_async_connection().await.unwrap();
         redis::cmd("CLIENT")
             .arg("KILL")
             .arg("ID")
-            .arg(*old_id)
+            .arg(old_id)
             .query_async::<_, u64>(&mut admin)
             .await
             .unwrap();
@@ -409,8 +409,8 @@ mod live_tests {
         })
         .await
         .unwrap();
+        assert!(driver.supports_query_cancellation("BLPOP cancel_reconnect_test 0", false));
         let (sender, receiver) = watch::channel(false);
-        let (error_sender, mut errors) = tokio::sync::mpsc::unbounded_channel();
         let task_driver = driver.clone();
         let task = tokio::spawn(async move {
             run(
@@ -418,33 +418,22 @@ mod live_tests {
                 Some("2"),
                 "BLPOP cancel_reconnect_test 0",
                 receiver,
-                Arc::new(move |error| {
-                    error_sender.send(error).unwrap();
-                }),
+                Arc::new(|error| panic!("unexpected stop error: {error}")),
             )
             .await
         });
         let current_id = blocked_client(&driver).await;
-        assert_ne!(*old_id, current_id);
+        assert_ne!(old_id, current_id);
+        assert_eq!(driver.cancellation_identity.read().unwrap().as_ref().unwrap().0, current_id);
         sender.send_replace(true);
-        let error = tokio::time::timeout(Duration::from_secs(5), errors.recv())
+        let error = tokio::time::timeout(Duration::from_secs(5), task)
             .await
             .unwrap()
+            .unwrap()
+            .err()
             .unwrap();
-        assert!(error.contains("client identity changed"), "{error}");
-        assert!(!task.is_finished());
-        redis::cmd("CLIENT")
-            .arg("UNBLOCK")
-            .arg(current_id)
-            .arg("ERROR")
-            .query_async::<_, u64>(&mut admin)
-            .await
-            .unwrap();
-        assert!(tokio::time::timeout(Duration::from_secs(5), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .is_err());
+        assert!(error.to_string().contains("Stop requested"));
+        driver.ping().await.unwrap();
     }
 
     #[tokio::test]

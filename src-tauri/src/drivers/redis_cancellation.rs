@@ -170,6 +170,14 @@ pub(super) async fn run(
     };
     driver.ensure_not_quarantined()?;
     driver.reconnect_if_closed(&mut conn).await?;
+    let identity = driver
+        .cancellation_identity
+        .read()
+        .map_err(|_| AppError::new("Redis cancellation identity lock is poisoned"))?
+        .clone()
+        .map_err(|error| {
+            AppError::new(format!("Redis query cancellation is unavailable: {error}"))
+        })?;
     if *cancel.borrow() {
         return Err(AppError::new("Redis command stopped before execution"));
     }
@@ -191,12 +199,10 @@ pub(super) async fn run(
                 biased;
                 result = &mut execution => return result.map(format_redis_value).map_err(|error| AppError::new(error.to_string())),
                 _ = cancel.changed() => {
-                    let result = match &driver.cancellation_identity {
-                        Ok((id, run_id, name)) => wait_for_unblock(
-                            unblock(driver, *id, run_id, name), Duration::from_secs(5),
-                        ).await,
-                        Err(error) => Err(StopError::safe(error)),
-                    };
+                    let (id, run_id, name) = &identity;
+                    let result = wait_for_unblock(
+                        unblock(driver, *id, run_id, name), Duration::from_secs(5),
+                    ).await;
                     match result {
                         Ok(()) => return execution.await.map(format_redis_value).map_err(|error| AppError::new(format!("Stop requested; the command may already have completed. {error}"))),
                         Err(error) => {
