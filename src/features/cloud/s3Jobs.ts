@@ -29,8 +29,10 @@ export async function startS3Backup(target: Target, fileName: string) {
 export async function startS3Restore(target: Target, key: string, continueOnError?: boolean, bucket?: string) {
   const [downloadId, stagingPath] = await startS3Download(key, bucket);
   track(downloadId, "download", target, key);
+  // The download job cleans up its own partial file; a failed job may not own
+  // the returned path at all (for example, if that path already existed).
+  if (!(await whenJobDone(downloadId))) return false;
   try {
-    if (!(await whenJobDone(downloadId))) return false;
     await switchIfNeeded(target);
     const restoreId = await startDatabaseRestore(target.connId, stagingPath, target.namespace, continueOnError);
     track(restoreId, "restore", target, key);

@@ -107,15 +107,15 @@ describe("s3Jobs", () => {
     expect(s3.discardStagingFile).toHaveBeenCalledWith("/cache/s3-staging/x_a.sql");
   });
 
-  it("discards the staging file even when the download fails", async () => {
+  it.each(["failed", "cancelled"] as const)("does not discard a staging path after a %s download", async (status) => {
     s3.startS3Download.mockResolvedValue(["d1", "/cache/s3-staging/x_a.sql"]);
 
     const run = startS3Restore(target, "p/public/a.sql");
     await vi.waitFor(() => expect(s3.startS3Download).toHaveBeenCalled());
-    useBackupStore.getState().updateJob("d1", "failed", "denied");
+    useBackupStore.getState().updateJob("d1", status, "denied");
 
     expect(await run).toBe(false);
     expect(backup.startDatabaseRestore).not.toHaveBeenCalled();
-    expect(s3.discardStagingFile).toHaveBeenCalledWith("/cache/s3-staging/x_a.sql");
+    expect(s3.discardStagingFile).not.toHaveBeenCalled();
   });
 });
