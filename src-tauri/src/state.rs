@@ -20,6 +20,7 @@ pub struct AppState {
     pub connections: Arc<Mutex<HashMap<String, ConnectionHandle>>>,
     /// Cancel flags of running export jobs, keyed by job id.
     export_jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    backup_jobs: Arc<Mutex<HashMap<String, Arc<crate::backup_cancellation::BackupCancellation>>>>,
     /// Previewed agent change sets awaiting approval, keyed by single-use token.
     change_sets: Arc<Mutex<HashMap<String, StoredChangeSet>>>,
     pub(crate) query_cancellations: crate::query_cancellation::QueryCancellations,
@@ -32,6 +33,7 @@ impl AppState {
         Self {
             connections: Arc::new(Mutex::new(HashMap::new())),
             export_jobs: Arc::new(Mutex::new(HashMap::new())),
+            backup_jobs: Arc::new(Mutex::new(HashMap::new())),
             change_sets: Arc::new(Mutex::new(HashMap::new())),
             query_cancellations: crate::query_cancellation::QueryCancellations::default(),
             agent_cancellations: crate::query_cancellation::QueryCancellations::default(),
@@ -100,6 +102,36 @@ impl AppState {
     pub fn finish_export(&self, job_id: &str) {
         let mut jobs = self.export_jobs.lock().expect("mutex poisoned");
         jobs.remove(job_id);
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn register_backup(
+        &self,
+        job_id: &str,
+    ) -> Arc<crate::backup_cancellation::BackupCancellation> {
+        let cancel = Arc::new(crate::backup_cancellation::BackupCancellation::default());
+        self.backup_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .insert(job_id.to_owned(), cancel.clone());
+        cancel
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn cancel_backup(&self, job_id: &str) -> bool {
+        self.backup_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .get(job_id)
+            .is_some_and(|job| job.cancel())
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn finish_backup(&self, job_id: &str) {
+        self.backup_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .remove(job_id);
     }
 
     #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened

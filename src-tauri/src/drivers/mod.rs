@@ -486,6 +486,16 @@ pub trait Driver: Send + Sync {
         Ok(())
     }
 
+    /// Stream with cooperative cancellation when supported by the driver.
+    async fn backup_to_path_cancellable_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+        _cancellation: &crate::backup_cancellation::BackupCancellation,
+    ) -> Result<(), AppError> {
+        self.backup_to_path_in(namespace, output_path).await
+    }
+
     async fn execute_script_in(
         &self,
         namespace: Option<&str>,

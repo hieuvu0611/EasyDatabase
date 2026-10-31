@@ -1640,6 +1640,17 @@ impl Driver for PostgresDriver {
         namespace: Option<&str>,
         output_path: &std::path::Path,
     ) -> Result<(), AppError> {
+        let cancellation = crate::backup_cancellation::BackupCancellation::default();
+        self.backup_to_path_cancellable_in(namespace, output_path, &cancellation)
+            .await
+    }
+
+    async fn backup_to_path_cancellable_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+        cancellation: &crate::backup_cancellation::BackupCancellation,
+    ) -> Result<(), AppError> {
         let schema = self.effective_schema(namespace);
         let schemas: Vec<String> = if schema.is_empty() || schema == "*" {
             let all = self.list_schemas().await?;
@@ -1654,7 +1665,10 @@ impl Driver for PostgresDriver {
         let file = tokio::fs::File::create(output_path)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
-        let mut writer = tokio::io::BufWriter::new(file);
+        let mut writer = crate::backup_cancellation::CancellableWriter::new(
+            tokio::io::BufWriter::new(file),
+            cancellation,
+        );
         postgres_backup::generate_dump_to_writer(&self.pool, &schemas, &mut writer).await?;
         tokio::io::AsyncWriteExt::flush(&mut writer)
             .await

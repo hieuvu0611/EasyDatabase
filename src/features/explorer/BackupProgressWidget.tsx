@@ -5,6 +5,7 @@ import { BackupJobsModal } from "./BackupJobsModal";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ExportJobDetails } from "../export/ExportJobDetails";
 import { JOB_TYPE_LABEL, hasPercentProgress, jobTitleKey, jobType } from "./jobMeta";
+import { BackupCancelAction } from "./BackupCancelAction";
 
 const AUTO_HIDE_MS = 5000;
 
@@ -70,6 +71,7 @@ export function BackupProgressWidget() {
           <IconButton icon="x" label={t("dismiss")} onClick={() => setVisible(false)} />
         </div>
         {kind === "export" && <ExportJobDetails job={latestJob} />}
+        {kind === "backup" && <BackupCancelAction key={latestJob.id} job={latestJob} />}
       </div>
 
       {showManager && <BackupJobsModal onClose={() => setShowManager(false)} />}

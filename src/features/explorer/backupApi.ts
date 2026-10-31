@@ -27,3 +27,6 @@ export const startDatabaseRestore = async (
 
 export const restoreDatabaseBackup = (connId: string, filePath: string) =>
   invoke<void>("restore_database_backup", { connId, filePath });
+
+export const cancelDatabaseBackup = (jobId: string) =>
+  invoke<void>("cancel_database_backup", { jobId });

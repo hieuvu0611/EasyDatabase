@@ -1,4 +1,5 @@
 mod agent_actions;
+mod backup_cancellation;
 mod backup_file;
 mod checkpoint;
 mod cloud;
@@ -133,6 +134,7 @@ pub fn run() {
             commands::backup_import::import_csv_data,
             commands::backup_import::import_json_data,
             commands::backup_import::create_database_backup,
+            commands::backup_import::cancel_database_backup,
             commands::backup_import::start_database_backup,
             commands::backup_import::start_database_restore,
             commands::backup_import::restore_database_backup,
