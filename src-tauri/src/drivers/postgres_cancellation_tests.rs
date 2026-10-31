@@ -138,6 +138,59 @@ async fn cancellation_interrupts_server_and_does_not_run_later_statement() {
 
 #[tokio::test]
 #[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn cancellation_preserves_prior_commits_and_skips_later_statements() {
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(3)
+        .connect(&url)
+        .await
+        .unwrap();
+    let table = format!("ed_cancel_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE TABLE \"{table}\" (id int)"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let driver = PostgresDriver {
+        pool: pool.clone(),
+        schema: RwLock::new("public".to_owned()),
+        type_cache: RwLock::new(HashMap::new()),
+    };
+    let script = format!("INSERT INTO \"{table}\" VALUES (1); SELECT pg_sleep(30) /* ed_prior_commit_test */; INSERT INTO \"{table}\" VALUES (2)");
+    let (sender, receiver) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move {
+        driver
+            .run_cancellable_query_in(None, &script, false, receiver, Arc::new(|_| {}))
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%ed_prior_commit_test%' AND pid <> pg_backend_pid() AND state = 'active')")
+                .fetch_one(&pool).await.unwrap();
+            if active { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("second statement did not start");
+    sender.send(true).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(result, Err(error) if error.to_string().contains("earlier statements may already have completed"))
+    );
+    let ids: Vec<i32> = sqlx::query_scalar(&format!("SELECT id FROM \"{table}\" ORDER BY id"))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ids, vec![1]);
+    sqlx::query(&format!("DROP TABLE \"{table}\""))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
 async fn cancellation_while_waiting_for_pool_does_not_execute() {
     let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
     let pool = sqlx::postgres::PgPoolOptions::new()
