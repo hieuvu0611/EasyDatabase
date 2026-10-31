@@ -527,7 +527,9 @@ impl Driver for MongoDriver {
             let indexes = self
                 .list_indexes_in(namespace, &t.name)
                 .await
-                .unwrap_or_default()
+                .map_err(|e| {
+                    AppError::new(format!("failed to list indexes of \"{}\": {e}", t.name))
+                })?
                 .into_iter()
                 .filter(|idx| idx.name != "_id_")
                 .collect();
@@ -608,8 +610,10 @@ impl Driver for MongoDriver {
                 .iter()
                 .map(|(k, v)| {
                     let dir = match v {
-                        Bson::Int32(1) | Bson::Int64(1) => "asc",
-                        _ => "desc",
+                        Bson::Int32(1) | Bson::Int64(1) => "asc".to_string(),
+                        Bson::Int32(-1) | Bson::Int64(-1) => "desc".to_string(),
+                        Bson::String(kind) => kind.clone(),
+                        other => other.to_string(),
                     };
                     format!("{}: {}", k, dir)
                 })
@@ -620,7 +624,12 @@ impl Driver for MongoDriver {
                 columns,
                 is_unique,
                 index_type: "compound".to_string(),
-                definition: None,
+                // Raw key document, so sync scripts keep text/hashed/2dsphere key types.
+                definition: Some(
+                    Bson::Document(model.keys.clone())
+                        .into_relaxed_extjson()
+                        .to_string(),
+                ),
             });
         }
         Ok(indexes)

@@ -205,6 +205,14 @@ pub(crate) fn normalize_fk_action(action: Option<&str>) -> Option<String> {
     }
 }
 
+/// Everything after `USING` in a PostgreSQL index definition (access method, key list,
+/// INCLUDE, WHERE). Independent of index/table/schema qualification, so a changed predicate
+/// is detected without false diffs across schemas. `None` for engines without a definition.
+fn index_clauses(idx: &IndexInfo) -> Option<&str> {
+    let def = idx.definition.as_deref()?;
+    def.split_once(" USING ").map(|(_, rest)| rest.trim())
+}
+
 fn compare_indexes(src_indexes: &[IndexInfo], tgt_indexes: &[IndexInfo]) -> Vec<IndexDiff> {
     let src_filtered: Vec<&IndexInfo> = src_indexes
         .iter()
@@ -235,8 +243,9 @@ fn compare_indexes(src_indexes: &[IndexInfo], tgt_indexes: &[IndexInfo]) -> Vec<
             let cols_changed = !src_cols.eq_ignore_ascii_case(&tgt_cols);
             let unique_changed = src_idx.is_unique != tgt_idx.is_unique;
             let type_changed = !src_idx.index_type.eq_ignore_ascii_case(&tgt_idx.index_type);
+            let clauses_changed = index_clauses(src_idx) != index_clauses(tgt_idx);
 
-            if cols_changed || unique_changed || type_changed {
+            if cols_changed || unique_changed || type_changed || clauses_changed {
                 let normalized_tgt = IndexInfo {
                     name: tgt_idx.name.clone(),
                     columns: tgt_cols,
@@ -776,5 +785,150 @@ mod tests {
         assert!(partial_ddl.contains(
             "-- WARNING: Table \"z_child\" has foreign key \"fk_child_parent\" referencing dropped table \"a_parent\""
         ));
+    }
+
+    fn one_table(indexes: Vec<IndexInfo>, fks: Vec<ForeignKeyInfo>) -> Vec<TableSchemaInfo> {
+        vec![TableSchemaInfo {
+            table_name: "t".to_string(),
+            columns: vec![ColumnInfo {
+                name: "id".to_string(),
+                data_type: "integer".to_string(),
+                nullable: false,
+                is_pk: true,
+            }],
+            indexes,
+            foreign_keys: fks,
+        }]
+    }
+
+    fn idx(columns: &str, unique: bool, kind: &str, def: Option<&str>) -> IndexInfo {
+        IndexInfo {
+            name: "ix".to_string(),
+            columns: columns.to_string(),
+            is_unique: unique,
+            index_type: kind.to_string(),
+            definition: def.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn altered_index_is_neither_dropped_nor_recreated_when_drops_are_off() {
+        let diff = compare_schemas(
+            one_table(vec![idx("a, b", false, "btree", None)], vec![]),
+            one_table(vec![idx("a", false, "btree", None)], vec![]),
+            "postgres".to_string(),
+            "postgres".to_string(),
+        );
+        let off = SchemaSyncOptions {
+            include_drops: false,
+            selected_tables: None,
+        };
+        let sql = generate_schema_ddl(&diff, &off);
+        assert!(!sql.contains("DROP INDEX"), "{sql}");
+        assert!(!sql.contains("CREATE INDEX"), "{sql}");
+        assert!(sql.contains("-- SKIPPED: index"), "{sql}");
+
+        let on = generate_schema_ddl(&diff, &SchemaSyncOptions::default());
+        assert!(
+            on.contains("DROP INDEX") && on.contains("CREATE INDEX"),
+            "{on}"
+        );
+    }
+
+    #[test]
+    fn altered_foreign_key_is_kept_when_drops_are_off() {
+        let fk = |on_delete: &str| ForeignKeyInfo {
+            name: "fk".to_string(),
+            columns: "id".to_string(),
+            referenced_table: "p".to_string(),
+            referenced_columns: "id".to_string(),
+            on_update: None,
+            on_delete: Some(on_delete.to_string()),
+        };
+        let diff = compare_schemas(
+            one_table(vec![], vec![fk("CASCADE")]),
+            one_table(vec![], vec![fk("RESTRICT")]),
+            "postgres".to_string(),
+            "postgres".to_string(),
+        );
+        let off = SchemaSyncOptions {
+            include_drops: false,
+            selected_tables: None,
+        };
+        let sql = generate_schema_ddl(&diff, &off);
+        assert!(!sql.contains("DROP CONSTRAINT"), "{sql}");
+        assert!(sql.contains("-- SKIPPED: foreign key"), "{sql}");
+    }
+
+    #[test]
+    fn partial_index_predicate_change_is_detected_and_flagged_manual() {
+        let src = idx(
+            "a",
+            false,
+            "btree",
+            Some("CREATE INDEX ix ON public.t USING btree (a) WHERE (a > 1)"),
+        );
+        let tgt = idx(
+            "a",
+            false,
+            "btree",
+            Some("CREATE INDEX ix ON t USING btree (a) WHERE (a > 0)"),
+        );
+        let diff = compare_schemas(
+            one_table(vec![src], vec![]),
+            one_table(vec![tgt], vec![]),
+            "postgres".to_string(),
+            "postgres".to_string(),
+        );
+        assert_eq!(diff.tables[0].index_diffs[0].diff_type, "ALTER");
+        let sql = generate_schema_ddl(&diff, &SchemaSyncOptions::default());
+        assert!(!sql.contains("DROP INDEX"), "{sql}");
+        assert!(sql.contains("sync it manually"), "{sql}");
+    }
+
+    #[test]
+    fn same_index_in_different_schema_qualification_is_equal() {
+        let a = idx(
+            "a",
+            false,
+            "btree",
+            Some("CREATE INDEX ix ON s1.t USING btree (a)"),
+        );
+        let b = idx(
+            "a",
+            false,
+            "btree",
+            Some("CREATE INDEX ix ON t USING btree (a)"),
+        );
+        let diff = compare_schemas(
+            one_table(vec![a], vec![]),
+            one_table(vec![b], vec![]),
+            "postgres".to_string(),
+            "postgres".to_string(),
+        );
+        assert!(diff.tables[0].index_diffs.is_empty());
+    }
+
+    #[test]
+    fn mongo_index_keys_map_driver_asc_desc_and_prefer_raw_keys() {
+        let driver_shaped = idx("email: asc, ts: desc", true, "compound", None);
+        let diff = compare_schemas(
+            one_table(vec![driver_shaped], vec![]),
+            one_table(vec![], vec![]),
+            "mongodb".to_string(),
+            "mongodb".to_string(),
+        );
+        let sql = generate_schema_ddl(&diff, &SchemaSyncOptions::default());
+        assert!(sql.contains(r#"{"email":1,"ts":-1}"#), "{sql}");
+
+        let raw = idx("body: text", false, "compound", Some(r#"{"body":"text"}"#));
+        let diff = compare_schemas(
+            one_table(vec![raw], vec![]),
+            one_table(vec![], vec![]),
+            "mongodb".to_string(),
+            "mongodb".to_string(),
+        );
+        let sql = generate_schema_ddl(&diff, &SchemaSyncOptions::default());
+        assert!(sql.contains(r#"{"body":"text"}"#), "{sql}");
     }
 }

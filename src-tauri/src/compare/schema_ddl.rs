@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::drivers::export_stream::SqlRenderer;
 use crate::drivers::sql_render::{MysqlRenderer, PgRenderer};
-use crate::model::{ForeignKeyDiff, IndexDiff, SchemaDiffResult, SchemaSyncOptions, TableDiff};
+use crate::model::{
+    ForeignKeyDiff, IndexDiff, IndexInfo, SchemaDiffResult, SchemaSyncOptions, TableDiff,
+};
 
 use super::schema::{normalize_fk_action, quote_redis_arg, sanitize_dtype};
 
@@ -25,6 +27,10 @@ fn mongo_index_keys_json(cols_raw: &str) -> String {
             let dir_clean = dir_raw.trim();
             if let Ok(num) = dir_clean.parse::<i32>() {
                 map.insert(field_clean.to_string(), serde_json::json!(num));
+            } else if dir_clean.eq_ignore_ascii_case("asc") {
+                map.insert(field_clean.to_string(), serde_json::json!(1));
+            } else if dir_clean.eq_ignore_ascii_case("desc") {
+                map.insert(field_clean.to_string(), serde_json::json!(-1));
             } else {
                 map.insert(
                     field_clean.to_string(),
@@ -45,7 +51,14 @@ fn format_mongo_create_index(coll_json: &str, idx: &IndexDiff) -> Option<String>
     if cols.is_empty() {
         return None;
     }
-    let keys_json = mongo_index_keys_json(cols);
+    // Prefer the raw key document the driver captured; fall back to the display text.
+    let keys_json = new_idx
+        .definition
+        .as_deref()
+        .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+        .filter(serde_json::Value::is_object)
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| mongo_index_keys_json(cols));
     let opts_json = serde_json::json!({
         "name": idx.name,
         "unique": new_idx.is_unique,
@@ -260,6 +273,30 @@ fn quote_column_csv(renderer: &dyn SqlRenderer, cols_csv: &str) -> String {
         .join(", ")
 }
 
+/// True when an index cannot be faithfully re-created from `columns` + `is_unique`
+/// (expressions, prefix lengths, INCLUDE/partial clauses, non-btree access methods).
+fn needs_manual_index(idx: &IndexInfo) -> bool {
+    let kind = idx.index_type.to_ascii_lowercase();
+    let definition = idx.definition.as_deref().unwrap_or("");
+    idx.columns.contains('(')
+        || definition.contains(" WHERE ")
+        || definition.contains(" INCLUDE ")
+        || !matches!(kind.as_str(), "btree" | "hash" | "")
+}
+
+fn manual_index_comment(
+    renderer: &dyn SqlRenderer,
+    table_name: &str,
+    idx: &IndexDiff,
+    reason: &str,
+) -> String {
+    format!(
+        "-- WARNING: index {} on {} {reason}; sync it manually\n\n",
+        renderer.quote_ident(&idx.name),
+        renderer.quote_ident(table_name)
+    )
+}
+
 fn format_create_index_sql(
     renderer: &dyn SqlRenderer,
     table_name: &str,
@@ -269,6 +306,14 @@ fn format_create_index_sql(
     let raw_cols = new_idx.columns.trim();
     if raw_cols.is_empty() {
         return None;
+    }
+    if needs_manual_index(new_idx) {
+        return Some(manual_index_comment(
+            renderer,
+            table_name,
+            idx,
+            "uses expressions, prefixes, INCLUDE/WHERE or a non-btree method and cannot be created automatically",
+        ));
     }
     let quoted_cols = quote_column_csv(renderer, raw_cols);
     if quoted_cols.is_empty() {
@@ -405,8 +450,16 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
             continue;
         }
         for fk in &tbl.fk_diffs {
+            // ALTER = drop + re-add, so it is only safe when drops are allowed.
             let should_drop =
-                fk.diff_type == "ALTER" || (fk.diff_type == "DROP" && options.include_drops);
+                options.include_drops && matches!(fk.diff_type.as_str(), "ALTER" | "DROP");
+            if fk.diff_type == "ALTER" && !options.include_drops {
+                sql.push_str(&format!(
+                    "-- SKIPPED: foreign key {} on {} differs (Include drops is off)\n\n",
+                    renderer.quote_ident(&fk.name),
+                    renderer.quote_ident(&tbl.name)
+                ));
+            }
             if should_drop {
                 if is_mysql {
                     sql.push_str(&format!(
@@ -424,8 +477,30 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
             }
         }
         for idx in &tbl.index_diffs {
+            let manual = idx.diff_type == "ALTER"
+                && [&idx.old_index, &idx.new_index]
+                    .into_iter()
+                    .flatten()
+                    .any(needs_manual_index);
+            if manual {
+                sql.push_str(&manual_index_comment(
+                    renderer,
+                    &tbl.name,
+                    idx,
+                    "differs and cannot be re-created automatically",
+                ));
+                continue;
+            }
+            // ALTER = drop + re-create, so it is only safe when drops are allowed.
             let should_drop =
-                idx.diff_type == "ALTER" || (idx.diff_type == "DROP" && options.include_drops);
+                options.include_drops && matches!(idx.diff_type.as_str(), "ALTER" | "DROP");
+            if idx.diff_type == "ALTER" && !options.include_drops {
+                sql.push_str(&format!(
+                    "-- SKIPPED: index {} on {} differs (Include drops is off)\n\n",
+                    renderer.quote_ident(&idx.name),
+                    renderer.quote_ident(&tbl.name)
+                ));
+            }
             if should_drop {
                 if is_mysql {
                     sql.push_str(&format!(

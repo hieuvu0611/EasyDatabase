@@ -25,6 +25,21 @@ describe("ResultsTable", () => {
     vi.clearAllMocks();
   });
 
+  it("renders each duplicate-named column by position", () => {
+    render(
+      <ResultsTable
+        result={{
+          columns: ["id", "id"],
+          rows: [["left-val", "right-val"]],
+          rows_affected: null,
+          execution_log: [],
+        }}
+      />
+    );
+    expect(screen.getByText("left-val")).toBeInTheDocument();
+    expect(screen.getByText("right-val")).toBeInTheDocument();
+  });
+
   it("renders table columns and rows", () => {
     render(<ResultsTable result={mockResult} />);
 

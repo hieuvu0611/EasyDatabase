@@ -713,7 +713,7 @@ impl Driver for PostgresDriver {
                i.relname::text AS index_name, \
                COALESCE( \
                  (SELECT string_agg(pg_get_indexdef(ix.indexrelid, k::int, true), ', ' ORDER BY k) \
-                  FROM generate_subscripts(ix.indkey, 1) AS k), \
+                  FROM generate_series(1, ix.indnkeyatts::int) AS k), \
                  pg_get_indexdef(ix.indexrelid) \
                ) AS columns, \
                ix.indisunique, \
@@ -725,6 +725,10 @@ impl Driver for PostgresDriver {
              JOIN pg_am am    ON am.oid = i.relam \
              JOIN pg_namespace n ON n.oid = t.relnamespace \
              WHERE n.nspname = $1 AND t.relkind = 'r' AND NOT ix.indisprimary \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM pg_constraint c \
+                 WHERE c.conindid = ix.indexrelid AND c.contype IN ('u', 'x') \
+               ) \
              ORDER BY t.relname, i.relname",
         )
         .bind(&schema)
@@ -873,7 +877,7 @@ impl Driver for PostgresDriver {
                i.relname, \
                COALESCE( \
                  (SELECT string_agg(pg_get_indexdef(ix.indexrelid, k::int, true), ', ' ORDER BY k) \
-                  FROM generate_subscripts(ix.indkey, 1) AS k), \
+                  FROM generate_series(1, ix.indnkeyatts::int) AS k), \
                  pg_get_indexdef(ix.indexrelid) \
                ) AS columns, \
                ix.indisunique, \

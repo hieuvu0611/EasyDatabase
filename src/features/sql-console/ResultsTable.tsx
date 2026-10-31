@@ -71,12 +71,7 @@ export const ResultsTable = memo(function ResultsTable({ result }: ResultsTableP
     [widths]
   );
 
-  const colIndexByName = useMemo(
-    () => new Map(result.columns.map((c, idx) => [c, idx])),
-    [result.columns]
-  );
-
-  const { windowCols, padLeft, padRight } = useColumnWindow(
+  const { windowCols, startIndex: colStart, padLeft, padRight } = useColumnWindow(
     scrollContainerRef,
     result.columns,
     widths,
@@ -214,8 +209,8 @@ export const ResultsTable = memo(function ResultsTable({ result }: ResultsTableP
         >
           <colgroup>
             {padLeft > 0 ? <col style={{ width: padLeft }} /> : null}
-            {windowCols.map((c) => (
-              <col key={c} data-col={c} style={{ width: colWidths[c] ?? DEFAULT_COL_WIDTH }} />
+            {windowCols.map((c, wi) => (
+              <col key={colStart + wi} data-col={c} style={{ width: colWidths[c] ?? DEFAULT_COL_WIDTH }} />
             ))}
             {padRight > 0 ? <col style={{ width: padRight }} /> : null}
           </colgroup>
@@ -224,8 +219,8 @@ export const ResultsTable = memo(function ResultsTable({ result }: ResultsTableP
               {padLeft > 0 ? (
                 <th aria-hidden="true" style={{ width: padLeft, padding: 0, border: 0 }} />
               ) : null}
-              {windowCols.map((c) => {
-                const ci = colIndexByName.get(c) ?? 0;
+              {windowCols.map((c, wi) => {
+                const ci = colStart + wi;
                 return (
                   <th
                     key={ci}
@@ -274,8 +269,8 @@ export const ResultsTable = memo(function ResultsTable({ result }: ResultsTableP
                   {padLeft > 0 ? (
                     <td aria-hidden="true" style={{ width: padLeft, padding: 0, border: 0 }} />
                   ) : null}
-                  {windowCols.map((c) => {
-                    const ci = colIndexByName.get(c) ?? 0;
+                  {windowCols.map((c, wi) => {
+                    const ci = colStart + wi;
                     return (
                       <td
                         key={ci}
