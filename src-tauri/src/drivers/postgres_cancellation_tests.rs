@@ -1,0 +1,177 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::PostgresDriver;
+use crate::drivers::Driver;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn cancellation_interrupts_server_and_does_not_run_later_statement() {
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url)
+        .await
+        .unwrap();
+    let driver = Arc::new(PostgresDriver {
+        pool: pool.clone(),
+        schema: RwLock::new("public".to_string()),
+        type_cache: RwLock::new(HashMap::new()),
+    });
+    let (sender, receiver) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move {
+        driver
+            .run_cancellable_query_in(
+                None,
+                "SELECT pg_sleep(30); CREATE TABLE cancellation_must_not_exist (id int)",
+                receiver,
+                Arc::new(|_| {}),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%pg_sleep(30)%' AND pid <> pg_backend_pid() AND state = 'active')")
+                .fetch_one(&pool).await.unwrap();
+            if active { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("query did not start");
+    sender.send(true).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .err()
+        .expect("query should be cancelled");
+    assert!(error.to_string().contains("Stop requested"), "{error}");
+    let table: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('public.cancellation_must_not_exist')::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(table.is_none());
+    let value: i32 = sqlx::query_scalar("SELECT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(value, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn cancellation_while_waiting_for_pool_does_not_execute() {
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let held = pool.acquire().await.unwrap();
+    let driver = PostgresDriver {
+        pool,
+        schema: RwLock::new("public".to_string()),
+        type_cache: RwLock::new(HashMap::new()),
+    };
+    let (sender, receiver) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move {
+        driver
+            .run_cancellable_query_in(None, "SELECT 1", receiver, Arc::new(|_| {}))
+            .await
+    });
+    sender.send(true).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .err()
+        .expect("query should be cancelled");
+    assert!(error.to_string().contains("before execution"));
+    drop(held);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn completed_query_preserves_its_session_for_next_query() {
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let driver = PostgresDriver {
+        pool,
+        schema: RwLock::new("public".to_string()),
+        type_cache: RwLock::new(HashMap::new()),
+    };
+    let (_sender, receiver) = tokio::sync::watch::channel(false);
+    driver
+        .run_cancellable_query_in(
+            None,
+            "CREATE TEMP TABLE cancellation_session_test (id int)",
+            receiver,
+            Arc::new(|_| {}),
+        )
+        .await
+        .unwrap();
+    let result = driver
+        .run_query("SELECT count(*) AS n FROM cancellation_session_test")
+        .await
+        .unwrap();
+    assert_eq!(result.rows.len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in QUERY_CANCEL_TEST_DATABASE_URL"]
+async fn failed_cancellation_is_reported_and_can_be_retried() {
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL").expect("test database URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url)
+        .await
+        .unwrap();
+    let original = (*pool.connect_options()).clone();
+    let driver = Arc::new(PostgresDriver {
+        pool: pool.clone(),
+        schema: RwLock::new("public".to_string()),
+        type_cache: RwLock::new(HashMap::new()),
+    });
+    let (sender, receiver) = tokio::sync::watch::channel(false);
+    let (error_sender, mut errors) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        driver
+            .run_cancellable_query_in(
+                None,
+                "SELECT pg_sleep(30)",
+                receiver,
+                Arc::new(move |error| {
+                    error_sender.send(error).unwrap();
+                }),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE '%pg_sleep(30)%' AND pid <> pg_backend_pid() AND state = 'active')")
+                .fetch_one(&pool).await.unwrap();
+            if active { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("query did not start");
+    pool.set_connect_options(original.clone().port(1));
+    sender.send_replace(true);
+    let error = tokio::time::timeout(Duration::from_secs(10), errors.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(error.contains("may still be running"));
+    pool.set_connect_options(original);
+    sender.send_replace(true);
+    let result = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.is_err());
+}

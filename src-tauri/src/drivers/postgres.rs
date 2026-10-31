@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used)]
+#[cfg(test)]
+#[path = "postgres_cancellation_tests.rs"]
+mod cancellation_tests;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -183,12 +186,12 @@ impl PostgresDriver {
             sqlx::query(&set_sql).execute(&mut *conn).await?;
         }
         if !read_only {
-            return run_statements(&mut conn, statements).await;
+            return run_statements(&mut conn, statements, None).await;
         }
         // `Transaction` rolls back on drop, so a cancelled future (e.g. a timeout)
         // cannot return the connection to the pool inside an open transaction.
         let mut tx = conn.begin_with("BEGIN READ ONLY").await?;
-        let result = run_statements(&mut tx, statements).await;
+        let result = run_statements(&mut tx, statements, None).await;
         // The outcome is already decided; a failed rollback is retried by sqlx on drop.
         tx.rollback().await.ok();
         result
@@ -318,6 +321,7 @@ impl PostgresDriver {
 async fn run_statements(
     conn: &mut sqlx::PgConnection,
     statements: Vec<String>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<QueryResult, AppError> {
     let mut logs = Vec::new();
     let mut last_columns = Vec::new();
@@ -326,6 +330,11 @@ async fn run_statements(
     let mut has_dml = false;
 
     for stmt in statements {
+        if cancel.as_ref().is_some_and(|signal| *signal.borrow()) {
+            return Err(AppError::new(
+                "Query stopped. Earlier statements may already have completed.",
+            ));
+        }
         let start = std::time::Instant::now();
         if is_select(&stmt) {
             let row_cap = if crate::drivers::has_top_level_limit(&stmt) {
@@ -1038,6 +1047,82 @@ impl Driver for PostgresDriver {
 
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError> {
         self.run_query_in(None, sql).await
+    }
+
+    fn supports_query_cancellation(&self) -> bool {
+        true
+    }
+
+    async fn run_cancellable_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+        report_error: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<QueryResult, AppError> {
+        let statements = split_sql_statements(sql);
+        if statements.is_empty() {
+            return self.run_query_in(namespace, sql).await;
+        }
+        if *cancel.borrow() {
+            return Err(AppError::new("Query stopped before execution."));
+        }
+        let mut conn = tokio::select! {
+            result = self.pool.acquire() => result?,
+            _ = cancel.changed() => return Err(AppError::new("Query stopped before execution.")),
+        };
+        let schema = self.effective_schema(namespace);
+        if let Some(set_sql) = Self::search_path_set_sql(&schema) {
+            sqlx::query(&set_sql).execute(&mut *conn).await?;
+        }
+        let (pid, backend_start): (i32, String) = sqlx::query_as(
+            "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+
+        let (result, stopped) = {
+            let execution = run_statements(&mut conn, statements, Some(cancel.clone()));
+            tokio::pin!(execution);
+            let mut attempted = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut execution => break (result, attempted),
+                    _ = cancel.changed() => {
+                        attempted = true;
+                        let cancellation = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            async {
+                                let mut control = sqlx::PgConnection::connect_with(&self.pool.connect_options()).await?;
+                                let sent: Option<bool> = sqlx::query_scalar(
+                                    "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2::timestamptz",
+                                )
+                                .bind(pid)
+                                .bind(&backend_start)
+                                .fetch_optional(&mut control)
+                                .await?;
+                                Ok::<_, sqlx::Error>(sent.unwrap_or(false))
+                            },
+                        ).await;
+                        let reason = match cancellation {
+                            Ok(Ok(true)) => {
+                                let result = execution.await.map_err(|error| AppError::new(format!("Stop requested; earlier statements may already have completed. {error}")));
+                                break (result, true);
+                            }
+                            Ok(Ok(false)) => "the server did not accept the cancellation".to_string(),
+                            Ok(Err(error)) => error.to_string(),
+                            Err(_) => "the cancellation request timed out".to_string(),
+                        };
+                        report_error(format!("Could not stop the query: {reason}. It may still be running; you can retry."));
+                    }
+                }
+            }
+        };
+        if stopped || *cancel.borrow() {
+            conn.close().await?;
+        }
+        result
     }
 
     async fn run_query_in(

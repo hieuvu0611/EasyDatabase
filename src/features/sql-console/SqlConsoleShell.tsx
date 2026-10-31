@@ -8,7 +8,7 @@ import { bracketMatching } from "@codemirror/language";
 import { autocompletion } from "@codemirror/autocomplete";
 import { linter, setDiagnostics } from "@codemirror/lint";
 import { format } from "sql-formatter";
-import { runQuery } from "../object-view/objectApi";
+import { cancelConsoleQuery, runConsoleQuery } from "./consoleQueryApi";
 import { runReadOnlyQuery } from "../explorer/schemaApi";
 import { useExportResults } from "./useExportResults";
 import { consoleConnectionMismatch } from "../workspace/receipts";
@@ -379,6 +379,9 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   const [error, setError] = useState("");
   const [errorLocation, setErrorLocation] = useState<ErrorRange | null>(null);
   const [running, setRunning] = useState(false);
+  const [cancellableRequest, setCancellableRequest] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const activeRequest = useRef<string | null>(null);
   const [elapsed, setElapsed] = useState<number | null>(null);
   const startRef = useRef(0);
   const viewRef = useRef<EditorView | null>(null);
@@ -440,7 +443,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   }, []);
 
   const execute = useCallback(async (forcedQuery?: string, runAll?: boolean, skipSafetyCheck = false, readOnly = false): Promise<ConsoleRunReceipt | undefined> => {
-    if (!connId || running) return;
+    if (!connId || running || activeRequest.current) return;
     const textToRun = forcedQuery || getQueryToRun(runAll);
     if (!textToRun.trim()) return;
 
@@ -469,12 +472,21 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     clearErrorMark();
     setElapsed(null);
     startRef.current = Date.now();
+    const requestId = crypto.randomUUID();
+    activeRequest.current = requestId;
     try {
       const r = await (readOnly
         ? effectiveNamespace
           ? runReadOnlyQuery(connId, textToRun, effectiveNamespace)
           : runReadOnlyQuery(connId, textToRun)
-        : runQuery(connId, textToRun, effectiveNamespace));
+        : runConsoleQuery(connId, textToRun, effectiveNamespace, requestId, () => {
+            if (activeRequest.current === requestId) setCancellableRequest(requestId);
+          }, (message) => {
+            if (activeRequest.current === requestId) {
+              setStopping(false);
+              toast(message, "error");
+            }
+          }));
       setResult(r);
       if (r.rows && r.rows.length > 0) {
         setBottomTab("results");
@@ -490,10 +502,24 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
       markErrorInEditor(message, textToRun);
       return { status: "error", columns: [], rows: [], rowCount: 0, durationMs: Date.now() - startRef.current, error: message };
     } finally {
+      activeRequest.current = null;
+      setCancellableRequest(null);
+      setStopping(false);
       setElapsed(Date.now() - startRef.current);
       setRunning(false);
     }
-  }, [connId, effectiveNamespace, getQueryToRun, running, pushHistory, savedConnections, settings.query.danger_warning_no_where, isMongoConnection, isMysqlConnection, isRedisConnection, bypassSafety, clearErrorMark, markErrorInEditor]);
+  }, [connId, effectiveNamespace, getQueryToRun, running, pushHistory, savedConnections, settings.query.danger_warning_no_where, isMongoConnection, isMysqlConnection, isRedisConnection, bypassSafety, clearErrorMark, markErrorInEditor, toast]);
+
+  const stopQuery = useCallback(async () => {
+    if (!cancellableRequest || stopping) return;
+    setStopping(true);
+    try {
+      await cancelConsoleQuery(cancellableRequest);
+    } catch (error) {
+      toast(String(error), "error");
+      setStopping(false);
+    }
+  }, [cancellableRequest, stopping, toast]);
 
   // The agent asked this console to run a read: run it here so the user sees the same result.
   useEffect(() => {
@@ -696,6 +722,9 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
         onMongoDbChange={handleMongoDbChange}
         noConn={noConn}
         running={running}
+        canStop={cancellableRequest !== null}
+        stopping={stopping}
+        onStop={stopQuery}
         hasQueryText={hasQueryText}
         supportsSqlTools={!isMongoConnection && !isRedisConnection}
         analyzingPlan={ai.analyzingPlan}

@@ -22,6 +22,9 @@ export interface ConsoleToolbarProps {
   /** No connection selected / available. */
   noConn: boolean;
   running: boolean;
+  canStop: boolean;
+  stopping: boolean;
+  onStop: () => void;
   hasQueryText: boolean;
   supportsSqlTools: boolean;
   analyzingPlan: boolean;
@@ -91,6 +94,11 @@ export function ConsoleToolbar(p: ConsoleToolbarProps) {
               {t("runQueryBtn")}
             </Button>
           </Tooltip>
+          {p.canStop && (
+            <Button variant="destructive" loading={p.stopping} disabled={p.stopping} onClick={p.onStop}>
+              {t("sqlStopQuery")}
+            </Button>
+          )}
           <MenuButton
             label={t("sqlRunMoreTip")}
             icon="chevron-down"

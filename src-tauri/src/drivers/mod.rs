@@ -64,6 +64,21 @@ pub trait Driver: Send + Sync {
     /// Total rows (SQL) / documents (Mongo) in a table or collection.
     async fn count_rows(&self, table: &str) -> Result<u64, AppError>;
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError>;
+    /// Whether this driver can interrupt an active console query on the server.
+    fn supports_query_cancellation(&self) -> bool {
+        false
+    }
+    async fn run_cancellable_query_in(
+        &self,
+        _namespace: Option<&str>,
+        _sql: &str,
+        _cancel: tokio::sync::watch::Receiver<bool>,
+        _report_error: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<QueryResult, AppError> {
+        Err(AppError::new(
+            "Query cancellation is not supported by this driver",
+        ))
+    }
     /// Execute schema changes with engine-specific atomicity and error reporting.
     async fn execute_schema_script_in(
         &self,
