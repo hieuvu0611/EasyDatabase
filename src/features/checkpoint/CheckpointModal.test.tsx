@@ -174,6 +174,20 @@ describe("CheckpointModal", () => {
     await waitFor(() => expect(s3.startS3Download).toHaveBeenCalledWith("p/public/v1.sql", undefined));
   });
 
+  it("closes the confirmation while the S3 restore is still running", async () => {
+    api.listCheckpoints.mockResolvedValue([{ ...version, file_exists: false, remote_key: "p/public/v1.sql" }]);
+    s3.startS3Download.mockResolvedValue(["dl-1", "/cache/s3-staging/d_v1.sql"]);
+    renderModal();
+    await openRestoreTab();
+    fireEvent.click(screen.getByRole("button", { name: /Restore this version/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore now/ }));
+    await waitFor(() => expect(s3.startS3Download).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: /Restore now/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Restore this version/ })).toBeDisabled();
+    await act(async () => { useBackupStore.getState().updateJob("dl-1", "failed", "test cleanup"); });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Restore this version/ })).toBeEnabled());
+  });
+
   it.each(["cancelled", "failed"] as const)("does not report success when an S3 checkpoint restore is %s", async (status) => {
     api.listCheckpoints.mockResolvedValue([{ ...version, file_exists: false, remote_key: "p/public/v1.sql" }]);
     s3.startS3Download.mockResolvedValue(["dl-1", "/cache/s3-staging/d_v1.sql"]);

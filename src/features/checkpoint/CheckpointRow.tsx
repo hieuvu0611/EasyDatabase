@@ -7,6 +7,7 @@ import type { CheckpointEntry } from "./checkpointTypes";
 interface Props {
   checkpoint: CheckpointEntry;
   canRestore: boolean;
+  restoring?: boolean;
   onRestore: () => void;
   onReveal: () => void;
   onSave: (name: string, note: string) => Promise<void>;
@@ -15,7 +16,7 @@ interface Props {
 
 type Mode = "view" | "edit" | "delete";
 
-export function CheckpointRow({ checkpoint: cp, canRestore, onRestore, onReveal, onSave, onDelete }: Props) {
+export function CheckpointRow({ checkpoint: cp, canRestore, restoring, onRestore, onReveal, onSave, onDelete }: Props) {
   const { t } = useTranslation();
   const [mode, setMode] = useState<Mode>("view");
   const [name, setName] = useState(cp.name);
@@ -24,7 +25,7 @@ export function CheckpointRow({ checkpoint: cp, canRestore, onRestore, onReveal,
   const isRemote = Boolean(cp.remote_key);
   const isAvailable = isRemote || cp.file_exists;
   const remoteLink = cp.remote_bucket ? `s3://${cp.remote_bucket}/${cp.remote_key}` : `s3://${cp.remote_key}`;
-  const restoreReason = !canRestore ? t("restoreReadOnlyHint") : !isAvailable ? t("checkpointFileMissing") : undefined;
+  const restoreReason = !canRestore ? t("restoreReadOnlyHint") : restoring ? t("restoringBackup") : !isAvailable ? t("checkpointFileMissing") : undefined;
 
   const startEdit = () => {
     setName(cp.name);
