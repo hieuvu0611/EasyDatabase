@@ -96,6 +96,78 @@ fn parses_insert() {
 }
 
 #[test]
+fn parses_insert_many_and_array_insert() {
+    let op = parse_mql(
+        r#"db.users.insertMany([{"name": "Alice"}, {"name": "Bob"}], {"ordered": false})"#,
+    )
+    .expect("parse insertMany failed");
+    match op {
+        MqlOp::InsertMany {
+            collection,
+            documents,
+        } => {
+            assert_eq!(collection, "users");
+            assert_eq!(documents.len(), 2);
+            assert_eq!(documents[0].get_str("name").unwrap(), "Alice");
+            assert_eq!(documents[1].get_str("name").unwrap(), "Bob");
+        }
+        _ => panic!("expected InsertMany"),
+    }
+
+    let op_arr = parse_mql(r#"db.getCollection("audit.logs").insert([{"event": "login"}])"#)
+        .expect("parse array insert failed");
+    match op_arr {
+        MqlOp::InsertMany {
+            collection,
+            documents,
+        } => {
+            assert_eq!(collection, "audit.logs");
+            assert_eq!(documents.len(), 1);
+            assert_eq!(documents[0].get_str("event").unwrap(), "login");
+        }
+        _ => panic!("expected InsertMany"),
+    }
+}
+
+#[test]
+fn format_mongo_dump_insert_round_trips_extjson_and_escapes_collection() {
+    use mongodb::bson::{doc, oid::ObjectId, Bson, DateTime as BsonDateTime};
+    let oid = ObjectId::parse_str("507f1f77bcf86cd799439011").unwrap();
+    let dt = BsonDateTime::parse_rfc3339_str("2026-07-09T18:00:00Z").unwrap();
+    let doc =
+        doc! { "_id": oid, "created_at": dt, "i32_val": 5_i32, "i64_val": 5_i64, "name": "Alice" };
+
+    let simple = format_mongo_dump_insert("users", &doc);
+    assert!(simple.starts_with("db.users.insert("));
+    match parse_mql(simple.trim()).expect("simple dump insert must parse") {
+        MqlOp::Insert {
+            collection,
+            document,
+        } => {
+            assert_eq!(collection, "users");
+            assert_eq!(document.get_object_id("_id").unwrap(), oid);
+            assert_eq!(document.get_datetime("created_at").unwrap(), &dt);
+            assert_eq!(document.get("i32_val"), Some(&Bson::Int32(5)));
+            assert_eq!(document.get("i64_val"), Some(&Bson::Int64(5)));
+        }
+        _ => panic!("expected Insert"),
+    }
+
+    let dotted = format_mongo_dump_insert("audit.logs-2026", &doc);
+    assert!(dotted.starts_with(r#"db.getCollection("audit.logs-2026").insert("#));
+    match parse_mql(dotted.trim()).expect("escaped dump insert must parse") {
+        MqlOp::Insert {
+            collection,
+            document,
+        } => {
+            assert_eq!(collection, "audit.logs-2026");
+            assert_eq!(document.get_object_id("_id").unwrap(), oid);
+        }
+        _ => panic!("expected Insert"),
+    }
+}
+
+#[test]
 fn parses_count_documents() {
     let op = parse_mql(r#"db.users.countDocuments({"active": true})"#).expect("parse failed");
     match op {

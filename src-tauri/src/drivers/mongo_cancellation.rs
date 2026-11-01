@@ -101,6 +101,23 @@ async fn run_cancellable_mongo_operation(
                 Some(1),
             ))
         }
+        MqlOp::InsertMany {
+            collection,
+            documents,
+        } => {
+            let result = client
+                .database(database)
+                .collection::<Document>(&collection)
+                .insert_many(documents)
+                .session(session)
+                .await?;
+            let count = result.inserted_ids.len() as u64;
+            Ok(QueryResult::single(
+                "inserted_count",
+                json!(count),
+                Some(count),
+            ))
+        }
         MqlOp::UpdateOne {
             collection,
             filter,

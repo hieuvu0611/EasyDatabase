@@ -29,6 +29,7 @@ import { awaitConsoleRunReceipt, awaitFilterApplied } from "../workspace/receipt
 import { applyPreviewedChanges, proposeRowChanges } from "./agentChangeSets";
 import { useConnectionStore } from "../connection/connectionStore";
 import type {
+  AgentActionTarget,
   AgentChatResponse,
   AgentMode,
   AgentToolCall,
@@ -64,22 +65,26 @@ export interface AgentToolExecutionOutcome {
 
 /**
  * Determines whether a tool call requires explicit user approval under the active AgentMode.
+ * Production targets never allow `full-auto` to bypass approval on writes or mutations.
  */
 export function doesToolRequireApproval(
   toolName: string,
   mode: AgentMode,
-  args?: Record<string, unknown>
+  args?: Record<string, unknown>,
+  environment?: AgentActionTarget["environment"] | null
 ): boolean {
   if (toolName === "use_skill") {
     return false;
   }
-  if (mode === "ask" || mode === "supervised") {
+  const effectiveMode: AgentMode =
+    environment === "production" && mode === "full-auto" ? "auto-safe" : mode;
+  if (effectiveMode === "ask" || effectiveMode === "supervised") {
     return true;
   }
-  if (mode === "full-auto") {
+  if (effectiveMode === "full-auto") {
     return false;
   }
-  // mode === "auto-safe"
+  // effectiveMode === "auto-safe"
   if (toolName === "execute_write_query" || toolName === "apply_row_changes") {
     return true;
   }

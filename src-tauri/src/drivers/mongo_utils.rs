@@ -118,6 +118,10 @@ pub enum MqlOp {
         collection: String,
         document: Document,
     },
+    InsertMany {
+        collection: String,
+        documents: Vec<Document>,
+    },
     CreateCollection {
         collection: String,
     },
@@ -161,6 +165,56 @@ pub enum MqlOp {
 
 fn json_string(value: &str) -> String {
     serde_json::Value::String(value.to_string()).to_string()
+}
+
+fn is_simple_collection_ident(collection: &str) -> bool {
+    !collection.is_empty()
+        && !collection
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
+        && collection
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn bson_to_dump_json(bson: &mongodb::bson::Bson) -> Value {
+    use mongodb::bson::Bson;
+    match bson {
+        Bson::Int32(n) => serde_json::json!({ "$numberInt": n.to_string() }),
+        Bson::Array(arr) => Value::Array(arr.iter().map(bson_to_dump_json).collect()),
+        Bson::Document(doc) => {
+            let mut map = serde_json::Map::new();
+            for (k, v) in doc {
+                map.insert(k.clone(), bson_to_dump_json(v));
+            }
+            Value::Object(map)
+        }
+        Bson::JavaScriptCodeWithScope(cws) => serde_json::json!({
+            "$code": cws.code.clone(),
+            "$scope": bson_to_dump_json(&Bson::Document(cws.scope.clone())),
+        }),
+        other => bson_to_json(other),
+    }
+}
+
+/// Format a logical dump `insert` statement using Extended JSON v2 (`bson_to_dump_json`, preserving
+/// `Int32` via `$numberInt`) and escaping non-identifier collection names via `db.getCollection(...)`.
+#[must_use]
+pub fn format_mongo_dump_insert(collection: &str, doc: &Document) -> String {
+    let mut map = serde_json::Map::new();
+    for (k, v) in doc {
+        map.insert(k.clone(), bson_to_dump_json(v));
+    }
+    let json = serde_json::to_string(&Value::Object(map)).unwrap_or_default();
+    if is_simple_collection_ident(collection) {
+        format!("db.{collection}.insert({json});\n")
+    } else {
+        format!(
+            "db.getCollection({}).insert({json});\n",
+            json_string(collection)
+        )
+    }
 }
 
 /// MQL for renaming a field (`column`) or the whole collection. Names are JSON-escaped so the
@@ -404,10 +458,38 @@ pub fn parse_mql(input: &str) -> Result<MqlOp, AppError> {
             if calls.len() > 1 {
                 return Err(unsupported());
             }
-            let doc = parse_json_doc(&first.args)?;
-            Ok(MqlOp::Insert {
+            let parts = split_top_level_comma(&first.args);
+            let payload = parts.first().map_or("", String::as_str).trim();
+            if first.method == "insert" && payload.starts_with('[') {
+                let documents = parse_json_docs_array(payload)?;
+                if documents.is_empty() {
+                    return Err(AppError::new("insert requires at least one document"));
+                }
+                Ok(MqlOp::InsertMany {
+                    collection,
+                    documents,
+                })
+            } else {
+                let doc = parse_json_doc(payload)?;
+                Ok(MqlOp::Insert {
+                    collection,
+                    document: doc,
+                })
+            }
+        }
+        "insertMany" => {
+            if calls.len() > 1 {
+                return Err(unsupported());
+            }
+            let parts = split_top_level_comma(&first.args);
+            let payload = parts.first().map_or("", String::as_str).trim();
+            let documents = parse_json_docs_array(payload)?;
+            if documents.is_empty() {
+                return Err(AppError::new("insertMany requires at least one document"));
+            }
+            Ok(MqlOp::InsertMany {
                 collection,
-                document: doc,
+                documents,
             })
         }
         "updateOne" | "updateMany" => {

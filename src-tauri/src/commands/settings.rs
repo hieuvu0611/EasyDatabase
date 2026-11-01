@@ -540,7 +540,12 @@ fn save_settings_locked(mut settings: Settings) -> Result<Settings, AppError> {
 /// Write text content to a path chosen by the user via the native save dialog.
 #[tauri::command]
 pub async fn save_to_file(path: String, content: String) -> Result<(), AppError> {
-    fs::write(&path, content).map_err(|e| AppError::new(e.to_string()))
+    let validated = crate::backup_file::validate_user_output_path(&path)?;
+    tokio::task::spawn_blocking(move || {
+        fs::write(&validated, content).map_err(|e| AppError::new(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[cfg(test)]

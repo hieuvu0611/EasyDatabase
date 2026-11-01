@@ -17,8 +17,26 @@ export interface EgressPolicy {
 }
 
 function shortName(name: string): string {
-  const lower = name.trim().toLowerCase();
-  return lower.includes(".") ? (lower.split(".").pop() ?? lower) : lower;
+  const trimmed = name.trim();
+  let lastDot = -1;
+  let quote: string | null = null;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "`" || ch === "'") {
+      quote = ch;
+    } else if (ch === "[") {
+      quote = "]";
+    } else if (ch === ".") {
+      lastDot = i;
+    }
+  }
+  const tail = (lastDot >= 0 ? trimmed.slice(lastDot + 1) : trimmed).trim();
+  return tail
+    .replace(/^["`'[\]]+|["`'[\]]+$/g, "")
+    .trim()
+    .toLowerCase();
 }
 
 export function createEgressPolicy(
@@ -58,8 +76,18 @@ export function filterAllowedTables<T>(
 /** Returns the first blocked table mentioned in `text`, or null. */
 export function findBlockedReference(policy: EgressPolicy, text: string): string | null {
   if (policy.blockedTables.size === 0) return null;
-  for (const word of text.toLowerCase().split(/[^a-z0-9_$]+/)) {
+  const lower = text.toLowerCase();
+  for (const token of lower.split(/[^\p{L}\p{N}_$-]+/u)) {
+    const trimmed = token.replace(/^-+|-+$/g, "");
+    if (trimmed && policy.blockedTables.has(trimmed)) return trimmed;
+  }
+  for (const word of lower.split(/[^\p{L}\p{N}_$]+/u)) {
     if (word && policy.blockedTables.has(word)) return word;
+  }
+  for (const entry of policy.blockedTables) {
+    if (!/^[\p{L}\p{N}_$-]+$/u.test(entry) && lower.includes(entry)) {
+      return entry;
+    }
   }
   return null;
 }
@@ -67,7 +95,12 @@ export function findBlockedReference(policy: EgressPolicy, text: string): string
 /** Replaces mentions of blocked tables (e.g. inside a DB error message) before text goes back to the provider. */
 export function redactBlockedReferences(policy: EgressPolicy, text: string): string {
   if (policy.blockedTables.size === 0) return text;
-  return text.replace(/[A-Za-z0-9_$]+/g, (word) =>
-    policy.blockedTables.has(word.toLowerCase()) ? "[hidden table]" : word
-  );
+  return text.replace(/[\p{L}\p{N}_$]+(?:-[\p{L}\p{N}_$]+)*/gu, (token) => {
+    if (policy.blockedTables.has(token.toLowerCase())) {
+      return "[hidden table]";
+    }
+    return token.replace(/[\p{L}\p{N}_$]+/gu, (word) =>
+      policy.blockedTables.has(word.toLowerCase()) ? "[hidden table]" : word
+    );
+  });
 }

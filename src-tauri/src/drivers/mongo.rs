@@ -741,8 +741,9 @@ pub(crate) fn parse_mongo_insert_statement(stmt: &str) -> Option<(String, String
         return None;
     }
     let call = &calls[0];
-    if call.method == "insert" || call.method == "insertOne" {
-        Some((collection, call.args.clone()))
+    if call.method == "insert" || call.method == "insertOne" || call.method == "insertMany" {
+        let payload = split_top_level_comma(&call.args).into_iter().next()?;
+        Some((collection, payload))
     } else {
         None
     }

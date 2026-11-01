@@ -312,3 +312,46 @@ async fn schema_fails_when_missing_connection_id() {
         .unwrap()
         .contains("Missing conn_id"));
 }
+
+#[test]
+fn blacklist_matches_qualified_unicode_hyphenated_and_quoted_table_names() {
+    let blacklist = vec![
+        "public.secret_audit_tokens".to_string(),
+        "PAYMENTS".to_string(),
+        "khách_hàng".to_string(),
+        "my-table".to_string(),
+    ];
+    assert!(is_table_blacklisted(&blacklist, "secret_audit_tokens"));
+    assert!(is_table_blacklisted(
+        &blacklist,
+        "audit.SECRET_AUDIT_TOKENS"
+    ));
+    assert!(is_table_blacklisted(&blacklist, "public.payments"));
+    assert!(is_table_blacklisted(&blacklist, "KHÁCH_HÀNG"));
+    assert!(is_table_blacklisted(&blacklist, r#"public."my-table""#));
+    assert!(!is_table_blacklisted(&blacklist, "users"));
+
+    assert_eq!(
+        find_blacklisted_reference(
+            &blacklist,
+            "SELECT * FROM public.secret_audit_tokens LIMIT 5"
+        ),
+        Some("secret_audit_tokens".to_string())
+    );
+    assert_eq!(
+        find_blacklisted_reference(&blacklist, "SELECT * FROM khách_hàng"),
+        Some("khách_hàng".to_string())
+    );
+    assert_eq!(
+        find_blacklisted_reference(&blacklist, r#"SELECT * FROM "my-table""#),
+        Some("my-table".to_string())
+    );
+    assert_eq!(
+        find_blacklisted_reference(&blacklist, "SELECT * FROM `my-table`"),
+        Some("my-table".to_string())
+    );
+    assert_eq!(
+        find_blacklisted_reference(&blacklist, "SELECT id, email FROM users"),
+        None
+    );
+}

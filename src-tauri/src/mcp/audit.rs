@@ -73,19 +73,59 @@ pub async fn read_recent(limit: usize) -> Result<Vec<AuditEntry>, AppError> {
     if !path.exists() {
         return Ok(vec![]);
     }
-    tokio::task::spawn_blocking(move || {
-        let content = fs::read_to_string(&path).map_err(|e| AppError::new(e.to_string()))?;
-        let all: Vec<AuditEntry> = content
-            .lines()
+    tokio::task::spawn_blocking(move || read_recent_from_path(&path, limit))
+        .await
+        .map_err(|e| AppError::new(e.to_string()))?
+}
+
+fn read_recent_from_path(
+    path: &std::path::Path,
+    limit: usize,
+) -> Result<Vec<AuditEntry>, AppError> {
+    if limit == 0 || !path.exists() {
+        return Ok(vec![]);
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).map_err(|e| AppError::new(e.to_string()))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| AppError::new(e.to_string()))?
+        .len();
+    if file_len == 0 {
+        return Ok(vec![]);
+    }
+    let mut window = ((limit as u64).saturating_mul(512))
+        .max(64 * 1024)
+        .min(file_len);
+    loop {
+        let drop_first_partial = if file_len > window {
+            file.seek(SeekFrom::End(-(window as i64)))
+                .map_err(|e| AppError::new(e.to_string()))?;
+            true
+        } else {
+            file.seek(SeekFrom::Start(0))
+                .map_err(|e| AppError::new(e.to_string()))?;
+            false
+        };
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)
+            .map_err(|e| AppError::new(e.to_string()))?;
+        let text = String::from_utf8_lossy(&buf);
+        let mut lines = text.lines();
+        if drop_first_partial {
+            let _ = lines.next();
+        }
+        let all: Vec<AuditEntry> = lines
             .filter(|l| !l.trim().is_empty())
             .filter_map(|l| serde_json::from_str(l).ok())
             .collect();
-        let start = all.len().saturating_sub(limit);
-        // Reverse the slice so newest (last-written) entries come first
-        Ok(all[start..].iter().rev().cloned().collect())
-    })
-    .await
-    .map_err(|e| AppError::new(e.to_string()))?
+        if all.len() >= limit || window >= file_len {
+            let start = all.len().saturating_sub(limit);
+            // Reverse the slice so newest (last-written) entries come first
+            return Ok(all[start..].iter().rev().cloned().collect());
+        }
+        window = window.saturating_mul(2).min(file_len);
+    }
 }
 
 /// Return all entries as a RFC 4180-compliant CSV string.
@@ -148,6 +188,32 @@ mod tests {
             );
         }
         assert!(append_to_path(&dir, &entry).is_err());
+        let recent = read_recent_from_path(&path, 1).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].sql, entry.sql);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_recent_expands_seek_window_for_large_audit_files() {
+        let dir =
+            std::env::temp_dir().join(format!("easydatabase-audit-seek-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("audit.jsonl");
+        let padding = "x".repeat(20_000);
+        for i in 0..8 {
+            let entry = AuditEntry {
+                timestamp: format!("2026-11-01T00:00:0{i}Z"),
+                conn_id: format!("conn-{i}"),
+                sql: format!("entry-{i} {padding}"),
+            };
+            append_to_path(&path, &entry).unwrap();
+        }
+        assert!(fs::metadata(&path).unwrap().len() > 128 * 1024);
+        let recent = read_recent_from_path(&path, 5).unwrap();
+        assert_eq!(recent.len(), 5);
+        assert_eq!(recent[0].conn_id, "conn-7");
+        assert_eq!(recent[4].conn_id, "conn-3");
         fs::remove_dir_all(dir).unwrap();
     }
 }

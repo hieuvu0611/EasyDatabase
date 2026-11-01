@@ -346,7 +346,7 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
           ...(wc.error
             ? { status: "error" as const, resultSummary: wc.error, error: wc.error, feedback: wc.error }
             : {
-                status: doesToolRequireApproval(wc.name, ctx.mode, args)
+                status: doesToolRequireApproval(wc.name, ctx.mode, args, ctx.target?.environment)
                   ? ("pending_approval" as const)
                   : ("running" as const),
               }),
@@ -435,6 +435,22 @@ export async function resumeRunIfReady(host: AgentRunHost, threadId: string): Pr
   }));
   if (stopped) finish(host, threadId, { status: "cancelled" });
   else if (claimed) await driveRun(host, threadId);
+}
+
+/**
+ * Grants a fresh step budget (`MAX_TOOL_STEPS`) to a run that paused at `budget_exhausted`
+ * and resumes the loop without requiring a new user message.
+ */
+export async function continueRun(host: AgentRunHost, threadId: string): Promise<void> {
+  let claimed = false;
+  host.set((s) => ({
+    threads: s.threads.map((t) => {
+      if (t.id !== threadId || t.run?.status !== "budget_exhausted") return t;
+      claimed = true;
+      return { ...t, run: { ...t.run, status: "running", stepsUsed: 0, error: null } };
+    }),
+  }));
+  if (claimed) await driveRun(host, threadId);
 }
 
 const CANCELLED_MESSAGE = "Cancelled by the user before it ran.";

@@ -12,6 +12,7 @@ pub(super) async fn tool_run_query(
     let namespace = extract_namespace(&args);
 
     ensure_connection_mcp_allowed(conn_id).await?;
+    ensure_query_not_blacklisted(sql).await?;
 
     let is_read = state
         .driver(conn_id)
@@ -48,6 +49,7 @@ pub(super) async fn tool_mongo_query(args: Value, state: &AppState) -> Result<St
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
     let namespace = extract_namespace(&args);
     check_query_permission(conn_id).await?;
+    ensure_table_not_blacklisted(collection).await?;
 
     let filter_json = args
         .get("filter_json")
@@ -89,6 +91,7 @@ pub(super) async fn tool_mongo_count(args: Value, state: &AppState) -> Result<St
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
     let namespace = extract_namespace(&args);
     check_query_permission(conn_id).await?;
+    ensure_table_not_blacklisted(collection).await?;
 
     let filter_json = args
         .get("filter_json")
@@ -119,6 +122,7 @@ pub(super) async fn tool_insert_row(
 
     ensure_approved(approved_driver)?;
     check_write_permission(state, conn_id).await?;
+    ensure_table_not_blacklisted(table).await?;
     let driver = request_driver(state, conn_id, approved_driver)?;
 
     let input = InsertRowInput {
@@ -150,6 +154,7 @@ pub(super) async fn tool_update_row(
 
     ensure_approved(approved_driver)?;
     check_write_permission(state, conn_id).await?;
+    ensure_table_not_blacklisted(table).await?;
     let driver = request_driver(state, conn_id, approved_driver)?;
 
     let input = UpdateRowInput {
@@ -181,6 +186,7 @@ pub(super) async fn tool_delete_row(
 
     ensure_approved(approved_driver)?;
     check_write_permission(state, conn_id).await?;
+    ensure_table_not_blacklisted(table).await?;
     let driver = request_driver(state, conn_id, approved_driver)?;
 
     let input = DeleteRowInput {
@@ -227,6 +233,7 @@ pub(super) async fn tool_apply_batch_edits(
 
     ensure_approved(approved_driver)?;
     check_write_permission(state, conn_id).await?;
+    ensure_table_not_blacklisted(table).await?;
     let driver = request_driver(state, conn_id, approved_driver)?;
 
     let input = BatchEditInput {
@@ -260,6 +267,7 @@ pub(super) async fn tool_mongo_insert_document(
 
     ensure_approved(approved_driver)?;
     check_write_permission(state, conn_id).await?;
+    ensure_table_not_blacklisted(collection).await?;
     let driver = request_driver(state, conn_id, approved_driver)?;
 
     let input = InsertDocumentInput {
@@ -293,6 +301,7 @@ pub(super) async fn tool_mongo_update_documents(
 
     ensure_approved(approved_driver)?;
     check_write_permission(state, conn_id).await?;
+    ensure_table_not_blacklisted(collection).await?;
     let driver = request_driver(state, conn_id, approved_driver)?;
 
     let input = UpdateDocumentInput {
@@ -324,6 +333,7 @@ pub(super) async fn tool_mongo_delete_documents(
 
     ensure_approved(approved_driver)?;
     check_write_permission(state, conn_id).await?;
+    ensure_table_not_blacklisted(collection).await?;
     let driver = request_driver(state, conn_id, approved_driver)?;
 
     let input = DeleteDocumentInput {
@@ -368,6 +378,8 @@ pub(super) async fn tool_mongo_aggregate(
 
     ensure_connection_mcp_allowed(conn_id).await?;
     check_query_permission(conn_id).await?;
+    ensure_table_not_blacklisted(collection).await?;
+    ensure_query_not_blacklisted(pipeline_json).await?;
     if pipeline_has_write_stage(pipeline_json) {
         ensure_approved(approved_driver)?;
         check_write_permission(state, conn_id).await?;
@@ -411,6 +423,7 @@ pub(super) async fn tool_mongo_replace_document(
 
     ensure_approved(approved_driver)?;
     check_write_permission(state, conn_id).await?;
+    ensure_table_not_blacklisted(collection).await?;
     let driver = request_driver(state, conn_id, approved_driver)?;
 
     let input = ReplaceDocumentInput {
@@ -456,6 +469,7 @@ pub(super) async fn tool_redis_command(
     let namespace = extract_namespace(&args);
 
     ensure_connection_mcp_allowed(conn_id).await?;
+    ensure_query_not_blacklisted(command).await?;
 
     let is_read = crate::drivers::is_read_only_redis_command(command);
     if is_read {
@@ -496,6 +510,7 @@ pub(super) async fn tool_explain_query(
 
     ensure_connection_mcp_allowed(conn_id).await?;
     check_query_permission(conn_id).await?;
+    ensure_query_not_blacklisted(sql).await?;
 
     let driver = request_driver(state, conn_id, approved_driver)?;
     let plan = crate::agent_actions::explain::plan_explain(driver.as_ref(), sql, analyze)
@@ -619,8 +634,11 @@ pub(super) async fn tool_compare_schemas(args: Value, state: &AppState) -> Resul
         ));
     }
 
-    let source_schema = source.describe_schema().await.map_err(|e| e.0)?;
-    let target_schema = target.describe_schema().await.map_err(|e| e.0)?;
+    let blacklist = load_table_blacklist().await;
+    let mut source_schema = source.describe_schema().await.map_err(|e| e.0)?;
+    let mut target_schema = target.describe_schema().await.map_err(|e| e.0)?;
+    source_schema.retain(|t| !is_table_blacklisted(&blacklist, &t.table_name));
+    target_schema.retain(|t| !is_table_blacklisted(&blacklist, &t.table_name));
 
     let diff = crate::compare::schema::compare_schemas(
         source_schema,

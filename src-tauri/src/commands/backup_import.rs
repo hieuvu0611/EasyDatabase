@@ -65,13 +65,9 @@ pub async fn create_database_backup(
     namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    let validated = crate::backup_file::validate_user_output_path(&output_path)?;
     let driver = state.driver(&conn_id)?;
-    crate::backup_file::write_backup(
-        driver.as_ref(),
-        namespace.as_deref(),
-        std::path::Path::new(&output_path),
-    )
-    .await?;
+    crate::backup_file::write_backup(driver.as_ref(), namespace.as_deref(), &validated).await?;
     Ok(())
 }
 
@@ -99,6 +95,7 @@ pub fn start_database_backup(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
+    let validated = crate::backup_file::validate_user_output_path(&output_path)?;
     let backup_id = uuid::Uuid::new_v4().to_string();
     let driver = state.driver(&conn_id)?;
     let app_handle_clone = app_handle.clone();
@@ -125,7 +122,7 @@ pub fn start_database_backup(
         let result = crate::backup_file::write_backup_cancellable(
             driver.as_ref(),
             db_name.as_deref(),
-            std::path::Path::new(&output_path),
+            &validated,
             &cancel,
         )
         .await;
