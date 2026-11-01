@@ -33,6 +33,14 @@ pub struct MysqlDriver {
 
 #[async_trait]
 impl Driver for MysqlDriver {
+    fn current_namespace(&self) -> Option<String> {
+        self.effective_database(None)
+    }
+
+    fn supports_mcp_write_approval(&self) -> bool {
+        self.current_namespace().is_some()
+    }
+
     fn supports_query_cancellation(&self, _sql: &str, _read_only: bool) -> bool {
         true
     }
@@ -43,7 +51,7 @@ impl Driver for MysqlDriver {
 
     async fn run_cancellable_query_in(
         &self,
-        _namespace: Option<&str>,
+        namespace: Option<&str>,
         sql: &str,
         read_only: bool,
         mut cancel: tokio::sync::watch::Receiver<bool>,
@@ -54,12 +62,17 @@ impl Driver for MysqlDriver {
         }
         let statements = split_sql_statements(sql);
         if statements.is_empty() {
-            return self.run_statements_checked(sql, read_only).await;
+            return self
+                .run_statements_checked_in(namespace, sql, read_only)
+                .await;
         }
         let mut conn = tokio::select! {
             result = self.pool.acquire() => result?,
             _ = cancel.changed() => return Err(AppError::new("Query stopped before execution.")),
         };
+        if let Some(db) = self.effective_database(namespace) {
+            select_schema_on_connection(&mut conn, &db).await?;
+        }
         if !read_only {
             return run_statements(&mut conn, statements, Some(cancel)).await;
         }
@@ -108,8 +121,9 @@ impl Driver for MysqlDriver {
         if trimmed.is_empty() {
             return Err(AppError::new("Database name cannot be empty"));
         }
-        let sql = format!("USE {}", quote_ident(trimmed));
-        sqlx::raw_sql(&sql).execute(&self.pool).await?;
+        let mut conn = self.pool.acquire().await?;
+        select_schema_on_connection(&mut conn, trimmed).await?;
+        self.set_active_database(trimmed);
         Ok(())
     }
 
@@ -120,10 +134,8 @@ impl Driver for MysqlDriver {
         batch_size: usize,
         tx: &ChunkSender,
     ) -> Result<u64, AppError> {
-        let sql = match namespace {
-            Some(db) => format!("SELECT * FROM {}.{}", quote_ident(db), quote_ident(table)),
-            None => format!("SELECT * FROM {}", quote_ident(table)),
-        };
+        let qualified = self.qualified_table_in(table, namespace);
+        let sql = format!("SELECT * FROM {qualified}");
         // A dedicated connection outside the pool: the per-query timeout can be lifted
         // for long exports without leaking into pooled connections, and dropping it on
         // cancel closes the socket (server aborts) instead of draining unread rows.
@@ -168,28 +180,19 @@ impl Driver for MysqlDriver {
     }
 
     async fn count_rows(&self, table: &str) -> Result<u64, AppError> {
-        let (table_clean, db_name) = if let Some((db, t)) = table.split_once('.') {
-            (t.trim_matches('`'), Some(db.trim_matches('`')))
-        } else {
-            (table.trim_matches('`'), None)
-        };
+        self.count_rows_in(None, table).await
+    }
 
-        let est_row = if let Some(db) = db_name {
-            sqlx::query(
-                "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-            )
-            .bind(db)
-            .bind(table_clean)
-            .fetch_one(&self.pool)
-            .await
-        } else {
-            sqlx::query(
-                "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
-            )
-            .bind(table_clean)
-            .fetch_one(&self.pool)
-            .await
-        };
+    async fn count_rows_in(&self, namespace: Option<&str>, table: &str) -> Result<u64, AppError> {
+        let (db_name, table_clean) = self.resolve_table_in(table, namespace);
+
+        let est_row = sqlx::query(
+            "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = COALESCE(?, DATABASE()) AND TABLE_NAME = ?",
+        )
+        .bind(db_name.as_deref())
+        .bind(table_clean)
+        .fetch_one(&self.pool)
+        .await;
 
         if let Ok(row) = est_row {
             if let Ok(Some(rows)) = row_opt_u64(&row, 0) {
@@ -199,7 +202,7 @@ impl Driver for MysqlDriver {
             }
         }
 
-        let table_quoted = quote_table_ref(table);
+        let table_quoted = self.qualified_table_in(table, namespace);
         let row = sqlx::query(&format!("SELECT COUNT(*) FROM {table_quoted}"))
             .fetch_one(&self.pool)
             .await?;
@@ -226,7 +229,15 @@ impl Driver for MysqlDriver {
     }
 
     async fn list_tables(&self) -> Result<Vec<TableInfo>, AppError> {
-        let rows = sqlx::query("SHOW TABLES").fetch_all(&self.pool).await?;
+        self.list_tables_in(None).await
+    }
+
+    async fn list_tables_in(&self, namespace: Option<&str>) -> Result<Vec<TableInfo>, AppError> {
+        let sql = match self.effective_database(namespace) {
+            Some(db) => format!("SHOW TABLES FROM {}", quote_ident(&db)),
+            None => "SHOW TABLES".to_string(),
+        };
+        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
         rows.into_iter()
             .map(|row| {
                 Ok(TableInfo {
@@ -238,15 +249,17 @@ impl Driver for MysqlDriver {
 
     async fn list_catalog(&self) -> Result<Vec<CatalogEntry>, AppError> {
         // Flat namespace: the Explorer shows MySQL tables of the connected DB only.
+        let effective_db = self.effective_database(None);
         let rows = sqlx::query(
             "SELECT t.table_name, t.table_type, c.column_name \
              FROM information_schema.tables t \
              LEFT JOIN information_schema.columns c \
                ON c.table_schema = t.table_schema AND c.table_name = t.table_name \
-             WHERE t.table_schema = DATABASE() \
+             WHERE t.table_schema = COALESCE(?, DATABASE()) \
              ORDER BY t.table_name, c.ordinal_position \
              LIMIT ?",
         )
+        .bind(effective_db.as_deref())
         .bind(CATALOG_ROW_LIMIT)
         .fetch_all(&self.pool)
         .await?;
@@ -265,8 +278,7 @@ impl Driver for MysqlDriver {
     }
 
     async fn describe_table(&self, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
-        let mut conn = self.pool.acquire().await?;
-        describe_table_on_connection(&mut conn, table).await
+        self.describe_table_in(None, table).await
     }
 
     async fn describe_table_in(
@@ -274,20 +286,30 @@ impl Driver for MysqlDriver {
         namespace: Option<&str>,
         table: &str,
     ) -> Result<Vec<ColumnInfo>, AppError> {
+        let (db, table_clean) = self.resolve_table_in(table, namespace);
         let mut conn = self.pool.acquire().await?;
-        describe_table_on_connection_in(&mut conn, namespace, table).await
+        describe_table_on_connection_in(&mut conn, db.as_deref(), table_clean).await
     }
 
     async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
+        self.describe_schema_in(None).await
+    }
+
+    async fn describe_schema_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<Vec<TableSchemaInfo>, AppError> {
+        let effective_db = self.effective_database(namespace);
         let rows = sqlx::query(
             "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE, c.COLUMN_KEY \
              FROM information_schema.COLUMNS c \
              JOIN information_schema.TABLES t \
                ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME \
-             WHERE c.TABLE_SCHEMA = DATABASE() \
+             WHERE c.TABLE_SCHEMA = COALESCE(?, DATABASE()) \
                AND t.TABLE_TYPE = 'BASE TABLE' \
              ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION",
         )
+        .bind(effective_db.as_deref())
         .fetch_all(&self.pool)
         .await?;
 
@@ -309,12 +331,14 @@ impl Driver for MysqlDriver {
 
         // `EXPRESSION` (functional key parts) exists only on MySQL 8.0.13+; fall back without it.
         let idx_rows = match sqlx::query(&mysql_index_query("CONCAT('(', s.EXPRESSION, ')')"))
+            .bind(effective_db.as_deref())
             .fetch_all(&self.pool)
             .await
         {
             Ok(rows) => rows,
             Err(_) => {
                 sqlx::query(&mysql_index_query("'(expression)'"))
+                    .bind(effective_db.as_deref())
                     .fetch_all(&self.pool)
                     .await?
             }
@@ -337,7 +361,7 @@ impl Driver for MysqlDriver {
             });
         }
 
-        let mut fk_map = self.list_all_foreign_keys().await?;
+        let mut fk_map = self.list_all_foreign_keys_in(namespace).await?;
 
         Ok(map
             .into_iter()
@@ -403,14 +427,24 @@ impl Driver for MysqlDriver {
     }
 
     async fn list_indexes(&self, table: &str) -> Result<Vec<IndexInfo>, AppError> {
+        self.list_indexes_in(None, table).await
+    }
+
+    async fn list_indexes_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<IndexInfo>, AppError> {
+        let (db, table_clean) = self.resolve_table_in(table, namespace);
         let rows = sqlx::query(
             "SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ', '), \
              MIN(NON_UNIQUE) \
              FROM information_schema.STATISTICS \
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
+             WHERE TABLE_SCHEMA = COALESCE(?, DATABASE()) AND TABLE_NAME = ? \
              GROUP BY INDEX_NAME",
         )
-        .bind(table)
+        .bind(db.as_deref())
+        .bind(table_clean)
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
@@ -434,6 +468,15 @@ impl Driver for MysqlDriver {
     }
 
     async fn list_foreign_keys(&self, table: &str) -> Result<Vec<ForeignKeyInfo>, AppError> {
+        self.list_foreign_keys_in(None, table).await
+    }
+
+    async fn list_foreign_keys_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ForeignKeyInfo>, AppError> {
+        let (db, table_clean) = self.resolve_table_in(table, namespace);
         let rows = sqlx::query(
             "SELECT
                 kcu.CONSTRAINT_NAME,
@@ -447,10 +490,11 @@ impl Driver for MysqlDriver {
                ON rc.CONSTRAINT_SCHEMA = kcu.TABLE_SCHEMA
               AND rc.TABLE_NAME = kcu.TABLE_NAME
               AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-             WHERE kcu.TABLE_SCHEMA = DATABASE() AND kcu.TABLE_NAME = ? AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+             WHERE kcu.TABLE_SCHEMA = COALESCE(?, DATABASE()) AND kcu.TABLE_NAME = ? AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
              GROUP BY kcu.CONSTRAINT_NAME, kcu.REFERENCED_TABLE_NAME, rc.UPDATE_RULE, rc.DELETE_RULE",
         )
-        .bind(table)
+        .bind(db.as_deref())
+        .bind(table_clean)
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
@@ -470,6 +514,14 @@ impl Driver for MysqlDriver {
     async fn list_all_foreign_keys(
         &self,
     ) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, AppError> {
+        self.list_all_foreign_keys_in(None).await
+    }
+
+    async fn list_all_foreign_keys_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, AppError> {
+        let effective_db = self.effective_database(namespace);
         let rows = sqlx::query(
             "SELECT
                 kcu.TABLE_NAME,
@@ -484,9 +536,10 @@ impl Driver for MysqlDriver {
                ON rc.CONSTRAINT_SCHEMA = kcu.TABLE_SCHEMA
               AND rc.TABLE_NAME = kcu.TABLE_NAME
               AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-             WHERE kcu.TABLE_SCHEMA = DATABASE() AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+             WHERE kcu.TABLE_SCHEMA = COALESCE(?, DATABASE()) AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
              GROUP BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.REFERENCED_TABLE_NAME, rc.UPDATE_RULE, rc.DELETE_RULE",
         )
+        .bind(effective_db.as_deref())
         .fetch_all(&self.pool)
         .await?;
 
@@ -515,20 +568,59 @@ impl Driver for MysqlDriver {
         }
     }
 
+    async fn fetch_rows_by_pk(
+        &self,
+        table: &str,
+        pk_column: &str,
+        pk_values: &[Value],
+    ) -> Result<QueryResult, AppError> {
+        self.fetch_rows_by_pk_in(None, table, pk_column, pk_values)
+            .await
+    }
+
+    async fn fetch_rows_by_pk_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        pk_column: &str,
+        pk_values: &[Value],
+    ) -> Result<QueryResult, AppError> {
+        crate::drivers::row_identity::validate_single_primary_key(
+            table,
+            &self.describe_table_in(namespace, table).await?,
+            [pk_column],
+        )?;
+        let sql = crate::drivers::render_select_from(
+            &crate::drivers::sql_render::MysqlRenderer,
+            &self.qualified_table_in(table, namespace),
+            pk_column,
+            pk_values,
+        );
+        self.run_read_only_query_in(namespace, &sql).await
+    }
+
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError> {
-        self.run_statements_checked(sql, false).await
+        self.run_query_in(None, sql).await
+    }
+
+    async fn run_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_statements_checked_in(namespace, sql, false).await
     }
 
     async fn run_read_only_query(&self, sql: &str) -> Result<QueryResult, AppError> {
-        self.run_statements_checked(sql, true).await
+        self.run_read_only_query_in(None, sql).await
     }
 
     async fn run_read_only_query_in(
         &self,
-        _namespace: Option<&str>,
+        namespace: Option<&str>,
         sql: &str,
     ) -> Result<QueryResult, AppError> {
-        self.run_statements_checked(sql, true).await
+        self.run_statements_checked_in(namespace, sql, true).await
     }
 
     async fn insert_row(
@@ -577,7 +669,11 @@ impl Driver for MysqlDriver {
     }
 
     async fn generate_logical_dump(&self) -> Result<String, AppError> {
-        self.driver_generate_logical_dump().await
+        self.generate_logical_dump_in(None).await
+    }
+
+    async fn generate_logical_dump_in(&self, namespace: Option<&str>) -> Result<String, AppError> {
+        self.driver_generate_logical_dump_in(namespace).await
     }
 
     async fn backup_to_path(&self, output_path: &std::path::Path) -> Result<(), AppError> {

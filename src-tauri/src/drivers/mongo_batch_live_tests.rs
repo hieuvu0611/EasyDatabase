@@ -187,6 +187,7 @@ async fn live_mongo_standalone_optimistic_lock_and_partial_failure() {
                     pk_value: json!(1),
                     values: u1_vals.clone(),
                     expected: u1_exp.clone(),
+                    ..Default::default()
                 },
                 UpdateRowInput {
                     table: coll_name.into(),
@@ -195,6 +196,7 @@ async fn live_mongo_standalone_optimistic_lock_and_partial_failure() {
                     pk_value: json!(2),
                     values: u2_vals,
                     expected: u2_exp,
+                    ..Default::default()
                 },
             ],
             inserts: vec![],
@@ -225,6 +227,7 @@ async fn live_mongo_standalone_optimistic_lock_and_partial_failure() {
                 pk_value: json!(1),
                 values: u1_vals,
                 expected: u1_exp,
+                ..Default::default()
             }],
             inserts: vec![InsertRowInput {
                 table: coll_name.into(),
@@ -294,6 +297,7 @@ async fn live_mongo_replset_transaction_rollback_and_change_set() {
                 pk_value: json!({ "$oid": oid1.to_hex() }),
                 values: u1_vals.clone(),
                 expected: u1_exp.clone(),
+                ..Default::default()
             }],
             inserts: vec![InsertRowInput {
                 table: coll_name.into(),
@@ -329,6 +333,7 @@ async fn live_mongo_replset_transaction_rollback_and_change_set() {
                     pk_value: json!({ "$oid": oid1.to_hex() }),
                     values: u1_vals,
                     expected: u1_exp,
+                    ..Default::default()
                 },
                 UpdateRowInput {
                     table: coll_name.into(),
@@ -337,6 +342,7 @@ async fn live_mongo_replset_transaction_rollback_and_change_set() {
                     pk_value: json!({ "$oid": oid2.to_hex() }),
                     values: u2_vals,
                     expected: u2_exp,
+                    ..Default::default()
                 },
             ],
             inserts: vec![],

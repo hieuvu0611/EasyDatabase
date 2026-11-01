@@ -6,14 +6,13 @@ impl MysqlDriver {
         &self,
         input: crate::model::InsertRowInput,
     ) -> Result<QueryResult, AppError> {
-        let table = &input.table;
         let values = &input.values;
 
         if values.is_empty() {
             return Err(AppError::new("insert_row requires at least one value"));
         }
 
-        let table_quoted = format!("`{}`", table.replace('`', "``"));
+        let table_quoted = self.qualified_table_in(&input.table, input.namespace.as_deref());
         let columns: Vec<String> = values.keys().cloned().collect();
         let column_list = columns
             .iter()
@@ -49,33 +48,36 @@ impl MysqlDriver {
         &self,
         input: crate::model::UpdateRowInput,
     ) -> Result<QueryResult, AppError> {
+        let pk_pairs = input.pk_pairs()?;
+        let (db, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let mut conn = self.pool.acquire().await?;
-        crate::drivers::row_identity::validate_single_primary_key(
+        crate::drivers::row_identity::validate_primary_key_rows(
             &input.table,
-            &describe_table_on_connection(&mut conn, &input.table).await?,
-            [&input.pk_column],
+            &describe_table_on_connection_in(&mut conn, db.as_deref(), table_clean).await?,
+            [pk_pairs.iter().map(|(col, _)| *col)],
         )?;
-        let table = &input.table;
-        let pk_column = &input.pk_column;
-        let pk_value = &input.pk_value;
         let values = &input.values;
 
         if values.is_empty() {
             return Err(AppError::new("update_row requires at least one value"));
         }
 
-        let table_quoted = format!("`{}`", table.replace('`', "``"));
-        let pk_column_quoted = format!("`{}`", pk_column.replace('`', "``"));
-
+        let table_quoted = self.qualified_table_in(&input.table, input.namespace.as_deref());
         let set_clauses: Vec<String> = values
             .keys()
             .map(|col| format!("`{}` = ?", col.replace('`', "``")))
             .collect();
         let set_list = set_clauses.join(", ");
+        let where_clauses: Vec<String> = pk_pairs
+            .iter()
+            .map(|(col, _)| format!("`{}` = ?", col.replace('`', "``")))
+            .collect();
 
         let sql = format!(
-            "UPDATE {} SET {} WHERE {} = ?",
-            table_quoted, set_list, pk_column_quoted
+            "UPDATE {} SET {} WHERE {}",
+            table_quoted,
+            set_list,
+            where_clauses.join(" AND ")
         );
 
         let mut query = sqlx::query(&sql);
@@ -84,7 +86,9 @@ impl MysqlDriver {
                 query = bind_mysql_value(query, val);
             }
         }
-        query = bind_mysql_value(query, pk_value);
+        for (_, pk_val) in &pk_pairs {
+            query = bind_mysql_value(query, pk_val);
+        }
 
         let result = query.execute(&mut *conn).await?;
 
@@ -101,25 +105,30 @@ impl MysqlDriver {
         &self,
         input: crate::model::DeleteRowInput,
     ) -> Result<QueryResult, AppError> {
+        let pk_pairs = input.pk_pairs()?;
+        let (db, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let mut conn = self.pool.acquire().await?;
-        crate::drivers::row_identity::validate_single_primary_key(
+        crate::drivers::row_identity::validate_primary_key_rows(
             &input.table,
-            &describe_table_on_connection(&mut conn, &input.table).await?,
-            [&input.pk_column],
+            &describe_table_on_connection_in(&mut conn, db.as_deref(), table_clean).await?,
+            [pk_pairs.iter().map(|(col, _)| *col)],
         )?;
-        let table = &input.table;
-        let pk_column = &input.pk_column;
-        let pk_value = &input.pk_value;
 
-        let table_quoted = format!("`{}`", table.replace('`', "``"));
-        let pk_column_quoted = format!("`{}`", pk_column.replace('`', "``"));
+        let table_quoted = self.qualified_table_in(&input.table, input.namespace.as_deref());
+        let where_clauses: Vec<String> = pk_pairs
+            .iter()
+            .map(|(col, _)| format!("`{}` = ?", col.replace('`', "``")))
+            .collect();
         let sql = format!(
-            "DELETE FROM {} WHERE {} = ?",
-            table_quoted, pk_column_quoted
+            "DELETE FROM {} WHERE {}",
+            table_quoted,
+            where_clauses.join(" AND ")
         );
 
         let mut query = sqlx::query(&sql);
-        query = bind_mysql_value(query, pk_value);
+        for (_, pk_val) in &pk_pairs {
+            query = bind_mysql_value(query, pk_val);
+        }
 
         let result = query.execute(&mut *conn).await?;
 
@@ -136,40 +145,60 @@ impl MysqlDriver {
         &self,
         input: BatchEditInput,
     ) -> Result<QueryResult, AppError> {
+        let (db, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let mut tx = self.pool.begin().await?;
         if !input.updates.is_empty() || !input.deletes.is_empty() {
-            crate::drivers::row_identity::validate_single_primary_key(
+            let mut key_rows = Vec::with_capacity(input.updates.len() + input.deletes.len());
+            for upd in &input.updates {
+                key_rows.push(
+                    upd.pk_pairs()?
+                        .into_iter()
+                        .map(|(col, _)| col)
+                        .collect::<Vec<_>>(),
+                );
+            }
+            for del in &input.deletes {
+                key_rows.push(
+                    del.pk_pairs()?
+                        .into_iter()
+                        .map(|(col, _)| col)
+                        .collect::<Vec<_>>(),
+                );
+            }
+            crate::drivers::row_identity::validate_primary_key_rows(
                 &input.table,
-                &describe_table_on_connection(&mut tx, &input.table).await?,
-                input
-                    .updates
-                    .iter()
-                    .map(|row| &row.pk_column)
-                    .chain(input.deletes.iter().map(|row| &row.pk_column)),
+                &describe_table_on_connection_in(&mut tx, db.as_deref(), table_clean).await?,
+                key_rows,
             )?;
         }
         let mut total_affected = 0;
 
-        let table_quoted = format!("`{}`", input.table.replace('`', "``"));
+        let table_quoted = self.qualified_table_in(&input.table, input.namespace.as_deref());
 
         for upd in input.updates {
             if upd.values.is_empty() {
                 continue;
             }
-            let pk_column_quoted = format!("`{}`", upd.pk_column.replace('`', "``"));
+            let pk_pairs = upd.pk_pairs()?;
             let set_clauses: Vec<String> = upd
                 .values
                 .keys()
                 .map(|col| format!("`{}` = ?", col.replace('`', "``")))
                 .collect();
             let set_list = set_clauses.join(", ");
+            let where_clauses: Vec<String> = pk_pairs
+                .iter()
+                .map(|(col, _)| format!("`{}` = ?", col.replace('`', "``")))
+                .collect();
             let expected_cols: Vec<&str> = upd.expected.keys().map(String::as_str).collect();
-            let sql = format!(
-                "UPDATE {} SET {} WHERE {} = ?{}",
-                table_quoted,
-                set_list,
-                pk_column_quoted,
+            let where_sql = format!(
+                "{}{}",
+                where_clauses.join(" AND "),
                 expected_predicates(&expected_cols)
+            );
+            let sql = format!(
+                "UPDATE {} SET {} WHERE {}",
+                table_quoted, set_list, where_sql
             );
             let mut query = sqlx::query(&sql);
             for col in upd.values.keys() {
@@ -177,17 +206,32 @@ impl MysqlDriver {
                     query = bind_mysql_value(query, val);
                 }
             }
-            query = bind_mysql_value(query, &upd.pk_value);
+            for (_, pk_val) in &pk_pairs {
+                query = bind_mysql_value(query, pk_val);
+            }
             for val in upd.expected.values() {
                 query = bind_mysql_value(query, val);
             }
             let r = query.execute(&mut *tx).await?;
             if !upd.expected.is_empty() && r.rows_affected() != 1 {
-                // Dropping `tx` rolls the whole batch back.
-                return Err(AppError::new(format!(
-                    "Row {} changed since the preview; no changes were applied.",
-                    upd.pk_value
-                )));
+                // MySQL returns rows_affected == 0 when SET values equal existing column values.
+                // Verify whether the row still exists with its expected values before failing.
+                let check_sql =
+                    format!("SELECT 1 FROM {} WHERE {} LIMIT 1", table_quoted, where_sql);
+                let mut check_query = sqlx::query(&check_sql);
+                for (_, pk_val) in &pk_pairs {
+                    check_query = bind_mysql_value(check_query, pk_val);
+                }
+                for val in upd.expected.values() {
+                    check_query = bind_mysql_value(check_query, val);
+                }
+                if check_query.fetch_optional(&mut *tx).await?.is_none() {
+                    // Dropping `tx` rolls the whole batch back.
+                    return Err(AppError::new(format!(
+                        "Row {} changed since the preview; no changes were applied.",
+                        upd.pk_display()
+                    )));
+                }
             }
             total_affected += r.rows_affected();
         }
@@ -218,13 +262,20 @@ impl MysqlDriver {
         }
 
         for del in input.deletes {
-            let pk_column_quoted = format!("`{}`", del.pk_column.replace('`', "``"));
+            let pk_pairs = del.pk_pairs()?;
+            let where_clauses: Vec<String> = pk_pairs
+                .iter()
+                .map(|(col, _)| format!("`{}` = ?", col.replace('`', "``")))
+                .collect();
             let sql = format!(
-                "DELETE FROM {} WHERE {} = ?",
-                table_quoted, pk_column_quoted
+                "DELETE FROM {} WHERE {}",
+                table_quoted,
+                where_clauses.join(" AND ")
             );
             let mut query = sqlx::query(&sql);
-            query = bind_mysql_value(query, &del.pk_value);
+            for (_, pk_val) in &pk_pairs {
+                query = bind_mysql_value(query, pk_val);
+            }
             let r = query.execute(&mut *tx).await?;
             total_affected += r.rows_affected();
         }
@@ -261,10 +312,7 @@ impl MysqlDriver {
             return Ok(());
         }
 
-        let table_quoted = match namespace {
-            Some(db) => format!("{}.{}", quote_ident(db), quote_ident(table)),
-            None => quote_ident(table),
-        };
+        let table_quoted = self.qualified_table_in(table, namespace);
         let col_list = columns
             .iter()
             .map(|c| format!("`{}`", c.replace('`', "``")))
@@ -332,9 +380,13 @@ impl MysqlDriver {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn driver_generate_logical_dump(&self) -> Result<String, AppError> {
+    pub(super) async fn driver_generate_logical_dump_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<String, AppError> {
         let mut buf = Vec::new();
-        self.write_logical_dump_to_writer(&mut buf).await?;
+        self.write_logical_dump_to_writer_in(namespace, &mut buf)
+            .await?;
         String::from_utf8(buf).map_err(|e| AppError::new(e.to_string()))
     }
 
@@ -351,7 +403,7 @@ impl MysqlDriver {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn driver_backup_to_path_cancellable_in(
         &self,
-        _namespace: Option<&str>,
+        namespace: Option<&str>,
         output_path: &std::path::Path,
         cancellation: &crate::backup_cancellation::BackupCancellation,
     ) -> Result<(), AppError> {
@@ -362,7 +414,8 @@ impl MysqlDriver {
             tokio::io::BufWriter::new(file),
             cancellation,
         );
-        self.write_logical_dump_to_writer(&mut writer).await?;
+        self.write_logical_dump_to_writer_in(namespace, &mut writer)
+            .await?;
         tokio::io::AsyncWriteExt::flush(&mut writer)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
@@ -382,6 +435,9 @@ impl MysqlDriver {
         }
 
         let mut conn = self.pool.acquire().await?;
+        if let Some(db) = self.effective_database(None) {
+            select_schema_on_connection(&mut conn, &db).await?;
+        }
         let mut outcome = ScriptOutcome::default();
 
         if !continue_on_error {
@@ -432,8 +488,8 @@ impl MysqlDriver {
             return Ok(outcome.cancelled());
         }
         let mut conn = self.script_connection().await?;
-        if let Some(database) = namespace.filter(|value| !value.trim().is_empty()) {
-            select_schema_on_connection(&mut conn, database).await?;
+        if let Some(database) = self.effective_database(namespace) {
+            select_schema_on_connection(&mut conn, &database).await?;
         }
         let total = statements.len();
         for (i, stmt) in statements.iter().enumerate() {

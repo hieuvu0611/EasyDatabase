@@ -146,8 +146,31 @@ pub(super) async fn tool_update_row(
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
     let namespace = extract_namespace(&args);
-    let pk_column = args["pk_column"].as_str().ok_or("Missing pk_column")?;
-    let pk_value = args.get("pk_value").cloned().ok_or("Missing pk_value")?;
+    let pk_columns: Vec<String> = args
+        .get("pk_columns")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|e| format!("Invalid pk_columns array: {e}"))?
+        .unwrap_or_default();
+    let pk_values: Vec<Value> = args
+        .get("pk_values")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|e| format!("Invalid pk_values array: {e}"))?
+        .unwrap_or_default();
+    let (pk_column, pk_value) = if pk_columns.is_empty() && pk_values.is_empty() {
+        let col = args["pk_column"]
+            .as_str()
+            .ok_or("Missing pk_column")?
+            .to_string();
+        let val = args.get("pk_value").cloned().ok_or("Missing pk_value")?;
+        (col, val)
+    } else {
+        (
+            args["pk_column"].as_str().unwrap_or_default().to_string(),
+            args.get("pk_value").cloned().unwrap_or(Value::Null),
+        )
+    };
     let values_obj = args.get("values").ok_or("Missing values object")?;
     let values = serde_json::from_value(values_obj.clone())
         .map_err(|e| format!("Invalid values object: {e}"))?;
@@ -160,8 +183,10 @@ pub(super) async fn tool_update_row(
     let input = UpdateRowInput {
         table: table.to_string(),
         namespace,
-        pk_column: pk_column.to_string(),
+        pk_column,
         pk_value,
+        pk_columns,
+        pk_values,
         values,
         expected: serde_json::Map::new(),
     };
@@ -181,8 +206,31 @@ pub(super) async fn tool_delete_row(
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
     let namespace = extract_namespace(&args);
-    let pk_column = args["pk_column"].as_str().ok_or("Missing pk_column")?;
-    let pk_value = args.get("pk_value").cloned().ok_or("Missing pk_value")?;
+    let pk_columns: Vec<String> = args
+        .get("pk_columns")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|e| format!("Invalid pk_columns array: {e}"))?
+        .unwrap_or_default();
+    let pk_values: Vec<Value> = args
+        .get("pk_values")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|e| format!("Invalid pk_values array: {e}"))?
+        .unwrap_or_default();
+    let (pk_column, pk_value) = if pk_columns.is_empty() && pk_values.is_empty() {
+        let col = args["pk_column"]
+            .as_str()
+            .ok_or("Missing pk_column")?
+            .to_string();
+        let val = args.get("pk_value").cloned().ok_or("Missing pk_value")?;
+        (col, val)
+    } else {
+        (
+            args["pk_column"].as_str().unwrap_or_default().to_string(),
+            args.get("pk_value").cloned().unwrap_or(Value::Null),
+        )
+    };
 
     ensure_approved(approved_driver)?;
     check_write_permission(state, conn_id).await?;
@@ -192,8 +240,10 @@ pub(super) async fn tool_delete_row(
     let input = DeleteRowInput {
         table: table.to_string(),
         namespace,
-        pk_column: pk_column.to_string(),
+        pk_column,
         pk_value,
+        pk_columns,
+        pk_values,
     };
     let result = tokio::time::timeout(MCP_QUERY_TIMEOUT, driver.delete_row(input))
         .await

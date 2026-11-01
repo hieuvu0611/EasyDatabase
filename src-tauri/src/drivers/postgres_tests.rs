@@ -78,6 +78,7 @@ fn build_batch_update_sql_casts_json_expected_column_to_jsonb() {
         pk_value: serde_json::json!(1),
         values,
         expected,
+        ..Default::default()
     };
     let col_types = HashMap::from([
         ("id".to_string(), "integer".to_string()),
@@ -89,6 +90,33 @@ fn build_batch_update_sql_casts_json_expected_column_to_jsonb() {
             sql,
             "UPDATE \"public\".\"events\" SET \"payload\" = $1 WHERE \"id\" = $2 AND \"payload\"::jsonb IS NOT DISTINCT FROM $3::jsonb"
         );
+
+    let composite_upd = crate::model::UpdateRowInput {
+        table: "order_items".into(),
+        namespace: Some("public".into()),
+        pk_columns: vec!["order_id".into(), "item_id".into()],
+        pk_values: vec![
+            serde_json::json!("550e8400-e29b-41d4-a716-446655440000"),
+            serde_json::json!(2),
+        ],
+        values: upd.values.clone(),
+        expected: upd.expected.clone(),
+        ..Default::default()
+    };
+    let composite_types = HashMap::from([
+        ("order_id".to_string(), "uuid".to_string()),
+        ("item_id".to_string(), "integer".to_string()),
+        ("payload".to_string(), "json".to_string()),
+    ]);
+    let composite_sql = build_batch_update_sql(
+        "\"public\".\"order_items\"",
+        &composite_upd,
+        &composite_types,
+    );
+    assert_eq!(
+        composite_sql,
+        "UPDATE \"public\".\"order_items\" SET \"payload\" = $1 WHERE \"order_id\" = $2::uuid AND \"item_id\" = $3 AND \"payload\"::jsonb IS NOT DISTINCT FROM $4::jsonb"
+    );
 
     let mut query = sqlx::query(&sql);
     for (col, val) in &upd.values {

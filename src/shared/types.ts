@@ -172,8 +172,10 @@ export interface InsertRowInput {
 export interface UpdateRowInput {
   table: string;
   namespace?: string;
-  pk_column: string;
-  pk_value: unknown;
+  pk_column?: string;
+  pk_value?: unknown;
+  pk_columns?: string[];
+  pk_values?: unknown[];
   values: Record<string, unknown>;
   expected?: Record<string, unknown>;
 }
@@ -181,8 +183,10 @@ export interface UpdateRowInput {
 export interface DeleteRowInput {
   table: string;
   namespace?: string;
-  pk_column: string;
-  pk_value: unknown;
+  pk_column?: string;
+  pk_value?: unknown;
+  pk_columns?: string[];
+  pk_values?: unknown[];
 }
 
 export interface BatchEditInput {

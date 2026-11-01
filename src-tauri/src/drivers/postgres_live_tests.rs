@@ -239,6 +239,7 @@ async fn postgres_live_batch_edit_json_column_with_expected() {
                 pk_value: serde_json::json!(1),
                 values: values.clone(),
                 expected: expected.clone(),
+                ..Default::default()
             }],
             inserts: vec![],
             deletes: vec![],
@@ -259,6 +260,7 @@ async fn postgres_live_batch_edit_json_column_with_expected() {
                 pk_value: serde_json::json!(1),
                 values,
                 expected,
+                ..Default::default()
             }],
             inserts: vec![],
             deletes: vec![],

@@ -1,4 +1,5 @@
 use super::*;
+use crate::drivers::Driver;
 
 #[test]
 fn table_listing_json_flags_truncated_lists_only() {
@@ -152,13 +153,19 @@ async fn all_write_capable_tools_are_subject_to_approval() {
 }
 
 #[tokio::test]
-async fn mysql_writes_are_rejected_until_the_driver_can_bind_the_database() {
-    let driver = crate::drivers::mysql::MysqlDriver {
-        pool: sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db").unwrap(),
+async fn mysql_writes_require_bound_database_and_pin_namespace() {
+    let unbound = crate::drivers::mysql::MysqlDriver {
+        pool: sqlx::MySqlPool::connect_lazy("mysql://u@localhost").unwrap(),
     };
-    assert!(validate_approval_target(&driver)
+    assert!(validate_approval_target(&unbound)
         .unwrap_err()
         .contains("cannot be bound safely"));
+
+    let bound = crate::drivers::mysql::MysqlDriver {
+        pool: sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db").unwrap(),
+    };
+    assert!(validate_approval_target(&bound).is_ok());
+    assert_eq!(bound.current_namespace().as_deref(), Some("db"));
 }
 
 fn result_with_rows(n: usize) -> QueryResult {

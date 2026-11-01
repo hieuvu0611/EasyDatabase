@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { ConnectionConfig, ConnectionMeta } from "../../shared/types";
+import { useCatalogStore } from "../command-palette/catalogStore";
 
 interface ConnectionStore {
   savedConnections: ConnectionConfig[];
@@ -36,10 +37,12 @@ export const useConnectionStore = create<ConnectionStore>((set) => ({
       };
     }),
 
-  removeSavedConnection: (id) =>
+  removeSavedConnection: (id) => {
+    useCatalogStore.getState().evict(id);
     set((s) => ({
       savedConnections: s.savedConnections.filter((c) => c.id !== id),
-    })),
+    }));
+  },
 
   addActiveConnection: (meta) =>
     set((s) => ({
@@ -48,10 +51,12 @@ export const useConnectionStore = create<ConnectionStore>((set) => ({
         : [...s.activeConnections, meta],
     })),
 
-  removeActiveConnection: (id) =>
+  removeActiveConnection: (id) => {
+    useCatalogStore.getState().evict(id);
     set((s) => ({
       activeConnections: s.activeConnections.filter((c) => c.id !== id),
-    })),
+    }));
+  },
 
   setActiveConnectionId: (id) => set({ activeConnectionId: id }),
 }));

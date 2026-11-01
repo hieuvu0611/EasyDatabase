@@ -539,7 +539,7 @@ export function DataGrid({
   );
 
 
-  const rowActions = useGridRowActions({ result, allRows, primaryKey, columnIndex });
+  const rowActions = useGridRowActions({ result, allRows, primaryKey, columns, columnIndex });
   const askAgent = useAskAgentAboutSelection({ object, allRows, primaryKey, columnIndex, filterText, orderBy });
 
   const renderCol = (c: string) => (

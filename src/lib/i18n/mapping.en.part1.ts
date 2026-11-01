@@ -8,7 +8,7 @@ export const enPart1 = {
     mcpReject: "Reject",
     mcpApprovalLoadError: "Could not load MCP approval requests",
     mcpApprovalResolveError: "Could not resolve MCP approval request",
-    mcpWriteApprovalNotice: "MCP writes require approval in the main window. MySQL writes are unavailable until the target database can be bound safely. New audit entries record the operation and outcome without SQL or argument values; older entries may contain SQL. Any local process can connect and request permitted reads.",
+    mcpWriteApprovalNotice: "MCP writes require approval in the main window and bind the target namespace before execution. Audit entries record the operation and outcome without SQL or argument values; legacy entries are redacted automatically. Any local process can connect and request permitted reads.",
     // Settings Shell
     settingsTitle: "Settings & Management",
     generalSettingsTab: "General Settings",

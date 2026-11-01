@@ -365,6 +365,7 @@ mod tests {
             pk_value: json!("507f1f77bcf86cd799439011"),
             values,
             expected,
+            ..Default::default()
         };
 
         let filter = build_mongo_update_filter(&input).unwrap();
@@ -396,6 +397,7 @@ mod tests {
             pk_value: json!({ "$oid": "507f1f77bcf86cd799439011" }),
             values: values.clone(),
             expected: Map::new(),
+            ..Default::default()
         };
         let oid_filter = build_mongo_update_filter(&oid_input).unwrap();
         assert!(matches!(oid_filter.get("_id"), Some(Bson::ObjectId(_))));
@@ -407,6 +409,7 @@ mod tests {
             pk_value: json!(1001),
             values,
             expected: Map::new(),
+            ..Default::default()
         };
         let num_filter = build_mongo_update_filter(&num_input).unwrap();
         assert_eq!(num_filter.get("_id"), Some(&Bson::Int64(1001)));

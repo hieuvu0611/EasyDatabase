@@ -1,12 +1,12 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useVirtualizer, type Range } from "@tanstack/react-virtual";
 import type { Row } from "../../shared/types";
-import { cellByName } from "../../shared/resultSet";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { systemFontPx, tableFontPx } from "../../shared/ui/applyFontSettings";
 import { DataGridRow, renderedColumnCount, type GridRowHandlers, type GridRowLayout } from "./DataGridRow";
 import { rowHeightPx } from "./gridLayout";
 import { blockAlignedIndexes } from "./rowRange";
+import { extractRowDeletionKey, getPrimaryKeyColumns } from "./rowIdentity";
 
 const OVERSCAN_ROWS = 10;
 const ROW_BLOCK = 10;
@@ -66,7 +66,11 @@ export function DataGridBody({
   const colSpan = renderedColumnCount(layout);
   const topPad = items.length > 0 ? items[0].start : 0;
   const bottomPad = items.length > 0 ? rowVirtualizer.getTotalSize() - items[items.length - 1].end : 0;
-  const { primaryKey, columnIndex } = layout;
+  const { primaryKey, columnIndex, columnsByName } = layout;
+  const primaryKeys = useMemo(
+    () => getPrimaryKeyColumns(columnsByName.values(), primaryKey),
+    [columnsByName, primaryKey],
+  );
 
   return (
     <tbody>
@@ -79,14 +83,14 @@ export function DataGridBody({
         const i = virtualRow.index;
         const row = rows[i];
         if (!row) return null;
-        const pkValue = primaryKey ? cellByName(row, columnIndex, primaryKey) : null;
+        const pkValue = extractRowDeletionKey(row, columnIndex, primaryKeys);
         return (
           <DataGridRow
             key={i}
             index={i}
             row={row}
             isNewRow={i >= serverRowCount}
-            isDeleted={pkValue !== null && stagedDeletions.has(pkValue)}
+            isDeleted={pkValue !== undefined && pkValue !== null && stagedDeletions.has(pkValue)}
             isRowSelected={selectedRowIndices.has(i)}
             selectedColumn={selectedCell?.rowIndex === i ? selectedCell.column : null}
             layout={layout}

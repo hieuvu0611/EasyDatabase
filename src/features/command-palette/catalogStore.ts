@@ -22,6 +22,8 @@ interface CatalogState {
   snapshots: Record<string, CatalogSnapshot>;
   /** Load the catalog for a connection unless a fresh copy is cached. */
   ensure: (connId: string, force?: boolean) => Promise<void>;
+  /** Remove cached catalog entries when a connection is closed or modified. */
+  evict: (connId: string) => void;
 }
 
 export const useCatalogStore = create<CatalogState>((set, get) => ({
@@ -39,4 +41,11 @@ export const useCatalogStore = create<CatalogState>((set, get) => ({
       put({ status: "error", error: String(e), ...previous });
     }
   },
+  evict: (connId) =>
+    set((s) => {
+      if (!(connId in s.snapshots)) return s;
+      const next = { ...s.snapshots };
+      delete next[connId];
+      return { snapshots: next };
+    }),
 }));

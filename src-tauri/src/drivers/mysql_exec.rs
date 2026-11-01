@@ -1,5 +1,9 @@
 use super::*;
 
+static POOL_DATABASES: std::sync::LazyLock<
+    std::sync::RwLock<std::collections::HashMap<usize, String>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+
 pub(crate) async fn select_schema_on_connection(
     conn: &mut sqlx::MySqlConnection,
     database: &str,
@@ -10,6 +14,83 @@ pub(crate) async fn select_schema_on_connection(
 }
 
 impl MysqlDriver {
+    fn pool_key(&self) -> usize {
+        std::sync::Arc::as_ptr(&self.pool.connect_options()) as usize
+    }
+
+    pub(crate) fn set_active_database(&self, db: &str) {
+        if let Ok(mut map) = POOL_DATABASES.write() {
+            map.insert(self.pool_key(), db.trim().to_string());
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn effective_database(&self, namespace: Option<&str>) -> Option<String> {
+        if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(ns.to_string());
+        }
+        if let Ok(map) = POOL_DATABASES.read() {
+            if let Some(db) = map.get(&self.pool_key()).filter(|s| !s.is_empty()) {
+                return Some(db.clone());
+            }
+        }
+        self.pool
+            .connect_options()
+            .get_database()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    #[must_use]
+    pub(crate) fn resolve_table_in<'a>(
+        &self,
+        table: &'a str,
+        namespace: Option<&str>,
+    ) -> (Option<String>, &'a str) {
+        let trimmed = table.trim();
+        if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            let quoted_prefix = format!("{}.", quote_ident(ns));
+            if let Some(rest) = trimmed.strip_prefix(&quoted_prefix) {
+                let unquoted = rest
+                    .strip_prefix('`')
+                    .and_then(|s| s.strip_suffix('`'))
+                    .unwrap_or(rest);
+                return (Some(ns.to_string()), unquoted);
+            }
+            let unquoted = trimmed
+                .strip_prefix('`')
+                .and_then(|s| s.strip_suffix('`'))
+                .unwrap_or(trimmed);
+            return (Some(ns.to_string()), unquoted);
+        }
+        if let Some((db, t)) = trimmed.split_once('.') {
+            let db_clean = db.trim().trim_matches('`');
+            let t_clean = t.trim().trim_matches('`');
+            if !db_clean.is_empty() {
+                return (Some(db_clean.to_string()), t_clean);
+            }
+        }
+        let t_clean = trimmed
+            .strip_prefix('`')
+            .and_then(|s| s.strip_suffix('`'))
+            .unwrap_or(trimmed);
+        (self.effective_database(None), t_clean)
+    }
+
+    #[must_use]
+    pub(crate) fn qualified_table_in(&self, table: &str, namespace: Option<&str>) -> String {
+        let (db, table_clean) = self.resolve_table_in(table, namespace);
+        match db {
+            Some(db_name) => format!(
+                "{}.{}",
+                quote_ident(&db_name),
+                quote_ident(&table_clean.replace("``", "`"))
+            ),
+            None => quote_ident(&table_clean.replace("``", "`")),
+        }
+    }
+
     pub(super) async fn script_connection(&self) -> Result<sqlx::MySqlConnection, AppError> {
         let timeout: Option<(u64,)> = match sqlx::query_as("SELECT @@SESSION.max_execution_time")
             .fetch_one(&self.pool)
@@ -39,22 +120,15 @@ impl MysqlDriver {
         &self,
         namespace: Option<&str>,
     ) -> Result<String, AppError> {
-        let options = self.pool.connect_options();
-        namespace
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                options
-                    .get_database()
-                    .filter(|value| !value.trim().is_empty())
-            })
-            .map(str::to_owned)
+        self.effective_database(namespace)
             .ok_or_else(|| AppError::new("A specific database is required for schema changes"))
     }
 
-    /// Shared body of `run_query` / `run_read_only_query`. In read-only mode the
+    /// Shared body of `run_query_in` / `run_read_only_query_in`. In read-only mode the
     /// statements run inside a read-only transaction that is always rolled back.
-    pub(super) async fn run_statements_checked(
+    pub(super) async fn run_statements_checked_in(
         &self,
+        namespace: Option<&str>,
         sql: &str,
         read_only: bool,
     ) -> Result<QueryResult, AppError> {
@@ -69,6 +143,9 @@ impl MysqlDriver {
         }
 
         let mut conn = self.pool.acquire().await.map_err(AppError::from)?;
+        if let Some(db) = self.effective_database(namespace) {
+            select_schema_on_connection(&mut conn, &db).await?;
+        }
         if !read_only {
             return run_statements(&mut conn, statements, None).await;
         }
@@ -80,8 +157,9 @@ impl MysqlDriver {
         tx.rollback().await.ok();
         result
     }
-    pub(crate) async fn write_logical_dump_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
+    pub(crate) async fn write_logical_dump_to_writer_in<W: tokio::io::AsyncWrite + Send + Unpin>(
         &self,
+        namespace: Option<&str>,
         writer: &mut W,
     ) -> Result<(), AppError> {
         use tokio::io::AsyncWriteExt;
@@ -95,8 +173,11 @@ impl MysqlDriver {
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
 
-        let tables = self.list_tables().await?;
+        let tables = self.list_tables_in(namespace).await?;
         let mut conn = self.pool.acquire().await?.detach();
+        if let Some(db) = self.effective_database(namespace) {
+            select_schema_on_connection(&mut conn, &db).await?;
+        }
         let _ = sqlx::query("SET SESSION max_execution_time = 0")
             .execute(&mut conn)
             .await;
@@ -130,11 +211,20 @@ impl MysqlDriver {
             }
 
             if !create_written {
-                let columns = self.describe_table(table).await?;
+                let columns = self.describe_table_in(namespace, table).await?;
+                let pk_cols: Vec<String> = columns
+                    .iter()
+                    .filter(|col| col.is_pk)
+                    .map(|col| format!("`{}`", col.name.replace('`', "``")))
+                    .collect();
                 let mut col_defs = Vec::new();
                 for col in &columns {
                     let nullable_str = if col.nullable { "" } else { " NOT NULL" };
-                    let pk_str = if col.is_pk { " PRIMARY KEY" } else { "" };
+                    let pk_str = if col.is_pk && pk_cols.len() == 1 {
+                        " PRIMARY KEY"
+                    } else {
+                        ""
+                    };
                     col_defs.push(format!(
                         "    `{}` {}{}{}",
                         col.name.replace('`', "``"),
@@ -142,6 +232,9 @@ impl MysqlDriver {
                         nullable_str,
                         pk_str
                     ));
+                }
+                if pk_cols.len() > 1 {
+                    col_defs.push(format!("    PRIMARY KEY ({})", pk_cols.join(", ")));
                 }
                 let ddl = format!(
                     "CREATE TABLE {} (\n{}\n);\n\n",

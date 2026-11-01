@@ -8,8 +8,9 @@ import { tableObject } from "../workspace/workspaceObjects";
 import { useToast } from "../../shared/ui/Toast";
 import { useTranslation } from "../../hooks/useTranslation";
 import type { QueryResult, ColumnInfo, ForeignKeyInfo } from "../../shared/types";
-import { buildColumnIndex, cellByName, cellAt } from "../../shared/resultSet";
+import { buildColumnIndex, cellAt } from "../../shared/resultSet";
 import { quoteIdent, qualifyTable } from "./filter/filterUtils";
+import { buildRowDeleteInput, buildRowUpdateInput, getPrimaryKeyColumns } from "./rowIdentity";
 
 export type FkOptions = Map<string, { value: string; label: string }[]>;
 
@@ -375,11 +376,8 @@ export function useDataGridData(object: OpenObject) {
 
   const handleSaveBatch = async () => {
     if (!result) return;
-    if ((dirtyCells.size > 0 || stagedDeletions.size > 0) && columns.filter((c) => c.is_pk).length > 1) {
-      toast(t("gridUpdateCompositePk"), "error");
-      return;
-    }
-    if ((dirtyCells.size > 0 || stagedDeletions.size > 0) && !primaryKey) {
+    const primaryKeys = getPrimaryKeyColumns(columns, primaryKey);
+    if ((dirtyCells.size > 0 || stagedDeletions.size > 0) && primaryKeys.length === 0) {
       toast(t("gridUpdateNoPk"), "error");
       return;
     }
@@ -397,18 +395,18 @@ export function useDataGridData(object: OpenObject) {
       const rowUpdatesMap = new Map<
         number,
         {
-          pkValue: unknown;
+          row: typeof result.rows[number];
           values: Record<string, unknown>;
           expected: Record<string, unknown>;
         }
       >();
       Array.from(dirtyCells.values()).forEach((edit) => {
         const row = result.rows[edit.rowIndex];
-        if (!row || !primaryKey) return;
+        if (!row || primaryKeys.length === 0) return;
         let entry = rowUpdatesMap.get(edit.rowIndex);
         if (!entry) {
           entry = {
-            pkValue: cellByName(row, colIdx, primaryKey),
+            row,
             values: {},
             expected: {},
           };
@@ -420,25 +418,23 @@ export function useDataGridData(object: OpenObject) {
         }
       });
       rowUpdatesMap.forEach((entry) => {
-        updates.push({
-          table: object.table,
-          namespace: object.database,
-          pk_column: primaryKey,
-          pk_value: entry.pkValue,
-          values: entry.values,
-          ...(isMongo ? { expected: entry.expected } : {}),
-        });
+        updates.push(
+          buildRowUpdateInput(
+            object.table,
+            object.database,
+            entry.row,
+            colIdx,
+            primaryKeys,
+            entry.values,
+            isMongo ? entry.expected : undefined,
+          ),
+        );
       });
 
       // 2. Process Deletions
       Array.from(stagedDeletions).forEach((pkValue) => {
-        if (!primaryKey) return;
-        deletes.push({
-          table: object.table,
-          namespace: object.database,
-          pk_column: primaryKey,
-          pk_value: pkValue,
-        });
+        if (primaryKeys.length === 0) return;
+        deletes.push(buildRowDeleteInput(object.table, object.database, pkValue, primaryKeys));
       });
 
       // 3. Process Insertions

@@ -581,6 +581,7 @@ export function createErMutationActions(
     const isVirtualOrInferred =
       dbType === "mongodb" || edge.data?.isVirtual || edge.data?.isInferred;
 
+    const removedEdgeIds = new Set<string>([edgeId]);
     if (!isVirtualOrInferred) {
       const sourceTable = edge.source;
       const sourceTableSchema = currentSchema.tables[sourceTable];
@@ -591,15 +592,27 @@ export function createErMutationActions(
           extractColumnFromHandle(edge.sourceHandle);
         const targetTable = edge.target;
 
-        const filteredFks = sourceTableSchema.foreignKeys.filter(
-          (fk) =>
-            !(
-              fk.columns
-                .split(",")
-                .map((c) => c.trim())
-                .includes(sourceCol) && fk.referenced_table === targetTable
-            )
-        );
+        const removedFkCols = new Set<string>();
+        const filteredFks = sourceTableSchema.foreignKeys.filter((fk) => {
+          const cols = fk.columns.split(",").map((c) => c.trim());
+          const matches = cols.includes(sourceCol) && fk.referenced_table === targetTable;
+          if (matches) {
+            cols.forEach((c) => removedFkCols.add(c));
+          }
+          return !matches;
+        });
+
+        if (removedFkCols.size > 0) {
+          edges.forEach((candidate) => {
+            if (candidate.source !== sourceTable || candidate.target !== targetTable) return;
+            const col =
+              (candidate.data?.sourceCol as string | undefined) ||
+              extractColumnFromHandle(candidate.sourceHandle);
+            if (col && removedFkCols.has(col)) {
+              removedEdgeIds.add(candidate.id);
+            }
+          });
+        }
 
         updatedSchema.tables[sourceTable] = {
           ...sourceTableSchema,
@@ -610,8 +623,11 @@ export function createErMutationActions(
 
     set((state) => ({
       currentSchema: updatedSchema,
-      edges: state.edges.filter((e) => e.id !== edgeId),
-      selectedEdgeId: state.selectedEdgeId === edgeId ? null : state.selectedEdgeId,
+      edges: state.edges.filter((e) => !removedEdgeIds.has(e.id)),
+      selectedEdgeId:
+        state.selectedEdgeId && removedEdgeIds.has(state.selectedEdgeId)
+          ? null
+          : state.selectedEdgeId,
       nodes: state.nodes.map((n) =>
         n.id === edge.source && !isVirtualOrInferred
           ? {
