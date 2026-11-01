@@ -77,6 +77,12 @@ export interface TableInfo {
   name: string;
 }
 
+/** Tables plus whether the engine stopped listing early (Redis caps its key SCAN). */
+export interface TableListing {
+  tables: TableInfo[];
+  truncated: boolean;
+}
+
 export type CatalogKind = "table" | "view" | "collection";
 
 export interface CatalogEntry {
@@ -115,7 +121,7 @@ export interface StatementLog {
   rows_affected: number | null;
   rows_count: number | null;
   elapsed_ms: number;
-  status: "success" | "error";
+  status: "success" | "error" | "warning";
   error?: string;
 }
 
@@ -159,24 +165,33 @@ export interface EditConfirmation {
 
 export interface InsertRowInput {
   table: string;
+  namespace?: string;
   values: Record<string, unknown>;
 }
 
 export interface UpdateRowInput {
   table: string;
-  pk_column: string;
-  pk_value: unknown;
+  namespace?: string;
+  pk_column?: string;
+  pk_value?: unknown;
+  pk_columns?: string[];
+  pk_values?: unknown[];
   values: Record<string, unknown>;
+  expected?: Record<string, unknown>;
 }
 
 export interface DeleteRowInput {
   table: string;
-  pk_column: string;
-  pk_value: unknown;
+  namespace?: string;
+  pk_column?: string;
+  pk_value?: unknown;
+  pk_columns?: string[];
+  pk_values?: unknown[];
 }
 
 export interface BatchEditInput {
   table: string;
+  namespace?: string;
   updates: UpdateRowInput[];
   inserts: InsertRowInput[];
   deletes: DeleteRowInput[];
@@ -203,11 +218,27 @@ export interface ColumnDiff {
   is_pk?: boolean;
 }
 
+export interface IndexDiff {
+  name: string;
+  diff_type: "ADD" | "DROP" | "ALTER";
+  old_index?: IndexInfo;
+  new_index?: IndexInfo;
+}
+
+export interface ForeignKeyDiff {
+  name: string;
+  diff_type: "ADD" | "DROP" | "ALTER";
+  old_fk?: ForeignKeyInfo;
+  new_fk?: ForeignKeyInfo;
+}
+
 export interface TableDiff {
   name: string;
   diff_type: "CREATE" | "DROP" | "ALTER" | "EQUAL";
   columns: ColumnDiff[];
   pk_columns?: string[];
+  index_diffs?: IndexDiff[];
+  fk_diffs?: ForeignKeyDiff[];
 }
 
 export interface SchemaDiffResult {

@@ -10,6 +10,7 @@ import { MockColumnsTable, type MockColumnState } from "./MockColumnsTable";
 interface Props {
   connId: string;
   table: string;
+  database?: string;
   onClose: () => void;
   onSuccess: () => void;
 }
@@ -17,7 +18,7 @@ interface Props {
 const MAX_ROWS = 10000;
 const ENV_VALUES: Env[] = ["development", "staging", "production"];
 
-export function MockDataModal({ connId, table, onClose, onSuccess }: Props) {
+export function MockDataModal({ connId, table, database, onClose, onSuccess }: Props) {
   const { t } = useTranslation();
   const [count, setCount] = useState(50);
   const [populateParents, setPopulateParents] = useState(true);
@@ -37,8 +38,8 @@ export function MockDataModal({ connId, table, onClose, onSuccess }: Props) {
     setError("");
 
     Promise.all([
-      describeTable(connId, table),
-      listForeignKeys(connId, table).catch(() => [] as ForeignKeyInfo[])
+      describeTable(connId, table, database),
+      listForeignKeys(connId, table, database).catch(() => [] as ForeignKeyInfo[])
     ])
       .then(([cols, fks]) => {
         // Map foreign key details to child columns
@@ -92,7 +93,9 @@ export function MockDataModal({ connId, table, onClose, onSuccess }: Props) {
       .finally(() => {
         setLoading(false);
       });
-  }, [connId, table]);
+    // `t` changes with the language; re-running would reset the user's generator settings.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connId, table, database]);
 
   const detectGeneratorType = (col: ColumnInfo): string => {
     const name = col.name.toLowerCase();
@@ -175,12 +178,17 @@ export function MockDataModal({ connId, table, onClose, onSuccess }: Props) {
         };
       });
 
-      await generateMockData(connId, table, {
-        count,
-        populate_parents: populateParents,
-        locale,
-        columns: backendCols,
-      });
+      await generateMockData(
+        connId,
+        table,
+        {
+          count,
+          populate_parents: populateParents,
+          locale,
+          columns: backendCols,
+        },
+        database
+      );
 
       toast(t("mockDataSuccess"), "success");
       onSuccess();

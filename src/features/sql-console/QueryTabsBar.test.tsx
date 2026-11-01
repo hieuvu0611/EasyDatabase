@@ -40,4 +40,14 @@ describe("QueryTabsBar", () => {
     fireEvent.click(screen.getByText("Close anyway"));
     expect(h.onCloseTabs).toHaveBeenCalledWith(["1", "2"]);
   });
+
+  it("asks before closing a modified query that was cleared", () => {
+    const onCloseTabs = vi.fn();
+    render(<QueryTabsBar tabs={[{ ...tabs[0], query: "" }, tabs[1]]} activeTabId="1"
+      onSelectTab={vi.fn()} onAddTab={vi.fn()} onCloseTabs={onCloseTabs} onRenameTab={vi.fn()}
+      onMoveTab={vi.fn()} onTogglePin={vi.fn()} onDuplicateTab={vi.fn()} />);
+    fireEvent(screen.getByText("Query 1"), new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    expect(onCloseTabs).not.toHaveBeenCalled();
+    expect(screen.getByText("Close tabs with unsaved queries?")).toBeInTheDocument();
+  });
 });

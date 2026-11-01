@@ -9,6 +9,8 @@ import { useToast } from "../../shared/ui/Toast";
 import { useTranslation } from "../../hooks/useTranslation";
 import { parseMongoQuery } from "../../lib/mongoQueryParser";
 import { useProgressiveCount } from "./useProgressiveCount";
+import { qualifyTable } from "./filter/filterUtils";
+import { deserializeDocPkKey, serializeDocPkKey } from "./documentFieldTypes";
 
 /** Cards mounted per task: a 500-doc page mounted at once is one ~40k-node, ~65ms+ long task. */
 const CARD_RENDER_CHUNK = 50;
@@ -35,6 +37,7 @@ export function useDocumentData(object: OpenObject) {
   const [appliedSkip, setAppliedSkip] = useState(0);
   const [mongoLimit, setMongoLimit] = useState(0);
   const [appliedLimit, setAppliedLimit] = useState(0);
+  const [isFilterPaused, setIsFilterPaused] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const dataVersion = useWorkspaceStore((s) => s.dataVersions.get(object.id) ?? 0);
   useEffect(() => {
@@ -50,15 +53,17 @@ export function useDocumentData(object: OpenObject) {
   const isMongo = object.engine === "mongodb";
   const primaryKey = columns.find((c) => c.is_pk)?.name ?? "_id";
   // Restart progressive mounting only for a different page/query; a refresh keeps mounted cards.
+  const activeFilter = isFilterPaused ? "" : appliedFilter;
   const renderedCount = useProgressiveCount(
     docs.length,
-    [object.id, page, pageSize, appliedFilter, appliedProject, appliedSort, appliedSkip, appliedLimit].join("\u0000"),
+    [object.id, page, pageSize, activeFilter, appliedProject, appliedSort, appliedSkip, appliedLimit].join("\u0000"),
     CARD_RENDER_CHUNK
   );
 
   // Reset pagination/filters/selections when switching collections
   useEffect(() => {
     setPage(0);
+    setIsFilterPaused(false);
     setMongoFilter("");
     setAppliedFilter("");
     setMongoProject("");
@@ -90,10 +95,10 @@ export function useDocumentData(object: OpenObject) {
     
     const fetchMeta = async () => {
       try {
-        await ensureMongoDb(object);
+        await ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database });
         const [cols, total] = await Promise.all([
-          describeTable(object.connId, object.table),
-          countRows(object.connId, object.table),
+          describeTable(object.connId, object.table, object.database),
+          countRows(object.connId, object.table, object.database),
         ]);
         setColumns(cols);
         setTotalRows(total);
@@ -103,7 +108,7 @@ export function useDocumentData(object: OpenObject) {
       }
     };
     fetchMeta();
-  }, [object.connId, object.table, refreshKey, object.id]);
+  }, [object.connId, object.table, object.database, refreshKey, object.id, object.engine, setRowCount]);
 
   // Load documents
   useEffect(() => {
@@ -113,12 +118,13 @@ export function useDocumentData(object: OpenObject) {
     setError(null);
     const fetchPage = async () => {
       try {
-        await ensureMongoDb(object);
+        await ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database });
         if (isCancelled || seq !== fetchSeqRef.current) return;
         let queryStr = "";
         let filterJson = "{}";
+        const qualifiedTable = qualifyTable(object.table, object.engine, object.database);
         if (isMongo) {
-          const filterStr = appliedFilter.trim();
+          const filterStr = activeFilter.trim();
           if (filterStr) {
             try {
               const ejsonObj = parseMongoQuery(filterStr);
@@ -161,14 +167,13 @@ export function useDocumentData(object: OpenObject) {
           const finalSkip = appliedSkip > 0 ? appliedSkip : (page * pageSize);
           queryStr += `.limit(${finalLimit}).skip(${finalSkip})`;
         } else {
-          const quoteIdent = (ident: string) => object.engine === "mysql" ? `\`${ident.replace(/`/g, "``")}\`` : `"${ident.replace(/"/g, '""')}"`;
-          queryStr = `SELECT * FROM ${quoteIdent(object.table)}`;
-          if (appliedFilter.trim()) {
-            queryStr += ` WHERE ${appliedFilter}`;
+          queryStr = `SELECT * FROM ${qualifiedTable}`;
+          if (activeFilter.trim()) {
+            queryStr += ` WHERE ${activeFilter}`;
           }
           queryStr += ` LIMIT ${pageSize} OFFSET ${page * pageSize}`;
         }
-        const data = await runQuery(object.connId, queryStr);
+        const data = await runQuery(object.connId, queryStr, object.database);
         if (isCancelled || seq !== fetchSeqRef.current) return;
         setResult(data);
         // Clear old selections when new page loads
@@ -178,18 +183,17 @@ export function useDocumentData(object: OpenObject) {
         try {
           if (isMongo) {
             const countQuery = `db.${object.table}.countDocuments(${filterJson})`;
-            const countData = await runQuery(object.connId, countQuery);
+            const countData = await runQuery(object.connId, countQuery, object.database);
             if (isCancelled || seq !== fetchSeqRef.current) return;
             const total = Number(cellAt(countData.rows[0], 0) ?? 0);
             setTotalRows(total);
             setRowCount(object.id, total);
           } else {
-            const quoteIdent = (ident: string) => object.engine === "mysql" ? `\`${ident.replace(/`/g, "``")}\`` : `"${ident.replace(/"/g, '""')}"`;
-            let countQuery = `SELECT COUNT(*) as count FROM ${quoteIdent(object.table)}`;
-            if (appliedFilter.trim()) {
-              countQuery += ` WHERE ${appliedFilter}`;
+            let countQuery = `SELECT COUNT(*) as count FROM ${qualifiedTable}`;
+            if (activeFilter.trim()) {
+              countQuery += ` WHERE ${activeFilter}`;
             }
-            const countData = await runQuery(object.connId, countQuery);
+            const countData = await runQuery(object.connId, countQuery, object.database);
             if (isCancelled || seq !== fetchSeqRef.current) return;
             const total = Number(cellAt(countData.rows[0], 0) ?? 0);
             setTotalRows(total);
@@ -220,12 +224,14 @@ export function useDocumentData(object: OpenObject) {
     isMongo,
     page,
     pageSize,
-    appliedFilter,
+    activeFilter,
     appliedProject,
     appliedSort,
     appliedSkip,
     appliedLimit,
     refreshKey,
+    object.id,
+    setRowCount,
   ]);
 
   const handleInsert = async (json: string) => {
@@ -233,97 +239,118 @@ export function useDocumentData(object: OpenObject) {
     if (isMongo) {
       await insertDocument(object.connId, {
         collection: object.table,
+        namespace: object.database,
         document,
       });
     } else {
       await insertRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         values: document,
       });
     }
     setRefreshKey(k => k + 1);
   };
 
-  const handleEdit = useCallback(async (idHex: string, json: string) => {
+  const handleEdit = useCallback(async (pkValue: unknown, json: string) => {
     const replacement = JSON.parse(json);
     if (isMongo) {
-      await replaceDocument(object.connId, {
+      const res = await replaceDocument(object.connId, {
         collection: object.table,
-        filter: { _id: idHex },
+        namespace: object.database,
+        filter: { _id: pkValue },
         replacement,
       });
+      const matched = cellAt(res.rows?.[0], 0);
+      if (matched === 0) {
+        throw new Error(`No matching document found for _id=${JSON.stringify(pkValue)}`);
+      }
     } else {
       await updateRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         pk_column: primaryKey,
-        pk_value: idHex,
+        pk_value: pkValue,
         values: replacement,
       });
     }
     setRefreshKey(k => k + 1);
-  }, [isMongo, object.connId, object.table, primaryKey]);
+  }, [isMongo, object.connId, object.table, object.database, primaryKey]);
 
-  const handleUpdateField = useCallback(async (idHex: string, key: string, newValue: unknown) => {
+  const handleUpdateField = useCallback(async (pkValue: unknown, key: string, newValue: unknown) => {
     if (isMongo) {
       await updateRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         pk_column: "_id",
-        pk_value: idHex,
+        pk_value: pkValue,
         values: { [key]: newValue },
       });
     } else {
       await updateRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         pk_column: primaryKey,
-        pk_value: idHex,
+        pk_value: pkValue,
         values: { [key]: newValue },
       });
     }
+    const targetKey = serializeDocPkKey(pkValue);
     setResult((prev) => {
       if (!prev) return prev;
       const index = buildColumnIndex(prev.columns);
       const rowIndex = prev.rows.findIndex((row) => {
         const idVal =
-          cellByName(row, index, primaryKey) ?? cellByName(row, index, "_id") ?? cellByName(row, index, "id") ?? "";
-        return String(idVal) === idHex;
+          cellByName(row, index, primaryKey) ?? cellByName(row, index, "_id") ?? cellByName(row, index, "id");
+        return serializeDocPkKey(idVal) === targetKey;
       });
       return rowIndex === -1 ? prev : withCellUpdated(prev, rowIndex, key, newValue);
     });
-  }, [isMongo, object.connId, object.table, primaryKey]);
+  }, [isMongo, object.connId, object.table, object.database, primaryKey]);
 
   const handleDelete = useCallback(async (doc: Record<string, unknown>) => {
-    const idHex = doc[primaryKey] !== undefined && doc[primaryKey] !== null ? String(doc[primaryKey]) : "";
-    if (!idHex) return;
+    const pkValue =
+      doc[primaryKey] !== undefined
+        ? doc[primaryKey]
+        : doc._id !== undefined
+        ? doc._id
+        : doc.id;
+    if (pkValue === undefined || pkValue === null) return;
     if (isMongo) {
       await deleteDocuments(object.connId, {
         collection: object.table,
-        filter: { _id: idHex },
+        namespace: object.database,
+        filter: { _id: pkValue },
       });
     } else {
       await deleteRow(object.connId, {
         table: object.table,
+        namespace: object.database,
         pk_column: primaryKey,
-        pk_value: idHex,
+        pk_value: pkValue,
       });
     }
     setRefreshKey(k => k + 1);
-  }, [isMongo, object.connId, object.table, primaryKey]);
+  }, [isMongo, object.connId, object.table, object.database, primaryKey]);
 
   const handleBulkDelete = async () => {
     if (selectedIds.size === 0) return;
     setLoading(true);
     try {
-      const promises = Array.from(selectedIds).map(async (idHex) => {
+      const promises = Array.from(selectedIds).map(async (serializedId) => {
+        const pkValue = deserializeDocPkKey(serializedId);
         if (isMongo) {
           await deleteDocuments(object.connId, {
             collection: object.table,
-            filter: { _id: idHex },
+            namespace: object.database,
+            filter: { _id: pkValue },
           });
         } else {
           await deleteRow(object.connId, {
             table: object.table,
+            namespace: object.database,
             pk_column: primaryKey,
-            pk_value: idHex,
+            pk_value: pkValue,
           });
         }
       });
@@ -347,17 +374,23 @@ export function useDocumentData(object: OpenObject) {
     setPage(0);
   };
 
-  const handleApplyFilter = () => {
+  const handleApplyFilter = (nextFilter?: string, nextOrderBy?: string) => {
     setPage(0);
-    setAppliedFilter(mongoFilter);
+    setIsFilterPaused(false);
+    const resolvedFilter = nextFilter !== undefined ? nextFilter : mongoFilter;
+    const resolvedSort = nextOrderBy !== undefined ? nextOrderBy : mongoSort;
+    setMongoFilter(resolvedFilter);
+    setAppliedFilter(resolvedFilter);
     setAppliedProject(mongoProject);
-    setAppliedSort(mongoSort);
+    setMongoSort(resolvedSort);
+    setAppliedSort(resolvedSort);
     setAppliedSkip(mongoSkip);
     setAppliedLimit(mongoLimit);
   };
 
   const handleClearFilter = () => {
     setPage(0);
+    setIsFilterPaused(false);
     setMongoFilter("");
     setAppliedFilter("");
     setMongoProject("");
@@ -370,8 +403,11 @@ export function useDocumentData(object: OpenObject) {
     setAppliedLimit(0);
   };
   const allPageIds = docs
-    .map((r) => (r[primaryKey] !== undefined ? String(r[primaryKey]) : null))
-    .filter((id): id is string => id !== null);
+    .map((r) => {
+      const pk = r[primaryKey] !== undefined ? r[primaryKey] : r._id !== undefined ? r._id : r.id;
+      return pk !== undefined && pk !== null ? serializeDocPkKey(pk) : null;
+    })
+    .filter((id): id is string => id !== null && id !== "");
   const isAllSelected = allPageIds.length > 0 && selectedIds.size === allPageIds.length;
 
   return {
@@ -380,6 +416,7 @@ export function useDocumentData(object: OpenObject) {
     mongoFilter, setMongoFilter, appliedFilter, setAppliedFilter,
     mongoProject, setMongoProject, mongoSort, setMongoSort,
     mongoSkip, setMongoSkip, mongoLimit, setMongoLimit,
+    isFilterPaused, setIsFilterPaused,
     setPage, setRefreshKey, selectedIds, setSelectedIds, onToggleSelect,
     allPageIds, isAllSelected,
     handleInsert, handleEdit, handleUpdateField, handleDelete, handleBulkDelete,

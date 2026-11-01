@@ -1,7 +1,7 @@
 //! EXPLAIN planning shared by the MCP server and the in-app agent: one place decides what a
 //! plan request means, so both adapters apply the same policy.
 
-use crate::drivers::{is_read_only_query, split_sql_statements, Driver};
+use crate::drivers::{split_sql_statements, Driver};
 use crate::error::AppError;
 
 /// A validated plan request.
@@ -31,7 +31,6 @@ impl ExplainPlan {
 /// Validates `sql` (exactly one statement) and builds the engine's EXPLAIN statement.
 pub(crate) fn plan_explain(
     driver: &dyn Driver,
-    engine: &str,
     sql: &str,
     analyze: bool,
 ) -> Result<ExplainPlan, AppError> {
@@ -43,7 +42,7 @@ pub(crate) fn plan_explain(
     Ok(ExplainPlan {
         explain_sql: driver.explain_statement(sql, analyze),
         executes_statement: analyze,
-        statement_is_read_only: is_read_only_query(engine, sql),
+        statement_is_read_only: driver.is_read_only_query(sql),
     })
 }
 
@@ -65,49 +64,47 @@ mod tests {
     }
 
     fn my() -> MysqlDriver {
-        MysqlDriver {
-            pool: sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db")
+        MysqlDriver::new(
+            sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db")
                 .unwrap_or_else(|e| panic!("lazy pool: {e}")),
-        }
+        )
     }
 
     #[tokio::test]
     async fn engine_syntax_is_unchanged_from_what_mcp_used_to_build() {
-        let plan = |d: &dyn Driver, engine: &str, analyze: bool| {
-            plan_explain(d, engine, "SELECT 1", analyze)
+        let plan = |d: &dyn Driver, analyze: bool| {
+            plan_explain(d, "SELECT 1", analyze)
                 .unwrap_or_else(|e| panic!("plan: {e}"))
                 .explain_sql
         };
         let (pg, my) = (pg(), my());
         assert_eq!(
-            plan(&pg, "postgres", false),
+            plan(&pg, false),
             "EXPLAIN (COSTS, VERBOSE, FORMAT JSON) SELECT 1"
         );
         assert_eq!(
-            plan(&pg, "postgres", true),
+            plan(&pg, true),
             "EXPLAIN (ANALYZE, COSTS, VERBOSE, BUFFERS, FORMAT JSON) SELECT 1"
         );
-        assert_eq!(plan(&my, "mysql", false), "EXPLAIN FORMAT=JSON SELECT 1");
-        assert_eq!(plan(&my, "mysql", true), "EXPLAIN ANALYZE SELECT 1");
+        assert_eq!(plan(&my, false), "EXPLAIN FORMAT=JSON SELECT 1");
+        assert_eq!(plan(&my, true), "EXPLAIN ANALYZE SELECT 1");
     }
 
     #[tokio::test]
     async fn mcp_and_agent_policies_derive_from_the_same_plan() {
         let pg = pg();
-        let read =
-            plan_explain(&pg, "postgres", "SELECT 1", false).unwrap_or_else(|e| panic!("{e}"));
+        let read = plan_explain(&pg, "SELECT 1", false).unwrap_or_else(|e| panic!("{e}"));
         assert!(!read.requires_write_permission());
         assert!(read.allowed_for_agent());
 
         // ANALYZE executes: MCP needs write permission, the agent may still plan a read.
-        let analyzed =
-            plan_explain(&pg, "postgres", "SELECT 1", true).unwrap_or_else(|e| panic!("{e}"));
+        let analyzed = plan_explain(&pg, "SELECT 1", true).unwrap_or_else(|e| panic!("{e}"));
         assert!(analyzed.requires_write_permission());
         assert!(analyzed.allowed_for_agent());
 
         // Statements that write (including SELECT INTO) are refused for the agent, gated for MCP.
         for sql in ["DELETE FROM users", "SELECT * INTO copy FROM users"] {
-            let plan = plan_explain(&pg, "postgres", sql, false).unwrap_or_else(|e| panic!("{e}"));
+            let plan = plan_explain(&pg, sql, false).unwrap_or_else(|e| panic!("{e}"));
             assert!(plan.requires_write_permission(), "{sql}");
             assert!(!plan.allowed_for_agent(), "{sql}");
         }
@@ -116,6 +113,6 @@ mod tests {
     #[tokio::test]
     async fn multiple_statements_are_rejected() {
         let pg = pg();
-        assert!(plan_explain(&pg, "postgres", "SELECT 1; DROP TABLE t", false).is_err());
+        assert!(plan_explain(&pg, "SELECT 1; DROP TABLE t", false).is_err());
     }
 }

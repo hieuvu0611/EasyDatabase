@@ -28,6 +28,7 @@ export interface BackupJob extends JobExtra {
 
 interface BackupState {
   jobs: BackupJob[];
+  pendingEvents: Record<string, Partial<BackupJob>>;
   addJob: (job: BackupJob) => void;
   updateJob: (
     id: string,
@@ -44,39 +45,56 @@ interface BackupState {
 
 /** Finished (non-running) jobs kept in memory; older ones are dropped. */
 export const MAX_FINISHED_JOBS = 50;
+const MAX_PENDING_EVENTS = 256;
 
-/** Keep all running jobs plus the newest `max` finished ones (jobs are newest-first). */
-export function capFinishedJobs(jobs: BackupJob[], max: number = MAX_FINISHED_JOBS): BackupJob[] {
+/** Keep running jobs and up to `max` finished jobs, including a newly finished job if supplied. */
+export function capFinishedJobs(jobs: BackupJob[], max: number = MAX_FINISHED_JOBS, retainId?: string): BackupJob[] {
+  const finished = jobs.filter((j) => j.status !== "running");
+  const retained = retainId && max > 0 ? finished.find((j) => j.id === retainId) : undefined;
   const finishedIds = new Set(
-    jobs.filter((j) => j.status !== "running").slice(0, max).map((j) => j.id)
+    finished.filter((j) => j.id !== retained?.id).slice(0, max - (retained ? 1 : 0)).map((j) => j.id)
   );
+  if (retained) finishedIds.add(retained.id);
   return jobs.filter((j) => j.status === "running" || finishedIds.has(j.id));
 }
 
 export const useBackupStore = create<BackupState>((set) => ({
   jobs: [],
-  addJob: (job) => set((state) => ({ jobs: capFinishedJobs([job, ...state.jobs]) })),
+  pendingEvents: {},
+  addJob: (job) => set((state) => {
+    const { [job.id]: pending, ...remaining } = state.pendingEvents;
+    return {
+      jobs: capFinishedJobs([{ ...job, ...pending }, ...state.jobs]),
+      pendingEvents: remaining,
+    };
+  }),
   updateJob: (id, status, error, progress, current, total, jobType, extra) =>
-    set((state) => ({
-      jobs: capFinishedJobs(
-        state.jobs.map((job) =>
-          job.id === id
-            ? {
-                ...job,
-                status,
-                error,
-                ...(progress !== undefined ? { progress } : {}),
-                ...(current !== undefined ? { current } : {}),
-                ...(total !== undefined ? { total } : {}),
-                ...(jobType ? { type: jobType } : {}),
-                ...(extra?.rows !== undefined ? { rows: extra.rows } : {}),
-                ...(extra?.table !== undefined ? { table: extra.table } : {}),
-                ...(extra?.droppedFields !== undefined ? { droppedFields: extra.droppedFields } : {}),
-              }
-            : job
-        )
-      ),
-    })),
+    set((state) => {
+      const update = {
+        status,
+        error,
+        ...(progress !== undefined ? { progress } : {}),
+        ...(current !== undefined ? { current } : {}),
+        ...(total !== undefined ? { total } : {}),
+        ...(jobType ? { type: jobType } : {}),
+        ...(extra?.rows !== undefined ? { rows: extra.rows } : {}),
+        ...(extra?.table !== undefined ? { table: extra.table } : {}),
+        ...(extra?.droppedFields !== undefined ? { droppedFields: extra.droppedFields } : {}),
+      };
+      if (!state.jobs.some((job) => job.id === id)) {
+        const previous = state.pendingEvents[id];
+        if (previous?.status && previous.status !== "running") return state;
+        const entries = Object.entries({ ...state.pendingEvents, [id]: { ...previous, ...update } });
+        return { pendingEvents: Object.fromEntries(entries.slice(-MAX_PENDING_EVENTS)) };
+      }
+      return {
+        jobs: capFinishedJobs(
+          state.jobs.map((job) =>
+            job.id === id && job.status === "running" ? { ...job, ...update } : job
+          ), MAX_FINISHED_JOBS, status !== "running" && state.jobs.some((job) => job.id === id && job.status === "running") ? id : undefined
+        ),
+      };
+    }),
   clearHistory: () => set((state) => ({ jobs: state.jobs.filter((j) => j.status === "running") })),
 }));
 
@@ -99,14 +117,21 @@ const unlistenBackupStatus = listen<BackupStatusEvent>("backup-status", (event) 
   useBackupStore
     .getState()
     .updateJob(id, status, error, progress, current, total, job_type, { rows, table, droppedFields: dropped_fields });
-}).catch((e) => {
-  console.error("Failed to listen to backup-status events:", e);
-  return undefined;
 });
+void unlistenBackupStatus.catch((error) => {
+  console.error("Failed to listen to backup-status events:", error);
+});
+
+/** Register the listener before starting a job that may finish immediately. */
+export async function waitForBackupStatusListener(): Promise<void> {
+  await unlistenBackupStatus;
+}
 
 // Vite HMR re-executes this module; drop the old listener so events aren't handled twice.
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
-    void unlistenBackupStatus.then((unlisten) => unlisten?.());
+    void unlistenBackupStatus.then((unlisten) => unlisten()).catch((error) => {
+      console.error("Failed to listen to backup-status events:", error);
+    });
   });
 }

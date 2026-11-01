@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Button, Alert, FormField, Input, Modal } from "../../shared/ds";
 import { save as nativeSave } from "@tauri-apps/plugin-dialog";
 import { useToast } from "../../shared/ui/Toast";
-import { switchMongoDb } from "./schemaApi";
 import { startDatabaseBackup } from "./backupApi";
 import { useBackupStore } from "../../stores/backupStore";
 import { useTranslation } from "../../hooks/useTranslation";
@@ -62,7 +61,11 @@ export function BackupModal({ connId, dbName, engine, onClose, onSuccess }: Prop
     onClose();
     try {
       const uploaded = await startS3Backup({ connId, namespace: dbName, engine }, s3FileName.trim());
-      toast(uploaded ? `${t("s3UploadDone")}: ${uploaded.key}` : t("s3UploadFailed"), uploaded ? "success" : "error");
+      if (uploaded && "status" in uploaded) {
+        toast(t("backupCancelled"), "info");
+      } else {
+        toast(uploaded ? `${t("s3UploadDone")}: ${uploaded.key}` : t("s3UploadFailed"), uploaded ? "success" : "error");
+      }
     } catch (e) {
       toast(`${t("s3UploadFailed")}: ${e}`, "error");
     }
@@ -76,11 +79,6 @@ export function BackupModal({ connId, dbName, engine, onClose, onSuccess }: Prop
     }
     setError("");
     try {
-      // For MongoDB and Postgres, if a dbName is provided, switch to it first
-      if ((engine === "mongodb" || engine === "postgres") && dbName) {
-        await switchMongoDb(connId, dbName);
-      }
-      
       const backupId = await startDatabaseBackup(connId, filePath.trim(), dbName);
 
       addJob({

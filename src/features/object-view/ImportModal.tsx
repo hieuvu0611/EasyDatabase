@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Alert, Button, Modal, Skeleton, Tabs } from "../../shared/ds";
+import { Alert, Button, Checkbox, FormField, Modal, Select, Skeleton, Tabs } from "../../shared/ds";
 import { open as nativeOpen } from "@tauri-apps/plugin-dialog";
 import {
   importCsvData,
@@ -12,6 +12,7 @@ import {
   getJsonKeysFromString,
   describeTable,
   ensureMongoDb,
+  type CsvImportOptions,
 } from "./objectApi";
 import { useToast } from "../../shared/ui/Toast";
 import type { ColumnInfo, DbType } from "../../shared/types";
@@ -35,6 +36,7 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
   const { t } = useTranslation();
   const [importSource, setImportSource] = useState<ImportSource>("file");
   const [directContent, setDirectContent] = useState("");
+  const [csvOptions, setCsvOptions] = useState<CsvImportOptions>({ inferColumns: [], nullMode: "preserve" });
 
   const [filePath, setFilePath] = useState("");
   const [fileType, setFileType] = useState<ImportFileType>("csv");
@@ -52,7 +54,7 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
   useEffect(() => {
     setLoadingSchema(true);
     (database && engine ? ensureMongoDb({ connId, engine, database }) : Promise.resolve())
-      .then(() => describeTable(connId, table))
+      .then(() => describeTable(connId, table, database))
       .then((cols) => {
         setDbColumns(cols);
         // Initialize empty mappings
@@ -64,6 +66,8 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
       })
       .catch((e) => setError(`${t("failedLoadTableStructure")}: ${e}`))
       .finally(() => setLoadingSchema(false));
+    // `t` changes with the language; re-running would wipe the user's column mappings.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connId, table, database, engine]);
 
   // Handle select file
@@ -166,15 +170,15 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
       }
       if (importSource === "file") {
         if (fileType === "csv") {
-          await importCsvData(connId, table, filePath, activeMappings);
+          await importCsvData(connId, table, filePath, activeMappings, database, csvOptions);
         } else {
-          await importJsonData(connId, table, filePath, activeMappings);
+          await importJsonData(connId, table, filePath, activeMappings, database);
         }
       } else {
         if (fileType === "csv") {
-          await importRawCsvData(connId, table, directContent, activeMappings);
+          await importRawCsvData(connId, table, directContent, activeMappings, database, csvOptions);
         } else {
-          await importRawJsonData(connId, table, directContent, activeMappings);
+          await importRawJsonData(connId, table, directContent, activeMappings, database);
         }
       }
 
@@ -289,6 +293,39 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
 
         {step === "confirm" && (
           <div className="flex flex-col gap-3">
+            <Alert tone="info">{t("importPartialWarning")}</Alert>
+            {fileType === "csv" && (
+              <>
+                <FormField label={t("importCsvNullLabel")}>
+                  <Select
+                    value={csvOptions.nullMode}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      if (value === "preserve" || value === "empty" || value === "literal_null") {
+                        setCsvOptions((previous) => ({ ...previous, nullMode: value }));
+                      }
+                    }}
+                    options={[
+                      { value: "preserve", label: t("importCsvNullPreserve") },
+                      { value: "empty", label: t("importCsvNullEmpty") },
+                      { value: "literal_null", label: t("importCsvNullLiteral") },
+                    ]}
+                  />
+                </FormField>
+                <div>
+                  <p className="ed-t-body m-0">{t("importCsvInferLabel")}</p>
+                  <p className="ed-t-caption text-[var(--text-secondary)]">{t("importCsvInferDescription")}</p>
+                  <div className="flex flex-wrap gap-3">
+                    {mappedEntries.map(([column]) => (
+                      <Checkbox key={column} label={column} checked={csvOptions.inferColumns.includes(column)} onChange={(e) => setCsvOptions((previous) => ({
+                        ...previous,
+                        inferColumns: e.target.checked ? [...previous.inferColumns, column] : previous.inferColumns.filter((item) => item !== column),
+                      }))} />
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
             <p className="ed-t-body m-0">
               {t("importConfirmSummary").replace("{count}", String(mappedEntries.length)).replace("{table}", table)}
             </p>

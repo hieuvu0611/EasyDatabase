@@ -83,7 +83,7 @@ describe("erStore", () => {
     const store = createErStore();
     await store.getState().loadSchema("conn-1", "postgres");
     expect(store.getState().database).toBe("public");
-    expect(schemaApi.switchMongoDb).toHaveBeenCalledWith("conn-1", "public");
+    expect(schemaApi.describeSchema).toHaveBeenCalledWith("conn-1", "public");
     expect(erApi.loadErLayout).toHaveBeenCalledWith("conn-1", "public");
   });
 

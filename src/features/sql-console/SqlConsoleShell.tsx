@@ -1,19 +1,15 @@
-import { useState, useCallback, useRef, useEffect, useMemo, type PointerEvent } from "react";
+import { useState, useCallback, useRef, useEffect, type PointerEvent } from "react";
 import CodeMirror from "@uiw/react-codemirror";
-import { sql, PostgreSQL } from "@codemirror/lang-sql";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { Transaction } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
-import { bracketMatching } from "@codemirror/language";
-import { autocompletion } from "@codemirror/autocomplete";
-import { linter, setDiagnostics } from "@codemirror/lint";
+import { EditorView } from "@codemirror/view";
+import { setDiagnostics } from "@codemirror/lint";
 import { format } from "sql-formatter";
-import { runQuery } from "../object-view/objectApi";
-import { runReadOnlyQuery } from "../explorer/schemaApi";
+import { cancelConsoleQuery, runConsoleQuery } from "./consoleQueryApi";
 import { useExportResults } from "./useExportResults";
 import { consoleConnectionMismatch } from "../workspace/receipts";
+import { registerUnsavedWork } from "../workspace/unsavedWork";
 import { useTranslation } from "../../hooks/useTranslation";
-import { listDatabases, switchMongoDb, describeSchema } from "../explorer/schemaApi";
 import { QueryTabsBar, type QueryTab } from "./QueryTabsBar";
 import { nextQueryTitle } from "./queryTabTitle";
 import { useTabHandlers } from "./useTabHandlers";
@@ -25,21 +21,22 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { editorFontPx } from "../../shared/ui/applyFontSettings";
 import { useToast } from "../../shared/ui/Toast";
 import type { Env } from "../../shared/ds";
-import type { QueryResult, TableInfo } from "../../shared/types";
+import type { QueryResult } from "../../shared/types";
 import { ConsoleToolbar, AiPromptBar, type SidePanelTab } from "./ConsoleToolbar";
 import { ConsoleResults, type BottomTab } from "./ConsoleResults";
 import { ConsoleInsights } from "./ConsoleInsights";
 import { ConsoleSidePanel } from "./ConsoleSidePanel";
 import { DmlSafetyDialog } from "./DmlSafetyDialog";
+import { unsafeMongoDml, unsafeSqlDml } from "./dmlSafety";
 import { useConsoleAi } from "./useConsoleAi";
-import { useSchemaCompletions, type SchemaCache } from "./useSchemaCompletions";
 import { parseErrorLocation, type ErrorRange } from "./errorLocation";
 import {
-  CM_BASIC_SETUP,
+  useConsoleEditorExtensions,
+  useConsoleSchemaAndDbs,
+} from "./useConsoleEditorExtensions";
+import {
   MAX_FORMAT_QUERY_LENGTH,
-  MAX_LINT_DOC_LENGTH,
   extractStatementsFromDoc,
-  mqlLanguage,
   pickQueryToRun,
   persistTabsToStorage,
   sqlLinter,
@@ -83,15 +80,11 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   const isMongoConnection = currentConnection?.db_type === "mongodb";
   const isRedisConnection = currentConnection?.db_type === "redis";
   const isMysqlConnection = currentConnection?.db_type === "mysql";
-  // MongoDB console db context (queries run against the driver's current db)
-  const [mongoDbs, setMongoDbs] = useState<string[]>([]);
-  const [mongoDb, setMongoDb] = useState("");
-
-  const [schemaCache, setSchemaCache] = useState<SchemaCache>({
-    tables: [],
-    tableColumns: new Map(),
-    timestamp: 0,
-  });
+  const openObj = useWorkspaceStore((s) =>
+    objectId ? s.openObjects.find((o) => o.id === objectId) : undefined
+  );
+  const { mongoDbs, mongoDb, setMongoDb, effectiveNamespace, schemaCache } =
+    useConsoleSchemaAndDbs(connId, isMongoConnection, openObj?.database);
 
   const [bypassSafety, setBypassSafety] = useState(false);
   const isSwappingConn = useRef(false);
@@ -126,6 +119,17 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
+
+  useEffect(() => {
+    if (!objectId) return;
+    return registerUnsavedWork(objectId, () => {
+      const liveText = viewRef.current?.state.doc.toString();
+      return tabsRef.current.some((tab) => {
+        const query = tab.id === activeTabIdRef.current && liveText !== undefined ? liveText : tab.query;
+        return tab.isModified || (tab.id === activeTabIdRef.current && liveText !== undefined && query !== tab.query);
+      });
+    });
+  }, [objectId]);
 
   // Sync query with active tab
   const currentQuery = tabs.find((t) => t.id === activeTabId)?.query ?? "";
@@ -313,46 +317,14 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     };
   }, [syncActiveTabRefFromEditor]);
 
-  // Load schema for auto-completion when connection changes.
-  useEffect(() => {
-    if (!connId) return;
-
-    const loadSchema = async () => {
-      try {
-        const schemaData = await describeSchema(connId);
-        const tables: TableInfo[] = schemaData.map((s) => ({ name: s.table_name }));
-        const tableColumns = new Map<string, { name: string; type: string }[]>();
-
-        for (const s of schemaData) {
-          tableColumns.set(
-            s.table_name,
-            s.columns.map((c) => ({ name: c.name, type: c.data_type }))
-          );
-        }
-
-        setSchemaCache({
-          tables,
-          tableColumns,
-          timestamp: Date.now(),
-        });
-      } catch {
-        // Schema loading is best-effort for completions
-      }
-    };
-
-    loadSchema();
-  }, [connId, isMongoConnection, mongoDb]);
-
-  // MongoDB: list databases for the console's db selector.
-  useEffect(() => {
-    if (!connId || !isMongoConnection) { setMongoDbs([]); setMongoDb(""); return; }
-    listDatabases(connId).then(setMongoDbs).catch(() => setMongoDbs([]));
-  }, [connId, isMongoConnection]);
-
   const [result, setResult] = useState<QueryResult | null>(null);
   const [error, setError] = useState("");
   const [errorLocation, setErrorLocation] = useState<ErrorRange | null>(null);
   const [running, setRunning] = useState(false);
+  const [cancellableRequest, setCancellableRequest] = useState<string | null>(null);
+  const [cooperativeStop, setCooperativeStop] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const activeRequest = useRef<string | null>(null);
   const [elapsed, setElapsed] = useState<number | null>(null);
   const startRef = useRef(0);
   const viewRef = useRef<EditorView | null>(null);
@@ -414,7 +386,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   }, []);
 
   const execute = useCallback(async (forcedQuery?: string, runAll?: boolean, skipSafetyCheck = false, readOnly = false): Promise<ConsoleRunReceipt | undefined> => {
-    if (!connId || running) return;
+    if (!connId || running || activeRequest.current) return;
     const textToRun = forcedQuery || getQueryToRun(runAll);
     if (!textToRun.trim()) return;
 
@@ -423,18 +395,13 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     const isProd = conn?.advanced?.environment_tag === "production";
     const warnNoWhere = settings.query.danger_warning_no_where;
 
-    if (!skipSafetyCheck && warnNoWhere && !isMongoConnection && !bypassSafety) {
-      const strippedQuery = textToRun
-        .replace(/--[^\n]*/g, " ")
-        .replace(/\/\*[\s\S]*?\*\//g, " ");
-      const isDangerousUpdate = /\bUPDATE\s+([a-zA-Z0-9_"`[\].]+)\s+SET\b/i.test(strippedQuery) && !/\bWHERE\b/i.test(strippedQuery);
-      const isDangerousDelete = /\bDELETE\s+FROM\s+([a-zA-Z0-9_"`[\].]+)\b/i.test(strippedQuery) && !/\bWHERE\b/i.test(strippedQuery);
-
-      if (isDangerousUpdate || isDangerousDelete) {
+    if (!skipSafetyCheck && !readOnly && !isRedisConnection && warnNoWhere && !bypassSafety) {
+      const actionType = isMongoConnection ? unsafeMongoDml(textToRun) : unsafeSqlDml(textToRun, isMysqlConnection);
+      if (actionType) {
         setSafetyCheck({
           isOpen: true,
           isProd,
-          actionType: isDangerousUpdate ? "UPDATE" : "DELETE",
+          actionType,
           pendingQuery: textToRun,
           pendingRunAll: runAll,
         });
@@ -448,8 +415,20 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     clearErrorMark();
     setElapsed(null);
     startRef.current = Date.now();
+    const requestId = crypto.randomUUID();
+    activeRequest.current = requestId;
     try {
-      const r = await (readOnly ? runReadOnlyQuery : runQuery)(connId, textToRun);
+      const r = await runConsoleQuery(connId, textToRun, effectiveNamespace, requestId, readOnly, (cooperative) => {
+        if (activeRequest.current === requestId) {
+          setCooperativeStop(cooperative);
+          setCancellableRequest(requestId);
+        }
+      }, (message) => {
+        if (activeRequest.current === requestId) {
+          setStopping(false);
+          toast(message, "error");
+        }
+      });
       setResult(r);
       if (r.rows && r.rows.length > 0) {
         setBottomTab("results");
@@ -465,10 +444,25 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
       markErrorInEditor(message, textToRun);
       return { status: "error", columns: [], rows: [], rowCount: 0, durationMs: Date.now() - startRef.current, error: message };
     } finally {
+      activeRequest.current = null;
+      setCancellableRequest(null);
+      setCooperativeStop(false);
+      setStopping(false);
       setElapsed(Date.now() - startRef.current);
       setRunning(false);
     }
-  }, [connId, getQueryToRun, running, pushHistory, savedConnections, settings.query.danger_warning_no_where, isMongoConnection, bypassSafety, clearErrorMark, markErrorInEditor]);
+  }, [connId, effectiveNamespace, getQueryToRun, running, pushHistory, savedConnections, settings.query.danger_warning_no_where, isMongoConnection, isMysqlConnection, isRedisConnection, bypassSafety, clearErrorMark, markErrorInEditor, toast]);
+
+  const stopQuery = useCallback(async () => {
+    if (!cancellableRequest || stopping) return;
+    setStopping(true);
+    try {
+      await cancelConsoleQuery(cancellableRequest);
+    } catch (error) {
+      toast(String(error), "error");
+      setStopping(false);
+    }
+  }, [cancellableRequest, stopping, toast]);
 
   // The agent asked this console to run a read: run it here so the user sees the same result.
   useEffect(() => {
@@ -542,13 +536,8 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     }
   }, [getEditorQueryText, isMongoConnection, isRedisConnection, isMysqlConnection, loadSqlIntoEditor, toast, t]);
 
-  const handleMongoDbChange = async (db: string) => {
+  const handleMongoDbChange = (db: string) => {
     setMongoDb(db);
-    try {
-      await switchMongoDb(connId, db);
-    } catch (e) {
-      setError(String(e));
-    }
   };
 
   const clearError = useCallback(() => {
@@ -557,7 +546,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   }, [clearErrorMark]);
 
   const ai = useConsoleAi({
-    connId, scopeId: objectId || connId, viewRef,
+    connId, namespace: effectiveNamespace, scopeId: objectId || connId, viewRef,
     error,
     isMysql: isMysqlConnection,
     tables: schemaCache.tables,
@@ -565,96 +554,24 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     loadSqlIntoEditor,
     clearError,
   });
-  const { sqlCompletionSource, mongoCompletionSource } = useSchemaCompletions(schemaCache);
-
   const executeRef = useRef(execute);
   executeRef.current = execute;
 
-  const editorWordWrap = settings.editor.word_wrap;
-  const editorAutoCloseBrackets = settings.editor.auto_close_brackets;
-  const cmBasicSetup = useMemo(
-    () => ({
-      ...CM_BASIC_SETUP,
-      closeBrackets: editorAutoCloseBrackets,
-    }),
-    [editorAutoCloseBrackets]
-  );
-
-  // Lightweight update listener: avoids doc.toString() on every keystroke/paste
-  const docChangeExtension = useMemo(
-    () =>
-      EditorView.updateListener.of((vu) => {
-        if (!vu.docChanged || suppressDocListenerRef.current) return;
-        const doc = vu.state.doc;
-        // Fast non-empty check: inspect at most the first 256 characters unless all whitespace
-        const sample = doc.sliceString(0, Math.min(doc.length, 256));
-        const nonEmpty = sample.trim().length > 0 || (doc.length > 256 && doc.toString().trim().length > 0);
-        setHasQueryText((prev) => (prev === nonEmpty ? prev : nonEmpty));
-
-        const tabId = activeTabIdRef.current;
-        const currentTab = tabsRef.current.find((t) => t.id === tabId);
-        const tabHasText = currentTab ? currentTab.query.trim().length > 0 : false;
-        if (currentTab && (!currentTab.isModified || tabHasText !== nonEmpty)) {
-          const previewQuery = nonEmpty ? (tabHasText ? currentTab.query : (sample.trim() ? sample : "SQL")) : "";
-          const nextTabs = tabsRef.current.map((t) =>
-            t.id === tabId ? { ...t, isModified: true, query: previewQuery } : t
-          );
-          tabsRef.current = nextTabs;
-          setTabs(nextTabs);
-        }
-
-        if (tabSyncTimerRef.current) {
-          clearTimeout(tabSyncTimerRef.current);
-        }
-        // Longer debounce for large scripts so pasting/scrolling stays 60fps
-        const delay = doc.length > MAX_LINT_DOC_LENGTH ? 1200 : 350;
-        tabSyncTimerRef.current = setTimeout(() => {
-          tabSyncTimerRef.current = null;
-          const liveView = viewRef.current;
-          const liveTabId = activeTabIdRef.current;
-          if (!liveView || !liveTabId) return;
-          const liveText = liveView.state.doc.toString();
-          if (!tabsRef.current.some((t) => t.id === liveTabId && t.query !== liveText)) {
-            return;
-          }
-          const nextTabs = tabsRef.current.map((t) =>
-            t.id === liveTabId && t.query !== liveText
-              ? { ...t, query: liveText, isModified: true }
-              : t
-          );
-          tabsRef.current = nextTabs;
-          setTabs(nextTabs);
-        }, delay);
-      }),
-    []
-  );
-
-  // Choose language extension based on connection type
-  const cmExtensions = useMemo(() => [
-    docChangeExtension,
-    bracketMatching({ maxScanDistance: 2000 }),
-    ...(editorWordWrap ? [EditorView.lineWrapping] : []),
-    isMongoConnection 
-      ? mqlLanguage 
-      : sql({ 
-          dialect: PostgreSQL, 
-          tables: schemaCache.tables.map(t => ({ 
-            label: t.name, 
-            columns: schemaCache.tableColumns.get(t.name)?.map(c => ({ label: c.name, type: c.type })) || [] 
-          })) 
-        }),
-    ...(isMongoConnection 
-      ? [autocompletion({ override: [mongoCompletionSource] })] 
-      : [
-          autocompletion(),
-          PostgreSQL.language.data.of({ autocomplete: sqlCompletionSource }),
-          linter(sqlLinter, { delay: 800 })
-        ]),
-    keymap.of([
-      { key: "Mod-Enter", run: () => { executeRef.current(undefined, false); return true; } },
-      { key: "Mod-Shift-Enter", run: () => { executeRef.current(undefined, true); return true; } },
-    ]),
-  ], [docChangeExtension, editorWordWrap, isMongoConnection, schemaCache, mongoCompletionSource, sqlCompletionSource]);
+  const { cmBasicSetup, cmExtensions } = useConsoleEditorExtensions({
+    isMongoConnection,
+    isMysqlConnection,
+    schemaCache,
+    editorWordWrap: settings.editor.word_wrap,
+    editorAutoCloseBrackets: settings.editor.auto_close_brackets,
+    viewRef,
+    tabsRef,
+    activeTabIdRef,
+    tabSyncTimerRef,
+    suppressDocListenerRef,
+    setTabs,
+    setHasQueryText,
+    executeRef,
+  });
 
   const noConn = activeConnections.length === 0;
   const env = savedConnections.find((c) => c.id === connId)?.advanced?.environment_tag as Env | undefined;
@@ -676,6 +593,10 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
         onMongoDbChange={handleMongoDbChange}
         noConn={noConn}
         running={running}
+        canStop={cancellableRequest !== null}
+        cooperativeStop={cooperativeStop}
+        stopping={stopping}
+        onStop={stopQuery}
         hasQueryText={hasQueryText}
         supportsSqlTools={!isMongoConnection && !isRedisConnection}
         analyzingPlan={ai.analyzingPlan}

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("@tauri-apps/api/path", () => ({ join: vi.fn(async (...parts: string[]) => parts.join("/")) }));
@@ -14,8 +14,10 @@ const api = vi.hoisted(() => ({
   linkCheckpoint: vi.fn(),
 }));
 const backup = vi.hoisted(() => ({ startDatabaseBackup: vi.fn(), startDatabaseRestore: vi.fn() }));
+const toast = vi.hoisted(() => vi.fn());
 vi.mock("./checkpointApi", () => api);
 vi.mock("../explorer/backupApi", () => backup);
+vi.mock("../../shared/ui/Toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("../explorer/schemaApi", () => ({ switchMongoDb: vi.fn(() => Promise.resolve()) }));
 const s3 = vi.hoisted(() => ({
   newS3StagingPath: vi.fn(),
@@ -146,6 +148,20 @@ describe("CheckpointModal", () => {
     ));
   });
 
+  it("does not upload or save a checkpoint when the S3 backup is cancelled", async () => {
+    useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS, backup: { default_dir: null, s3: s3Config } } });
+    s3.newS3StagingPath.mockResolvedValue("/cache/s3-staging/u_x.sql");
+    renderModal();
+    fireEvent.click(await screen.findByRole("radio", { name: /S3/ }));
+    fireEvent.change(screen.getByPlaceholderText(/Version name/), { target: { value: "v3" } });
+    fireEvent.click(screen.getByRole("button", { name: /Back up & save version/ }));
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "job-1")).toBe(true));
+    await act(async () => { useBackupStore.getState().updateJob("job-1", "cancelled"); });
+    expect(s3.startS3Upload).not.toHaveBeenCalled();
+    expect(api.addCheckpoint).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Checkpoint saved"), "success");
+  });
+
   it("restores an S3 version by downloading it first", async () => {
     api.listCheckpoints.mockResolvedValue([{ ...version, file_exists: false, remote_key: "p/public/v1.sql" }]);
     s3.startS3Download.mockResolvedValue(["dl-1", "/cache/s3-staging/d_v1.sql"]);
@@ -156,6 +172,52 @@ describe("CheckpointModal", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Restore now/ }));
 
     await waitFor(() => expect(s3.startS3Download).toHaveBeenCalledWith("p/public/v1.sql", undefined));
+  });
+
+  it("closes the confirmation while the S3 restore is still running", async () => {
+    api.listCheckpoints.mockResolvedValue([{ ...version, file_exists: false, remote_key: "p/public/v1.sql" }]);
+    s3.startS3Download.mockResolvedValue(["dl-1", "/cache/s3-staging/d_v1.sql"]);
+    renderModal();
+    await openRestoreTab();
+    fireEvent.click(screen.getByRole("button", { name: /Restore this version/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore now/ }));
+    await waitFor(() => expect(s3.startS3Download).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: /Restore now/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Restore this version/ })).toBeDisabled();
+    await act(async () => { useBackupStore.getState().updateJob("dl-1", "failed", "test cleanup"); });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Restore this version/ })).toBeEnabled());
+  });
+
+  it.each(["cancelled", "failed"] as const)("does not report success when an S3 checkpoint restore is %s", async (status) => {
+    api.listCheckpoints.mockResolvedValue([{ ...version, file_exists: false, remote_key: "p/public/v1.sql" }]);
+    s3.startS3Download.mockResolvedValue(["dl-1", "/cache/s3-staging/d_v1.sql"]);
+    backup.startDatabaseRestore.mockResolvedValue("restore-1");
+    renderModal();
+    await openRestoreTab();
+    fireEvent.click(screen.getByRole("button", { name: /Restore this version/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore now/ }));
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "dl-1")).toBe(true));
+    useBackupStore.getState().updateJob("dl-1", "completed");
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "restore-1")).toBe(true));
+    useBackupStore.getState().updateJob("restore-1", status);
+    await waitFor(() => expect(s3.discardStagingFile).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Restore now/ })).not.toBeInTheDocument());
+    expect(toast).not.toHaveBeenCalledWith(expect.anything(), "success");
+  });
+
+  it("reports completion after an S3 checkpoint restore succeeds", async () => {
+    api.listCheckpoints.mockResolvedValue([{ ...version, file_exists: false, remote_key: "p/public/v1.sql" }]);
+    s3.startS3Download.mockResolvedValue(["dl-1", "/cache/s3-staging/d_v1.sql"]);
+    backup.startDatabaseRestore.mockResolvedValue("restore-1");
+    renderModal();
+    await openRestoreTab();
+    fireEvent.click(screen.getByRole("button", { name: /Restore this version/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Restore now/ }));
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "dl-1")).toBe(true));
+    useBackupStore.getState().updateJob("dl-1", "completed");
+    await waitFor(() => expect(useBackupStore.getState().jobs.some((job) => job.id === "restore-1")).toBe(true));
+    useBackupStore.getState().updateJob("restore-1", "completed");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Restore Completed!", "success"));
   });
 
   it("links a typed local path, prefilling the version name from it", async () => {

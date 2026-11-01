@@ -66,6 +66,8 @@ export function nextColumnRange(
 
 export interface ColumnWindow {
   windowCols: string[];
+  /** Index (into the full column list) of the first rendered column. */
+  startIndex: number;
   /** Width of the unrendered columns left of the window. */
   padLeft: number;
   /** Width of the unrendered columns right of the window. */
@@ -123,6 +125,7 @@ export function useColumnWindow(
   const windowCols = useMemo(() => cols.slice(start, end), [cols, start, end]);
   return {
     windowCols,
+    startIndex: start,
     padLeft: offsets[start] ?? 0,
     padRight: (offsets[count] ?? 0) - (offsets[end] ?? 0),
   };

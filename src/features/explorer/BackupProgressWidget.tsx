@@ -4,7 +4,8 @@ import { IconButton, JobRow } from "../../shared/ds";
 import { BackupJobsModal } from "./BackupJobsModal";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ExportJobDetails } from "../export/ExportJobDetails";
-import { JOB_TYPE_LABEL, hasPercentProgress, jobTitleKey, jobType } from "./jobMeta";
+import { JOB_TYPE_LABEL, hasPercentProgress, jobTitleKey, jobType, jobWarningKey } from "./jobMeta";
+import { BackupCancelAction } from "./BackupCancelAction";
 
 const AUTO_HIDE_MS = 5000;
 
@@ -14,7 +15,6 @@ const fileNameOf = (path?: string) => (path ? path.split(/[/\\]/).pop() || path 
 export function BackupProgressWidget() {
   const { t } = useTranslation();
   const jobs = useBackupStore((s) => s.jobs);
-  const runningJobs = jobs.filter((j) => j.status === "running");
 
   const [showManager, setShowManager] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -27,6 +27,7 @@ export function BackupProgressWidget() {
       return;
     }
 
+    const runningJobs = jobs.filter((j) => j.status === "running");
     // Prefer currently running job, otherwise the latest job
     const active = runningJobs[0] || jobs[0];
     setLatestJob(active);
@@ -42,12 +43,13 @@ export function BackupProgressWidget() {
         return () => clearTimeout(timer);
       }
     }
-  }, [jobs, runningJobs.length]);
+  }, [jobs]);
 
   if (!visible || !latestJob) return null;
 
   const filePath = latestJob.filePath || latestJob.outputPath;
   const kind = jobType(latestJob);
+  const warning = jobWarningKey(latestJob);
 
   return (
     <>
@@ -63,13 +65,14 @@ export function BackupProgressWidget() {
               status={latestJob.status === "completed" ? "done" : latestJob.status}
               icon={kind === "restore" || kind === "download" ? "upload" : "download"}
               progress={hasPercentProgress(latestJob) ? Math.min(100, Math.max(0, latestJob.progress)) : undefined}
-              error={latestJob.error}
+              error={warning ? [t(warning), latestJob.error].filter(Boolean).join(" ") : latestJob.error}
             />
           </div>
           <IconButton icon="external" label={t("openTasksManager")} onClick={() => setShowManager(true)} />
           <IconButton icon="x" label={t("dismiss")} onClick={() => setVisible(false)} />
         </div>
         {kind === "export" && <ExportJobDetails job={latestJob} />}
+        {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction key={latestJob.id} job={latestJob} />}
       </div>
 
       {showManager && <BackupJobsModal onClose={() => setShowManager(false)} />}

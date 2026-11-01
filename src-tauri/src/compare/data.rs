@@ -2,9 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
-use crate::compare::schema::quote_redis_arg;
 use crate::drivers::export_stream::SqlRenderer;
-use crate::drivers::sql_render::{MysqlRenderer, PgRenderer};
+pub use crate::drivers::sync_render::generate_data_dml;
 use crate::error::AppError;
 use crate::model::{DataSyncOptions, QueryResult, RowUpdateDiff, TableDataDiff};
 
@@ -94,20 +93,17 @@ pub fn compare_table_data(
     let mut target_map: BTreeMap<String, (Value, ColumnMap, ColumnMap)> = BTreeMap::new();
     if !target_data.rows.is_empty() {
         let mut tgt_pk_indices = Vec::with_capacity(clean_pks.len());
-        let mut all_pks_present = true;
         for pk in &clean_pks {
-            if let Some(idx) = target_data.column_index(pk) {
-                tgt_pk_indices.push((pk.clone(), idx));
-            } else {
-                all_pks_present = false;
-                break;
-            }
+            let idx = target_data.column_index(pk).ok_or_else(|| {
+                AppError::new(format!(
+                    "Missing PK column '{pk}' in target table '{table_name}'"
+                ))
+            })?;
+            tgt_pk_indices.push((pk.clone(), idx));
         }
-        if all_pks_present {
-            for row in &target_data.rows {
-                let (key, pk_val, pk_map) = extract_pk_key_and_map(row, &tgt_pk_indices)?;
-                target_map.insert(key, (pk_val, pk_map, row_to_map(&target_data.columns, row)));
-            }
+        for row in &target_data.rows {
+            let (key, pk_val, pk_map) = extract_pk_key_and_map(row, &tgt_pk_indices)?;
+            target_map.insert(key, (pk_val, pk_map, row_to_map(&target_data.columns, row)));
         }
     }
 
@@ -210,214 +206,13 @@ fn build_pk_where_clause(
     )
 }
 
-fn value_as_plain_str(val: &Value) -> String {
-    match val {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    }
-}
-
-fn generate_mongo_data_dml(diff: &TableDataDiff, options: &DataSyncOptions) -> String {
-    let mut mql = String::new();
-    let coll = &diff.table_name;
-
-    for row in &diff.inserts {
-        let doc_json = serde_json::to_string(row).unwrap_or_else(|_| "{}".to_string());
-        mql.push_str(&format!("db.{coll}.insertOne({doc_json});\n"));
-    }
-
-    for row in &diff.updates {
-        if row.changed_columns.is_empty() {
-            continue;
-        }
-        let filter_map = if !row.pk_values.is_empty() {
-            row.pk_values.clone()
-        } else {
-            let mut m = ColumnMap::new();
-            m.insert(diff.pk_column.clone(), row.pk_value.clone());
-            m
-        };
-        let filter_json = serde_json::to_string(&filter_map).unwrap_or_else(|_| "{}".to_string());
-        let set_json = serde_json::json!({ "$set": row.changed_columns }).to_string();
-        mql.push_str(&format!(
-            "db.{coll}.updateOne({filter_json}, {set_json});\n"
-        ));
-    }
-
-    if options.include_deletes {
-        for (idx, pk_val) in diff.deletes.iter().enumerate() {
-            let filter_map = if let Some(m) = diff.delete_keys.get(idx) {
-                if !m.is_empty() {
-                    m.clone()
-                } else {
-                    let mut fallback = ColumnMap::new();
-                    fallback.insert(diff.pk_column.clone(), pk_val.clone());
-                    fallback
-                }
-            } else {
-                let mut fallback = ColumnMap::new();
-                fallback.insert(diff.pk_column.clone(), pk_val.clone());
-                fallback
-            };
-            let filter_json =
-                serde_json::to_string(&filter_map).unwrap_or_else(|_| "{}".to_string());
-            mql.push_str(&format!("db.{coll}.deleteOne({filter_json});\n"));
-        }
-    }
-
-    mql
-}
-
-fn generate_redis_data_dml(diff: &TableDataDiff, options: &DataSyncOptions) -> String {
-    let mut script = String::new();
-    let quoted_key = quote_redis_arg(&diff.table_name);
-
-    match diff.pk_column.as_str() {
-        "Key" => {
-            for row in &diff.inserts {
-                if let Some(val) = row.get("Value") {
-                    script.push_str(&format!(
-                        "SET {quoted_key} {}\n",
-                        quote_redis_arg(&value_as_plain_str(val))
-                    ));
-                }
-            }
-            for upd in &diff.updates {
-                if let Some(val) = upd.changed_columns.get("Value") {
-                    script.push_str(&format!(
-                        "SET {quoted_key} {}\n",
-                        quote_redis_arg(&value_as_plain_str(val))
-                    ));
-                }
-            }
-            if options.include_deletes && !diff.deletes.is_empty() {
-                script.push_str(&format!("DEL {quoted_key}\n"));
-            }
-        }
-        "Field" => {
-            for row in &diff.inserts {
-                if let (Some(field), Some(val)) = (row.get("Field"), row.get("Value")) {
-                    script.push_str(&format!(
-                        "HSET {quoted_key} {} {}\n",
-                        quote_redis_arg(&value_as_plain_str(field)),
-                        quote_redis_arg(&value_as_plain_str(val))
-                    ));
-                }
-            }
-            for upd in &diff.updates {
-                if let Some(val) = upd.changed_columns.get("Value") {
-                    script.push_str(&format!(
-                        "HSET {quoted_key} {} {}\n",
-                        quote_redis_arg(&value_as_plain_str(&upd.pk_value)),
-                        quote_redis_arg(&value_as_plain_str(val))
-                    ));
-                }
-            }
-            if options.include_deletes {
-                for del_pk in &diff.deletes {
-                    script.push_str(&format!(
-                        "HDEL {quoted_key} {}\n",
-                        quote_redis_arg(&value_as_plain_str(del_pk))
-                    ));
-                }
-            }
-        }
-        "Member" => {
-            let is_zset = diff.inserts.iter().any(|r| r.contains_key("Score"))
-                || diff
-                    .updates
-                    .iter()
-                    .any(|u| u.changed_columns.contains_key("Score"));
-            if is_zset {
-                for row in &diff.inserts {
-                    if let (Some(member), Some(score)) = (row.get("Member"), row.get("Score")) {
-                        script.push_str(&format!(
-                            "ZADD {quoted_key} {} {}\n",
-                            value_as_plain_str(score),
-                            quote_redis_arg(&value_as_plain_str(member))
-                        ));
-                    }
-                }
-                for upd in &diff.updates {
-                    if let Some(score) = upd.changed_columns.get("Score") {
-                        script.push_str(&format!(
-                            "ZADD {quoted_key} {} {}\n",
-                            value_as_plain_str(score),
-                            quote_redis_arg(&value_as_plain_str(&upd.pk_value))
-                        ));
-                    }
-                }
-                if options.include_deletes {
-                    for del_pk in &diff.deletes {
-                        script.push_str(&format!(
-                            "ZREM {quoted_key} {}\n",
-                            quote_redis_arg(&value_as_plain_str(del_pk))
-                        ));
-                    }
-                }
-            } else {
-                for row in &diff.inserts {
-                    if let Some(member) = row.get("Member") {
-                        script.push_str(&format!(
-                            "SADD {quoted_key} {}\n",
-                            quote_redis_arg(&value_as_plain_str(member))
-                        ));
-                    }
-                }
-                if options.include_deletes {
-                    for del_pk in &diff.deletes {
-                        script.push_str(&format!(
-                            "SREM {quoted_key} {}\n",
-                            quote_redis_arg(&value_as_plain_str(del_pk))
-                        ));
-                    }
-                }
-            }
-        }
-        "Index" => {
-            for row in &diff.inserts {
-                if let Some(val) = row.get("Value") {
-                    script.push_str(&format!(
-                        "RPUSH {quoted_key} {}\n",
-                        quote_redis_arg(&value_as_plain_str(val))
-                    ));
-                }
-            }
-            for upd in &diff.updates {
-                if let Some(val) = upd.changed_columns.get("Value") {
-                    script.push_str(&format!(
-                        "LSET {quoted_key} {} {}\n",
-                        value_as_plain_str(&upd.pk_value),
-                        quote_redis_arg(&value_as_plain_str(val))
-                    ));
-                }
-            }
-        }
-        _ => {}
-    }
-
-    script
-}
-
 #[must_use]
-pub fn generate_data_dml(
+pub(crate) fn generate_sql_data_dml(
+    renderer: &dyn SqlRenderer,
     diff: &TableDataDiff,
-    target_engine: &str,
     options: &DataSyncOptions,
 ) -> String {
-    match target_engine {
-        "mongodb" => return generate_mongo_data_dml(diff, options),
-        "redis" => return generate_redis_data_dml(diff, options),
-        _ => {}
-    }
-
     let mut sql = String::new();
-    let renderer: &dyn SqlRenderer = if target_engine == "mysql" {
-        &MysqlRenderer
-    } else {
-        &PgRenderer
-    };
     let quoted_table = quote_qualified(renderer, &diff.table_name);
 
     // 1. INSERTs
@@ -608,9 +403,29 @@ mod tests {
         let mongo_diff =
             compare_table_data("users", &["_id".to_string()], mongo_src, mongo_tgt, false).unwrap();
         let mql = generate_data_dml(&mongo_diff, "mongodb", &DataSyncOptions::default());
-        assert!(mql.contains("db.users.insertOne("));
-        assert!(mql.contains("db.users.updateOne({\"_id\":\"id1\"}"));
-        assert!(mql.contains("db.users.deleteOne({\"_id\":\"id3\"});"));
+        assert!(mql.contains("db.getCollection(\"users\").insertOne("));
+        assert!(mql.contains("db.getCollection(\"users\").updateOne({\"_id\":\"id1\"}"));
+        assert!(mql.contains("db.getCollection(\"users\").deleteOne({\"_id\":\"id3\"});"));
+
+        // Collection name containing dots and quotes cannot break out of getCollection("...")
+        let mut injected_diff = mongo_diff.clone();
+        injected_diff.table_name = "evil\").drop(); db.users".to_string();
+        let injected_mql =
+            generate_data_dml(&injected_diff, "mongodb", &DataSyncOptions::default());
+        assert!(injected_mql.contains(
+            "db.getCollection(\"evil\\\").drop(); db.users\").deleteOne({\"_id\":\"id3\"});"
+        ));
+        for line in injected_mql.lines().filter(|l| !l.trim().is_empty()) {
+            let parsed = crate::drivers::mongo_utils::parse_mql(line).unwrap();
+            match parsed {
+                crate::drivers::mongo_utils::MqlOp::Insert { collection, .. }
+                | crate::drivers::mongo_utils::MqlOp::UpdateOne { collection, .. }
+                | crate::drivers::mongo_utils::MqlOp::DeleteOne { collection, .. } => {
+                    assert_eq!(collection, "evil\").drop(); db.users");
+                }
+                other => panic!("unexpected op: {other:?}"),
+            }
+        }
 
         let redis_src = QueryResult {
             columns: vec!["Field".to_string(), "Value".to_string()],
@@ -656,5 +471,22 @@ mod tests {
         let diff = compare_table_data("t", &["id".to_string()], empty, target, false).unwrap();
         assert!(diff.inserts.is_empty() && diff.updates.is_empty());
         assert_eq!(diff.deletes, vec![json!(9)]);
+    }
+
+    #[test]
+    fn rejects_target_rows_without_the_requested_primary_key() {
+        let target = QueryResult {
+            columns: vec!["other".to_string()],
+            rows: vec![vec![json!(9)]],
+            ..QueryResult::default()
+        };
+        assert!(compare_table_data(
+            "t",
+            &["id".to_string()],
+            QueryResult::default(),
+            target,
+            false
+        )
+        .is_err());
     }
 }

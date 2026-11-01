@@ -22,7 +22,8 @@ function openAgentDiagram(args: Record<string, unknown>) {
   });
 }
 
-vi.mock("../explorer/schemaApi", () => ({
+vi.mock("../explorer/schemaApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../explorer/schemaApi")>()),
   listDatabases: vi.fn(),
   switchMongoDb: vi.fn(),
   describeSchema: vi.fn(),
@@ -157,7 +158,7 @@ describe("ErDiagramWorkspace UI & Features", () => {
     render(<ErDiagramWorkspace connId={object.connId} dbType="postgres" database={object.database} />);
     await waitFor(() => expect(screen.getByTestId("er-relation-focus-banner")).toBeTruthy());
     expect((await run).receipt?.status).toBe("applied");
-    expect(schemaApi.switchMongoDb).toHaveBeenCalledWith("conn-1", "public");
+    expect(schemaApi.describeSchema).toHaveBeenCalledWith("conn-1", "public");
   });
 
   it("reports an agent-requested missing table without claiming the focus was applied", async () => {
@@ -648,6 +649,45 @@ describe("ErDiagramWorkspace UI & Features", () => {
       expect(container.querySelector('[data-er-node-id="users"]')).toBeTruthy();
       expect(container.querySelector('[data-er-node-id="orders"]')).toBeTruthy();
       expect(container.querySelector('[data-er-node-id="order_items"]')).toBeTruthy();
+    });
+  });
+
+  it("passes the active ER diagram namespace to executeErSql in ForwardEngineeringModal", async () => {
+    vi.mocked(erApi.executeErSql).mockResolvedValue();
+    render(<ErDiagramWorkspace connId="conn-1" dbType="postgres" database="sales" />);
+    await waitFor(() => {
+      expect(screen.getByText("users")).toBeTruthy();
+    });
+
+    // Add a new table so ForwardEngineeringModal has pending DDL changes
+    fireEvent.click(screen.getByRole("button", { name: /^Add Table|^Thêm bảng/i }));
+    const nameInput = screen.getByPlaceholderText(/Enter table name|Nhập tên bảng/i);
+    fireEvent.change(nameInput, { target: { value: "invoices" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create table|Tạo bảng/i }));
+
+    // Open ForwardEngineeringModal via "Sync Database" CTA
+    const syncBtn = screen.getByRole("button", { name: /Sync Database|Đồng bộ DB/i });
+    fireEvent.click(syncBtn);
+
+    const dialog = await screen.findByRole("dialog");
+    const applyBtn = within(dialog).getByRole("button", {
+      name: /Run Migration|Thực thi|Execute/i,
+    });
+    fireEvent.click(applyBtn);
+
+    // Confirm modal dialog
+    const confirmDialog = await screen.findByRole("alertdialog");
+    const confirmBtn = within(confirmDialog).getByRole("button", {
+      name: /Run Migration|Thực thi|Execute/i,
+    });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(erApi.executeErSql).toHaveBeenCalledWith(
+        "conn-1",
+        expect.stringContaining('CREATE TABLE "invoices"'),
+        "sales"
+      );
     });
   });
 });

@@ -5,7 +5,15 @@ import { useToast } from "../../shared/ui/Toast";
 import { useTranslation } from "../../hooks/useTranslation";
 import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { DocDeleteDialog, EditDocumentModal } from "./DocumentDialogs";
-import { FIELD_TYPES, convertToType, defaultForType, isCurrentType, type FieldType } from "./documentFieldTypes";
+import {
+  FIELD_TYPES,
+  convertToType,
+  defaultForType,
+  formatDocPkDisplay,
+  isCurrentType,
+  serializeDocPkKey,
+  type FieldType,
+} from "./documentFieldTypes";
 
 /** Fields shown before the user expands the card. */
 const COLLAPSED_FIELDS = 6;
@@ -13,19 +21,20 @@ const COPIED_RESET_MS = 1200;
 const ID_PREVIEW_CHARS = 30;
 
 export interface DocumentCardProps {
+  objectId: string;
   doc: Record<string, unknown>;
   index: number;
   primaryKey?: string;
   onDelete?: (doc: Record<string, unknown>) => Promise<void>;
-  onEdit?: (idHex: string, json: string) => Promise<void>;
-  onUpdateField?: (idHex: string, key: string, newValue: unknown) => Promise<void>;
+  onEdit?: (pkValue: unknown, json: string) => Promise<void>;
+  onUpdateField?: (pkValue: unknown, key: string, newValue: unknown) => Promise<void>;
   isSelected: boolean;
   onToggleSelect: (id: string) => void;
   isMongo?: boolean;
 }
 
 export const DocumentCard = memo(function DocumentCard({
-  doc, index, primaryKey = "_id", onDelete, onEdit, onUpdateField, isSelected, onToggleSelect, isMongo = false,
+  objectId, doc, index, primaryKey = "_id", onDelete, onEdit, onUpdateField, isSelected, onToggleSelect, isMongo = false,
 }: DocumentCardProps) {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -39,8 +48,15 @@ export const DocumentCard = memo(function DocumentCard({
   const [newFieldName, setNewFieldName] = useState("");
   const [newFieldType, setNewFieldType] = useState<FieldType>("string");
 
-  const idHex = doc[primaryKey] !== undefined && doc[primaryKey] !== null ? String(doc[primaryKey]) : "";
-  const idVal = doc[primaryKey] !== undefined ? String(doc[primaryKey]) : null;
+  const pkValue =
+    doc[primaryKey] !== undefined
+      ? doc[primaryKey]
+      : doc._id !== undefined
+      ? doc._id
+      : doc.id;
+  const hasPk = pkValue !== undefined && pkValue !== null;
+  const idDisplay = hasPk ? formatDocPkDisplay(pkValue) : "";
+  const idSelectKey = hasPk ? serializeDocPkKey(pkValue) : null;
   const entries = Object.entries(doc);
   const shown = expanded ? entries : entries.slice(0, COLLAPSED_FIELDS);
   const hiddenCount = entries.length - COLLAPSED_FIELDS;
@@ -60,9 +76,9 @@ export const DocumentCard = memo(function DocumentCard({
 
   /** Replaces the whole document, then toasts the outcome. Returns whether it succeeded. */
   const replaceDoc = async (next: Record<string, unknown>, successMsg: string): Promise<boolean> => {
-    if (!onEdit || !idHex) return false;
+    if (!onEdit || !hasPk) return false;
     try {
-      await onEdit(idHex, JSON.stringify(next));
+      await onEdit(pkValue, JSON.stringify(next));
       toast(successMsg, "success");
       return true;
     } catch (e) {
@@ -106,13 +122,13 @@ export const DocumentCard = memo(function DocumentCard({
         style={{ background: isSelected ? "var(--selection)" : undefined }}
       >
         <header className="ed-card-head" style={{ padding: "6px var(--space-3)" }}>
-          {idVal ? (
-            <Checkbox checked={isSelected} aria-label={t("docSelectCard")} onChange={() => onToggleSelect(idVal)} />
+          {idSelectKey ? (
+            <Checkbox checked={isSelected} aria-label={t("docSelectCard")} onChange={() => onToggleSelect(idSelectKey)} />
           ) : null}
           <span className="ed-t-caption" style={{ fontFamily: "var(--font-mono)" }}>#{index + 1}</span>
-          {idVal ? (
-            <span className="ed-t-caption" style={{ fontFamily: "var(--font-mono)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={idVal}>
-              {idVal.length > ID_PREVIEW_CHARS ? `${idVal.slice(0, ID_PREVIEW_CHARS)}…` : idVal}
+          {idDisplay ? (
+            <span className="ed-t-caption" style={{ fontFamily: "var(--font-mono)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={idDisplay}>
+              {idDisplay.length > ID_PREVIEW_CHARS ? `${idDisplay.slice(0, ID_PREVIEW_CHARS)}…` : idDisplay}
             </span>
           ) : null}
           <span style={{ flex: 1 }} />
@@ -124,7 +140,7 @@ export const DocumentCard = memo(function DocumentCard({
           <div className="ed-kv" style={{ gridTemplateColumns: "minmax(80px, max-content) minmax(0, 1fr) auto" }}>
             {shown.map(([key, value]) => {
               const bson = detectBsonType(value);
-              const editable = (isMongo || key !== primaryKey) && !!onUpdateField;
+              const editable = key !== primaryKey && !!onUpdateField;
               return (
                 <Fragment key={key}>
                   <span className="ed-kv-k" title={key}>
@@ -135,7 +151,7 @@ export const DocumentCard = memo(function DocumentCard({
                       value={value}
                       depth={0}
                       isEditable={editable}
-                      onChange={(newValue) => (onUpdateField && idHex ? onUpdateField(idHex, key, newValue) : Promise.resolve())}
+                      onChange={(newValue) => (onUpdateField && hasPk ? onUpdateField(pkValue, key, newValue) : Promise.resolve())}
                     />
                   </div>
                   {isMongo && onEdit ? (
@@ -187,7 +203,9 @@ export const DocumentCard = memo(function DocumentCard({
       {showDelete ? <DocDeleteDialog doc={doc} index={index} onConfirm={handleDelete} onCancel={() => setShowDelete(false)} /> : null}
       {showEdit && onEdit ? (
         <EditDocumentModal
+          objectId={objectId}
           doc={doc}
+          pkValue={pkValue}
           onSave={async (id, json) => { await onEdit(id, json); setShowEdit(false); }}
           onCancel={() => setShowEdit(false)}
         />

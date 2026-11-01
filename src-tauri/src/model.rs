@@ -55,12 +55,19 @@ pub struct TableInfo {
     pub name: String,
 }
 
+/// Tables of a namespace plus whether the engine stopped listing early (e.g. a capped Redis SCAN).
+#[derive(Serialize)]
+pub struct TableListing {
+    pub tables: Vec<TableInfo>,
+    pub truncated: bool,
+}
+
 #[derive(Serialize)]
 pub struct SchemaInfo {
     pub name: String,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColumnInfo {
     pub name: String,
     pub data_type: String,
@@ -68,10 +75,14 @@ pub struct ColumnInfo {
     pub is_pk: bool,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableSchemaInfo {
     pub table_name: String,
     pub columns: Vec<ColumnInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<IndexInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_keys: Vec<ForeignKeyInfo>,
 }
 
 /// Kind of a searchable schema object.
@@ -107,23 +118,25 @@ pub struct RefactorPreview {
     pub generated_ddl: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct IndexInfo {
     pub name: String,
     pub columns: String,
     pub is_unique: bool,
     pub index_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ForeignKeyInfo {
     pub name: String,
     pub columns: String,
     pub referenced_table: String,
     pub referenced_columns: String,
+    #[serde(default)]
     pub on_update: Option<String>,
+    #[serde(default)]
     pub on_delete: Option<String>,
 }
 
@@ -265,15 +278,25 @@ pub struct ConnectionMeta {
 #[derive(Deserialize, Clone)]
 pub struct InsertRowInput {
     pub table: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub values: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Input for updating a row
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, Default)]
 pub struct UpdateRowInput {
     pub table: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
     pub pk_column: String,
+    #[serde(default)]
     pub pk_value: serde_json::Value,
+    #[serde(default)]
+    pub pk_columns: Vec<String>,
+    #[serde(default)]
+    pub pk_values: Vec<serde_json::Value>,
     pub values: serde_json::Map<String, serde_json::Value>,
     /// Values the changed columns must still hold; when non-empty the update only matches the
     /// row if they do (NULL-safe), so a concurrent change is detected instead of overwritten.
@@ -282,11 +305,76 @@ pub struct UpdateRowInput {
 }
 
 /// Input for deleting a row
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, Default)]
 pub struct DeleteRowInput {
     pub table: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
     pub pk_column: String,
+    #[serde(default)]
     pub pk_value: serde_json::Value,
+    #[serde(default)]
+    pub pk_columns: Vec<String>,
+    #[serde(default)]
+    pub pk_values: Vec<serde_json::Value>,
+}
+
+fn resolve_pk_pairs<'a>(
+    pk_column: &'a str,
+    pk_value: &'a serde_json::Value,
+    pk_columns: &'a [String],
+    pk_values: &'a [serde_json::Value],
+) -> Result<Vec<(&'a str, &'a serde_json::Value)>, crate::error::AppError> {
+    if !pk_columns.is_empty() || !pk_values.is_empty() {
+        if pk_columns.is_empty() || pk_columns.len() != pk_values.len() {
+            return Err(crate::error::AppError::new(
+                "Primary key columns and values must be non-empty and have the same length.",
+            ));
+        }
+        return Ok(pk_columns
+            .iter()
+            .map(String::as_str)
+            .zip(pk_values.iter())
+            .collect());
+    }
+    if pk_column.trim().is_empty() {
+        return Err(crate::error::AppError::new(
+            "Primary key column cannot be empty.",
+        ));
+    }
+    Ok(vec![(pk_column, pk_value)])
+}
+
+impl UpdateRowInput {
+    pub fn pk_pairs(&self) -> Result<Vec<(&str, &serde_json::Value)>, crate::error::AppError> {
+        resolve_pk_pairs(
+            &self.pk_column,
+            &self.pk_value,
+            &self.pk_columns,
+            &self.pk_values,
+        )
+    }
+
+    #[must_use]
+    pub fn pk_display(&self) -> String {
+        if !self.pk_values.is_empty() {
+            serde_json::Value::Array(self.pk_values.clone()).to_string()
+        } else {
+            self.pk_value.to_string()
+        }
+    }
+}
+
+impl DeleteRowInput {
+    pub fn pk_pairs(&self) -> Result<Vec<(&str, &serde_json::Value)>, crate::error::AppError> {
+        resolve_pk_pairs(
+            &self.pk_column,
+            &self.pk_value,
+            &self.pk_columns,
+            &self.pk_values,
+        )
+    }
 }
 
 /// Result for execute operations (INSERT/UPDATE/DELETE/DDL)
@@ -300,6 +388,8 @@ pub struct ExecResult {
 #[derive(Deserialize)]
 pub struct InsertDocumentInput {
     pub collection: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub document: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -307,6 +397,8 @@ pub struct InsertDocumentInput {
 #[derive(Deserialize)]
 pub struct UpdateDocumentInput {
     pub collection: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub update: serde_json::Map<String, serde_json::Value>,
     #[allow(dead_code)]
@@ -317,6 +409,8 @@ pub struct UpdateDocumentInput {
 #[derive(Deserialize)]
 pub struct DeleteDocumentInput {
     pub collection: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub filter: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -324,6 +418,8 @@ pub struct DeleteDocumentInput {
 #[derive(Deserialize)]
 pub struct ReplaceDocumentInput {
     pub collection: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub replacement: serde_json::Map<String, serde_json::Value>,
     #[allow(dead_code)]
@@ -334,6 +430,8 @@ pub struct ReplaceDocumentInput {
 #[derive(Deserialize, Clone)]
 pub struct BatchEditInput {
     pub table: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub updates: Vec<UpdateRowInput>,
     pub inserts: Vec<InsertRowInput>,
     pub deletes: Vec<DeleteRowInput>,
@@ -353,13 +451,37 @@ pub struct ColumnDiff {
     pub is_pk: bool,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexDiff {
+    pub name: String,
+    pub diff_type: String, // "ADD", "DROP", "ALTER"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_index: Option<IndexInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_index: Option<IndexInfo>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForeignKeyDiff {
+    pub name: String,
+    pub diff_type: String, // "ADD", "DROP", "ALTER"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_fk: Option<ForeignKeyInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_fk: Option<ForeignKeyInfo>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableDiff {
     pub name: String,
     pub diff_type: String, // "CREATE", "DROP", "ALTER", "EQUAL"
     pub columns: Vec<ColumnDiff>,
     #[serde(default)]
     pub pk_columns: Vec<String>,
+    #[serde(default)]
+    pub index_diffs: Vec<IndexDiff>,
+    #[serde(default)]
+    pub fk_diffs: Vec<ForeignKeyDiff>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

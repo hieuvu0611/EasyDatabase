@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { Alert, Button, Checkbox, EmptyState, Pagination, Spinner } from "../../shared/ds";
 import type { OpenObject } from "../../stores/workspaceStore";
-import { FilterBar } from "../../components/FilterBar";
+import { GridFilterBar } from "./filter/GridFilterBar";
 import { useTranslation } from "../../hooks/useTranslation";
 import { useDocumentData } from "./useDocumentData";
 import { DocumentCard } from "./DocumentCard";
 import { DocumentFilterField } from "./DocumentFilterField";
 import { BulkDeleteDialog, InsertDocumentForm } from "./DocumentDialogs";
 import { ObjectViewToolbar } from "./ObjectViewToolbar";
+import { serializeDocPkKey } from "./documentFieldTypes";
 
 /** Minimum card width; cards fill the row (auto-fill) so wide windows show 2-3 columns. */
 const CARD_MIN_WIDTH = 280;
@@ -22,6 +23,7 @@ export function DocumentView({ object }: { object: OpenObject }) {
   const insertLabel = isMongo ? t("docInsertDocument") : t("docInsertRow");
   const insertForm = (
     <InsertDocumentForm
+      objectId={object.id}
       onInsert={async (json) => { await d.handleInsert(json); setShowInsert(false); }}
       onCancel={() => setShowInsert(false)}
     />
@@ -47,18 +49,25 @@ export function DocumentView({ object }: { object: OpenObject }) {
       <div className="flex flex-col gap-3">
         <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}px, 1fr))`, alignItems: "start" }}>
           {d.docs.slice(0, d.renderedCount).map((doc, i) => {
-            const pk = doc[d.primaryKey];
-            const rowId = pk !== undefined ? String(pk) : (doc._id !== undefined ? String(doc._id) : (doc.id !== undefined ? String(doc.id) : String(i)));
+            const pk =
+              doc[d.primaryKey] !== undefined
+                ? doc[d.primaryKey]
+                : doc._id !== undefined
+                ? doc._id
+                : doc.id;
+            const serializedPk = pk !== undefined && pk !== null ? serializeDocPkKey(pk) : "";
+            const rowId = serializedPk || String(i);
             return (
               <DocumentCard
                 key={rowId}
+                objectId={object.id}
                 doc={doc}
                 index={d.page * d.pageSize + i}
                 primaryKey={d.primaryKey}
                 onDelete={d.handleDelete}
                 onEdit={d.handleEdit}
                 onUpdateField={d.handleUpdateField}
-                isSelected={pk !== undefined ? d.selectedIds.has(String(pk)) : false}
+                isSelected={serializedPk ? d.selectedIds.has(serializedPk) : false}
                 onToggleSelect={d.onToggleSelect}
                 isMongo={isMongo}
               />
@@ -73,7 +82,30 @@ export function DocumentView({ object }: { object: OpenObject }) {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <ObjectViewToolbar object={object} onRefresh={() => d.setRefreshKey((k) => k + 1)} isRefreshing={d.loading}>
-        {isMongo ? null : (
+        {isMongo ? (
+          <GridFilterBar
+            connId={object.connId}
+            table={object.table}
+            engine={object.engine}
+            columns={d.columns}
+            appliedFilter={d.appliedFilter}
+            orderBy={d.mongoSort}
+            isPaused={d.isFilterPaused}
+            filterError={d.error}
+            mongoOptions={{
+              project: d.mongoProject,
+              onProjectChange: d.setMongoProject,
+              skip: d.mongoSkip,
+              onSkipChange: d.setMongoSkip,
+              limit: d.mongoLimit,
+              onLimitChange: d.setMongoLimit,
+            }}
+            onApplyFilter={(filter, orderBy) => d.handleApplyFilter(filter, orderBy)}
+            onOrderByChange={d.setMongoSort}
+            onTogglePause={() => d.setIsFilterPaused((prev) => !prev)}
+            onClearFilter={d.handleClearFilter}
+          />
+        ) : (
           <DocumentFilterField initialFilter={d.appliedFilter} onApply={(f) => { d.setAppliedFilter(f); d.setPage(0); }} />
         )}
         {result && result.rows.length > 0 ? (
@@ -89,35 +121,6 @@ export function DocumentView({ object }: { object: OpenObject }) {
           </Button>
         ) : null}
       </ObjectViewToolbar>
-      {isMongo ? (
-        <FilterBar
-          columns={d.columns.map((c) => c.name)}
-          columnMeta={d.columns.map((c) => ({ name: c.name, data_type: c.data_type }))}
-          tableName={object.table}
-          filters={[]}
-          onChange={() => {}}
-          onApply={d.handleApplyFilter}
-          onClear={d.handleClearFilter}
-          isMongo={true}
-          mongoFilter={d.mongoFilter}
-          onMongoFilterChange={d.setMongoFilter}
-          mongoProject={d.mongoProject}
-          onMongoProjectChange={d.setMongoProject}
-          mongoSort={d.mongoSort}
-          onMongoSortChange={d.setMongoSort}
-          mongoSkip={d.mongoSkip}
-          onMongoSkipChange={d.setMongoSkip}
-          mongoLimit={d.mongoLimit}
-          onMongoLimitChange={d.setMongoLimit}
-          hasActiveFilter={
-            (d.mongoFilter.trim() !== "" && d.mongoFilter.trim() !== "{}") ||
-            d.mongoProject.trim() !== "" ||
-            d.mongoSort.trim() !== "" ||
-            d.mongoSkip > 0 ||
-            d.mongoLimit > 0
-          }
-        />
-      ) : null}
 
       <div className="flex-1 overflow-auto p-3 min-h-0">{renderBody()}</div>
 

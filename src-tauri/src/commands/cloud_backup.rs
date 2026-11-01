@@ -12,6 +12,8 @@ use crate::cloud::{self, s3};
 use crate::commands::backup_import::BackupStatusPayload;
 use crate::commands::settings::{load_settings_internal, S3Config};
 use crate::error::AppError;
+use crate::state::AppState;
+use tauri::State;
 
 /// Listing/testing is a single round trip; don't let a dead endpoint hang the UI.
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -82,6 +84,7 @@ pub async fn start_s3_upload(
     namespace: String,
     file_name: String,
     app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<(String, String), AppError> {
     let local = PathBuf::from(&staging_path);
     cloud::ensure_in_staging(&cloud::staging_root()?, &local)?;
@@ -89,6 +92,8 @@ pub async fn start_s3_upload(
     let key = cloud::object_key(&cfg.prefix, &namespace, &file_name)?;
     let store = s3::build_store(&cfg).await?;
     let job_id = uuid::Uuid::new_v4().to_string();
+    let cancellation = state.register_transfer(&job_id);
+    let state = state.inner().clone();
     let (id, object_key) = (job_id.clone(), key.clone());
     tauri::async_runtime::spawn(async move {
         emit(&app_handle, &id, "upload", "running", 0, None);
@@ -97,10 +102,24 @@ pub async fn start_s3_upload(
             &local,
             &object_key,
             progress_emitter(&app_handle, &id, "upload"),
+            &cancellation,
         )
         .await;
-        // The staging copy is disposable either way; a leftover only wastes cache space.
-        let _ = tokio::fs::remove_file(&local).await;
+        let result = match tokio::fs::remove_file(&local).await {
+            Ok(()) => result,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => result,
+            Err(error) => {
+                let previous = match result {
+                    Ok(true) => "Upload completed".to_owned(),
+                    Ok(false) => "Upload cancelled".to_owned(),
+                    Err(error) => error.to_string(),
+                };
+                Err(AppError::new(format!(
+                    "{previous}; failed to remove staging file: {error}"
+                )))
+            }
+        };
+        state.finish_transfer(&id);
         finish(&app_handle, &id, "upload", result);
     });
     Ok((job_id, key))
@@ -114,6 +133,7 @@ pub async fn start_s3_download(
     key: String,
     bucket: Option<String>,
     app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<(String, String), AppError> {
     let mut cfg = configured().await?;
     cloud::validate_object_key(&key)?;
@@ -126,6 +146,8 @@ pub async fn start_s3_download(
     let local = cloud::staging_path(&root, file_name)?;
     let store = s3::build_store(&cfg).await?;
     let job_id = uuid::Uuid::new_v4().to_string();
+    let cancellation = state.register_transfer(&job_id);
+    let state = state.inner().clone();
     let (id, dst) = (job_id.clone(), local.clone());
     tauri::async_runtime::spawn(async move {
         emit(&app_handle, &id, "download", "running", 0, None);
@@ -134,8 +156,10 @@ pub async fn start_s3_download(
             &key,
             &dst,
             progress_emitter(&app_handle, &id, "download"),
+            &cancellation,
         )
         .await;
+        state.finish_transfer(&id);
         finish(&app_handle, &id, "download", result);
     });
     Ok((job_id, local.to_string_lossy().into_owned()))
@@ -170,9 +194,19 @@ fn progress_emitter<'a>(
     }
 }
 
-fn finish(app: &tauri::AppHandle, id: &str, job_type: &str, result: Result<(), AppError>) {
+#[tauri::command]
+pub fn cancel_s3_transfer(job_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    if state.cancel_transfer(&job_id) {
+        Ok(())
+    } else {
+        Err(AppError::new("Transfer has finished or is being finalized"))
+    }
+}
+
+fn finish(app: &tauri::AppHandle, id: &str, job_type: &str, result: Result<bool, AppError>) {
     match result {
-        Ok(()) => emit(app, id, job_type, "completed", 100, None),
+        Ok(true) => emit(app, id, job_type, "completed", 100, None),
+        Ok(false) => emit(app, id, job_type, "cancelled", 0, None),
         Err(e) => emit(app, id, job_type, "failed", 0, Some(e.0)),
     }
 }

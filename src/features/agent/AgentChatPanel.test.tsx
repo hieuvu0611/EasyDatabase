@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { AgentChatPanel } from "./AgentChatPanel";
 import { AiModelsHubSection } from "./AiModelsHubSection";
 import { AgentKnowledgeSection } from "./AgentKnowledgeSection";
@@ -30,6 +32,7 @@ const PG_TARGET: AgentActionTarget = {
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 function chooseHeaderMenuItem(name: string) {
   fireEvent.click(screen.getByRole("button", { name: "More actions" }));
@@ -46,6 +49,8 @@ function addPreset(prefix: string) {
 describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(invoke).mockReset();
+    vi.mocked(listen).mockReset();
     useSettingsStore.setState({
       settings: structuredClone(DEFAULT_SETTINGS),
       loaded: true,
@@ -91,6 +96,38 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("sends and stops a model request from the detached agent panel", async () => {
+    let ready: (event: { payload: string }) => void = () => {};
+    let rejectRequest: (error: Error) => void = () => {};
+    let requestId = "";
+    const unlisten = vi.fn();
+    vi.mocked(listen).mockImplementation(async (_event, handler) => {
+      ready = handler as typeof ready;
+      return unlisten;
+    });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "agent_chat") {
+        requestId = (args as { requestId: string }).requestId;
+        return new Promise((_resolve, reject) => { rejectRequest = reject; });
+      }
+      if (command === "cancel_agent_chat") {
+        expect(args).toEqual({ requestId });
+        rejectRequest(new Error("Agent request cancelled"));
+      }
+      return undefined;
+    });
+    useAgentStore.setState({ includeSchemaContext: false, includeActiveTabContext: false });
+    render(<AgentChatPanel isPopoutWindow onOpenSettings={vi.fn()} />);
+    fireEvent.change(screen.getByTestId("agent-chat-input"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByTestId("agent-send-btn"));
+    await waitFor(() => expect(requestId).not.toBe(""));
+    ready({ payload: requestId });
+    fireEvent.click(screen.getByTestId("agent-stop-btn"));
+    await screen.findByTestId("agent-run-cancelled-alert");
+    expect(invoke).toHaveBeenCalledWith("cancel_agent_chat", { requestId });
+    expect(unlisten).toHaveBeenCalledOnce();
   });
 
   it("allows adding multiple model presets, configuring API keys, and setting task/agent defaults in AiModelsHubSection", () => {
@@ -543,6 +580,7 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
       <AgentMarkdownRenderer
         content={["```sql", "SELECT * INTO audit_copy FROM users", "```"].join("\n")}
         connId="conn-pg"
+        namespace="sales"
         knownTables={[]}
         onOpenInConsole={vi.fn()}
       />
@@ -550,7 +588,11 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
     fireEvent.click(screen.getByTestId("agent-run-inline-sql-btn"));
 
     await waitFor(() => expect(screen.getByText(/not read-only/)).toBeTruthy());
-    expect(readOnly).toHaveBeenCalledTimes(1);
+    expect(readOnly).toHaveBeenCalledWith(
+      "conn-pg",
+      "SELECT * INTO audit_copy FROM users",
+      "sales"
+    );
     expect(generic).not.toHaveBeenCalled();
   });
 
@@ -584,6 +626,30 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
     expect(doesToolRequireApproval("execute_write_query", "full-auto")).toBe(
       false
     );
+    expect(
+      doesToolRequireApproval(
+        "execute_write_query",
+        "full-auto",
+        { sql: "UPDATE users SET active = false" },
+        "production"
+      )
+    ).toBe(true);
+    expect(
+      doesToolRequireApproval(
+        "apply_row_changes",
+        "full-auto",
+        { preview_id: "p1" },
+        "production"
+      )
+    ).toBe(true);
+    expect(
+      doesToolRequireApproval(
+        "run_read_query",
+        "full-auto",
+        { sql: "SELECT 1" },
+        "production"
+      )
+    ).toBe(false);
 
     useConnectionStore.setState({
       activeConnections: [{ id: "conn-pg", name: "PG", db_type: "postgres" }],
@@ -638,5 +704,62 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
     expect(useLayoutStore.getState().agentLayoutMode).toBe("maximized");
     chooseHeaderMenuItem("Dock to Right Sidebar");
     expect(useLayoutStore.getState().agentLayoutMode).toBe("dock-right");
+  });
+
+  it("renders a Continue button when budget_exhausted and resumes the run with a fresh step budget", async () => {
+    const sendSpy = vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValue({
+      content: "Finished after continuing.",
+      reasoning: null,
+      provider_label: "GPT-4o",
+      model_id: "openai-gpt-4o",
+    });
+
+    const threadId = useAgentStore.getState().activeThreadId;
+    useAgentStore.setState({
+      threads: [
+        {
+          id: threadId,
+          title: "Budget Thread",
+          messages: [
+            {
+              id: "m-1",
+              role: "user",
+              content: "Inspect all tables",
+              timestamp: 1,
+            },
+          ],
+          createdAt: 1,
+          updatedAt: 1,
+          run: {
+            status: "budget_exhausted",
+            stepsUsed: 4,
+            context: {
+              schemaContext: null,
+              activeContext: null,
+              modelId: "openai-gpt-4o",
+              agentSystemPrompt: null,
+              rulesContext: null,
+              dbType: "postgres",
+              mode: "auto-safe",
+              target: PG_TARGET,
+              sharedContext: [],
+            },
+          },
+        },
+      ],
+    });
+
+    render(<AgentChatPanel onOpenSettings={vi.fn()} />);
+    const continueBtn = screen.getByTestId("agent-continue-btn");
+    fireEvent.click(continueBtn);
+
+    await waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      const updated = useAgentStore.getState().threads.find((t) => t.id === threadId);
+      expect(updated?.run?.status).toBe("completed");
+      expect(updated?.messages.some((m) => m.content.includes("Finished after continuing."))).toBe(true);
+    });
   });
 });

@@ -1,6 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import * as settingsApi from "../features/settings/settingsApi";
 import type { Settings } from "../stores/settingsStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
+import { useToast } from "../shared/ui/Toast";
+import { useTranslation } from "./useTranslation";
 import {
   applyFontSettings,
   migrateFontFamilies,
@@ -64,7 +66,7 @@ export function changeAppZoom(action: "in" | "out" | "reset" | number): number {
   store.setSettings(next);
   writeSettingsCache(next);
   applyFontSettings(next);
-  void invoke<Settings>("save_settings", { settings: next }).catch(() => {
+  void settingsApi.saveSettings(next).catch(() => {
     // Keep in-memory zoom active even if backend persistence is unavailable in preview/tests
   });
   return nextZoom;
@@ -109,10 +111,12 @@ export function handleAppZoomKeyDown(e: KeyboardEvent): boolean {
 
 export function useSettings() {
   const store = useSettingsStore();
+  const { toast } = useToast();
+  const { t } = useTranslation();
 
   const loadSettings = async () => {
     try {
-      const s = await invoke<Settings>("load_settings");
+      const s = await settingsApi.loadSettings();
       const migrated = migrateFontFamilies(s);
       store.setSettings(migrated);
       writeSettingsCache(migrated);
@@ -125,24 +129,19 @@ export function useSettings() {
       // Still mark loaded so the app doesn't hang — but keep cached/defaults
       store.setLoaded();
       console.warn("Settings load failed, using fallback:", e);
+      toast(`${t("settingsLoadFail")}: ${String(e)}`, "error");
     }
   };
 
   const saveSettings = async (s: Settings) => {
-    store.setSettings(s);
-    writeSettingsCache(s);
-    const saved = await invoke<Settings>("save_settings", { settings: s });
-    const resolved =
-      saved && typeof saved === "object" && "language" in saved
-        ? migrateFontFamilies(saved)
-        : s;
-    store.setSettings(resolved);
-    writeSettingsCache(resolved);
-    return resolved;
+    const saved = await settingsApi.saveSettings(s);
+    store.setSettings(saved);
+    writeSettingsCache(saved);
+    return saved;
   };
 
   const checkOllama = async (): Promise<boolean> => {
-    return invoke<boolean>("check_ollama");
+    return settingsApi.checkOllama();
   };
 
   return { loadSettings, saveSettings, checkOllama, settings: store.settings };

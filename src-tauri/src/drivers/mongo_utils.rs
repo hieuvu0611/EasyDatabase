@@ -1,198 +1,8 @@
 use crate::error::AppError;
-use crate::model::QueryResult;
-use mongodb::bson::{Bson, Document};
-use serde_json::{json, Map, Value};
+use mongodb::bson::Document;
+use serde_json::Value;
 
-/// Convert serde_json::Value to Bson
-pub fn json_to_bson(value: &Value) -> Bson {
-    match value {
-        Value::Null => Bson::Null,
-        Value::Bool(b) => Bson::Boolean(*b),
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Bson::Int64(i)
-            } else if let Some(f) = n.as_f64() {
-                Bson::Double(f)
-            } else {
-                Bson::Double(n.as_f64().unwrap_or(0.0))
-            }
-        }
-        Value::String(s) => Bson::String(s.clone()),
-        Value::Array(arr) => {
-            let elements: Vec<Bson> = arr.iter().map(json_to_bson).collect();
-            Bson::Array(elements)
-        }
-        Value::Object(map) => {
-            // Check for MongoDB Extended JSON constructs
-            if map.len() == 1 {
-                if let Some(Value::String(oid_str)) = map.get("$oid") {
-                    if let Ok(oid) = mongodb::bson::oid::ObjectId::parse_str(oid_str) {
-                        return Bson::ObjectId(oid);
-                    }
-                }
-                if let Some(Value::String(date_str)) = map.get("$date") {
-                    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(date_str) {
-                        return Bson::DateTime(mongodb::bson::DateTime::from_system_time(
-                            dt.into(),
-                        ));
-                    }
-                    if let Ok(dt) =
-                        chrono::DateTime::parse_from_str(date_str, "%Y-%m-%dT%H:%M:%S%.fZ")
-                    {
-                        return Bson::DateTime(mongodb::bson::DateTime::from_system_time(
-                            dt.into(),
-                        ));
-                    }
-                }
-                if let Some(Value::String(long_str)) = map.get("$numberLong") {
-                    if let Ok(val) = long_str.parse::<i64>() {
-                        return Bson::Int64(val);
-                    }
-                }
-                if let Some(Value::String(int_str)) = map.get("$numberInt") {
-                    if let Ok(val) = int_str.parse::<i32>() {
-                        return Bson::Int32(val);
-                    }
-                }
-                if let Some(Value::String(double_str)) = map.get("$numberDouble") {
-                    if let Ok(val) = double_str.parse::<f64>() {
-                        return Bson::Double(val);
-                    }
-                }
-                if let Some(Value::String(dec_str)) = map.get("$numberDecimal") {
-                    if let Ok(val) =
-                        <mongodb::bson::Decimal128 as std::str::FromStr>::from_str(dec_str)
-                    {
-                        return Bson::Decimal128(val);
-                    }
-                }
-                if let Some(Value::String(uuid_str)) = map.get("$uuid") {
-                    if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
-                        return Bson::Binary(mongodb::bson::Binary {
-                            subtype: mongodb::bson::spec::BinarySubtype::Uuid,
-                            bytes: uuid.as_bytes().to_vec(),
-                        });
-                    }
-                }
-            } else if map.len() == 2 {
-                if let (Some(Value::String(pat)), Some(Value::String(opts))) =
-                    (map.get("$regex"), map.get("$options"))
-                {
-                    return Bson::RegularExpression(mongodb::bson::Regex {
-                        pattern: pat.clone(),
-                        options: opts.clone(),
-                    });
-                }
-            }
-
-            let doc: Document = map
-                .iter()
-                .map(|(k, v)| (k.clone(), json_to_bson(v)))
-                .collect();
-            Bson::Document(doc)
-        }
-    }
-}
-
-/// Grid rows carry `_id` as the hex string form of an ObjectId
-/// (see docs_to_result). Convert it back so PK filters actually match.
-/// Collections whose `_id` is a genuine 24-hex *string* lose to the
-/// ObjectId interpretation — the overwhelmingly common case wins.
-pub fn coerce_pk_bson(pk_column: &str, value: Bson) -> Bson {
-    if pk_column == "_id" {
-        if let Bson::String(s) = &value {
-            if let Ok(oid) = mongodb::bson::oid::ObjectId::parse_str(s) {
-                return Bson::ObjectId(oid);
-            }
-        }
-    }
-    value
-}
-
-/// Convert serde_json::Map to Bson Document
-pub fn json_map_to_doc(map: &Map<String, Value>) -> Result<Document, AppError> {
-    let mut doc = Document::new();
-    for (key, value) in map {
-        let bson_val = json_to_bson(value);
-        let coerced = if key == "_id" {
-            coerce_pk_bson(key, bson_val)
-        } else {
-            bson_val
-        };
-        doc.insert(key.clone(), coerced);
-    }
-    Ok(doc)
-}
-
-pub fn bson_to_json(bson: &Bson) -> Value {
-    match bson {
-        Bson::Null => Value::Null,
-        Bson::Boolean(b) => Value::Bool(*b),
-        Bson::Int32(n) => json!(n),
-        Bson::Int64(n) => json!(n),
-        Bson::Double(f) => json!(f),
-        Bson::String(s) => Value::String(s.clone()),
-        Bson::ObjectId(oid) => Value::String(oid.to_hex()),
-        Bson::DateTime(dt) => Value::String(dt.to_string()),
-        Bson::Array(arr) => {
-            let elements: Vec<Value> = arr.iter().map(bson_to_json).collect();
-            Value::Array(elements)
-        }
-        Bson::Document(doc) => {
-            let mut map = serde_json::Map::new();
-            for (k, v) in doc {
-                map.insert(k.clone(), bson_to_json(v));
-            }
-            Value::Object(map)
-        }
-        other => Value::String(other.to_string()),
-    }
-}
-
-/// Convert fetched documents into a QueryResult (columns = union of field
-/// names across docs, `_id` first; Bson maps recursively to JSON).
-pub fn docs_to_result(all_docs: Vec<Document>) -> QueryResult {
-    if all_docs.is_empty() {
-        return QueryResult {
-            columns: vec![],
-            rows: vec![],
-            rows_affected: None,
-            execution_log: None,
-        };
-    }
-
-    let mut field_set: std::collections::LinkedList<String> = std::collections::LinkedList::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // _id always first
-    if seen.insert("_id".to_string()) {
-        field_set.push_back("_id".to_string());
-    }
-    for doc in &all_docs {
-        for key in doc.keys() {
-            if key != "_id" && seen.insert(key.to_string()) {
-                field_set.push_back(key.to_string());
-            }
-        }
-    }
-    let columns: Vec<String> = field_set.into_iter().collect();
-
-    let rows = all_docs
-        .iter()
-        .map(|doc| {
-            columns
-                .iter()
-                .map(|col| doc.get(col.as_str()).map_or(Value::Null, bson_to_json))
-                .collect()
-        })
-        .collect();
-
-    QueryResult {
-        columns,
-        rows,
-        rows_affected: None,
-        execution_log: None,
-    }
-}
+pub use super::mongo_bson::*;
 
 /// Parse a simple SELECT generated by loadTableData:
 /// SELECT * FROM "col" [WHERE ...] [ORDER BY "f" ASC|DESC] LIMIT n OFFSET n
@@ -308,11 +118,20 @@ pub enum MqlOp {
         collection: String,
         document: Document,
     },
+    InsertMany {
+        collection: String,
+        documents: Vec<Document>,
+    },
     CreateCollection {
         collection: String,
     },
     DropCollection {
         collection: String,
+    },
+    /// Rename a collection within the same database.
+    RenameCollection {
+        collection: String,
+        new_name: String,
     },
     UpdateOne {
         collection: String,
@@ -332,6 +151,101 @@ pub enum MqlOp {
         collection: String,
         filter: Document,
     },
+    CreateIndex {
+        collection: String,
+        keys: Document,
+        name: Option<String>,
+        unique: bool,
+    },
+    DropIndex {
+        collection: String,
+        name: String,
+    },
+}
+
+fn json_string(value: &str) -> String {
+    serde_json::Value::String(value.to_string()).to_string()
+}
+
+fn is_simple_collection_ident(collection: &str) -> bool {
+    !collection.is_empty()
+        && !collection
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
+        && collection
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn bson_to_dump_json(bson: &mongodb::bson::Bson) -> Value {
+    use mongodb::bson::Bson;
+    match bson {
+        Bson::Int32(n) => serde_json::json!({ "$numberInt": n.to_string() }),
+        Bson::Array(arr) => Value::Array(arr.iter().map(bson_to_dump_json).collect()),
+        Bson::Document(doc) => {
+            let mut map = serde_json::Map::new();
+            for (k, v) in doc {
+                map.insert(k.clone(), bson_to_dump_json(v));
+            }
+            Value::Object(map)
+        }
+        Bson::JavaScriptCodeWithScope(cws) => serde_json::json!({
+            "$code": cws.code.clone(),
+            "$scope": bson_to_dump_json(&Bson::Document(cws.scope.clone())),
+        }),
+        other => bson_to_json(other),
+    }
+}
+
+/// Format a logical dump `insert` statement using Extended JSON v2 (`bson_to_dump_json`, preserving
+/// `Int32` via `$numberInt`) and escaping non-identifier collection names via `db.getCollection(...)`.
+#[must_use]
+pub fn format_mongo_dump_insert(collection: &str, doc: &Document) -> String {
+    let mut map = serde_json::Map::new();
+    for (k, v) in doc {
+        map.insert(k.clone(), bson_to_dump_json(v));
+    }
+    let json = serde_json::to_string(&Value::Object(map)).unwrap_or_default();
+    if is_simple_collection_ident(collection) {
+        format!("db.{collection}.insert({json});\n")
+    } else {
+        format!(
+            "db.getCollection({}).insert({json});\n",
+            json_string(collection)
+        )
+    }
+}
+
+/// MQL for renaming a field (`column`) or the whole collection. Names are JSON-escaped so the
+/// statement round-trips through `parse_mql` whatever characters they contain.
+#[must_use]
+pub fn refactor_mql(collection: &str, column: Option<&str>, new_name: &str) -> String {
+    let coll = json_string(collection);
+    match column {
+        Some(field) => {
+            let mut rename = serde_json::Map::new();
+            rename.insert(
+                field.to_string(),
+                serde_json::Value::String(new_name.to_string()),
+            );
+            let update = serde_json::json!({ "$rename": rename });
+            format!("db.getCollection({coll}).updateMany({{}}, {update})")
+        }
+        None => format!(
+            "db.getCollection({coll}).renameCollection({})",
+            json_string(new_name)
+        ),
+    }
+}
+
+/// Admin command that renames `collection` to `new_name` inside `database`.
+#[must_use]
+pub fn rename_collection_command(database: &str, collection: &str, new_name: &str) -> Document {
+    let mut cmd = Document::new();
+    cmd.insert("renameCollection", format!("{database}.{collection}"));
+    cmd.insert("to", format!("{database}.{new_name}"));
+    cmd
 }
 
 /// Extract the contents of a balanced `(...)` that `s` starts with.
@@ -373,17 +287,28 @@ pub fn extract_parens(s: &str) -> Option<(String, &str)> {
     None
 }
 
-/// Parse `db.<collection>.method(args)[.method(args)...]` (trailing `;` ok).
+/// Parse `db.<collection>.method(args)[.method(args)...]` or
+/// `db.getCollection("<collection>").method(args)[.method(args)...]` (trailing `;` ok).
 pub fn parse_mql_chain(input: &str) -> Option<(String, Vec<MqlCall>)> {
     let s = input.trim().trim_end_matches(';').trim();
     let rest = s.strip_prefix("db.")?;
-    let first_paren = rest.find('(')?;
-    let dot = rest[..first_paren].rfind('.')?;
-    let collection = rest[..dot].trim().to_string();
-    if collection.is_empty() {
-        return None;
-    }
-    let mut rest = &rest[dot + 1..];
+    let (collection, mut rest) = if let Some(after_get) = rest.strip_prefix("getCollection") {
+        let (coll_arg, after_paren) = extract_parens(after_get.trim_start())?;
+        let coll: String = serde_json::from_str(&coll_arg).ok()?;
+        if coll.trim().is_empty() {
+            return None;
+        }
+        let after_dot = after_paren.trim_start().strip_prefix('.')?;
+        (coll, after_dot)
+    } else {
+        let first_paren = rest.find('(')?;
+        let dot = rest[..first_paren].rfind('.')?;
+        let collection = rest[..dot].trim().to_string();
+        if collection.is_empty() {
+            return None;
+        }
+        (collection, &rest[dot + 1..])
+    };
     let mut calls = Vec::new();
     loop {
         let paren = rest.find('(')?;
@@ -533,10 +458,38 @@ pub fn parse_mql(input: &str) -> Result<MqlOp, AppError> {
             if calls.len() > 1 {
                 return Err(unsupported());
             }
-            let doc = parse_json_doc(&first.args)?;
-            Ok(MqlOp::Insert {
+            let parts = split_top_level_comma(&first.args);
+            let payload = parts.first().map_or("", String::as_str).trim();
+            if first.method == "insert" && payload.starts_with('[') {
+                let documents = parse_json_docs_array(payload)?;
+                if documents.is_empty() {
+                    return Err(AppError::new("insert requires at least one document"));
+                }
+                Ok(MqlOp::InsertMany {
+                    collection,
+                    documents,
+                })
+            } else {
+                let doc = parse_json_doc(payload)?;
+                Ok(MqlOp::Insert {
+                    collection,
+                    document: doc,
+                })
+            }
+        }
+        "insertMany" => {
+            if calls.len() > 1 {
+                return Err(unsupported());
+            }
+            let parts = split_top_level_comma(&first.args);
+            let payload = parts.first().map_or("", String::as_str).trim();
+            let documents = parse_json_docs_array(payload)?;
+            if documents.is_empty() {
+                return Err(AppError::new("insertMany requires at least one document"));
+            }
+            Ok(MqlOp::InsertMany {
                 collection,
-                document: doc,
+                documents,
             })
         }
         "updateOne" | "updateMany" => {
@@ -575,6 +528,76 @@ pub fn parse_mql(input: &str) -> Result<MqlOp, AppError> {
             } else {
                 Ok(MqlOp::DeleteMany { collection, filter })
             }
+        }
+        "createIndex" => {
+            if calls.len() > 1 {
+                return Err(unsupported());
+            }
+            let parts = split_top_level_comma(&first.args);
+            if parts.is_empty() || parts.len() > 2 {
+                return Err(AppError::new(
+                    "createIndex requires (keys, options?) JSON objects",
+                ));
+            }
+            let keys = parse_json_doc(&parts[0])?;
+            if keys.is_empty() {
+                return Err(AppError::new("createIndex keys document cannot be empty"));
+            }
+            let mut name = None;
+            let mut unique = false;
+            if let Some(opts_raw) = parts.get(1) {
+                if !opts_raw.trim().is_empty() {
+                    let opts = parse_json_doc(opts_raw)?;
+                    if let Ok(n) = opts.get_str("name") {
+                        if !n.trim().is_empty() {
+                            name = Some(n.to_string());
+                        }
+                    }
+                    if let Ok(u) = opts.get_bool("unique") {
+                        unique = u;
+                    }
+                }
+            }
+            Ok(MqlOp::CreateIndex {
+                collection,
+                keys,
+                name,
+                unique,
+            })
+        }
+        "renameCollection" => {
+            if calls.len() > 1 {
+                return Err(unsupported());
+            }
+            let new_name: String = serde_json::from_str(first.args.trim()).map_err(|e| {
+                AppError::new(format!(
+                    "renameCollection expects a double-quoted collection name string: {e}"
+                ))
+            })?;
+            if new_name.trim().is_empty() {
+                return Err(AppError::new("New collection name cannot be empty"));
+            }
+            Ok(MqlOp::RenameCollection {
+                collection,
+                new_name,
+            })
+        }
+        "dropIndex" => {
+            if calls.len() > 1 {
+                return Err(unsupported());
+            }
+            let idx_name: String = serde_json::from_str(first.args.trim()).map_err(|e| {
+                AppError::new(format!(
+                    "dropIndex expects a double-quoted index name string: {e}"
+                ))
+            })?;
+            if idx_name.trim().is_empty() {
+                return Err(AppError::new("Index name cannot be empty"));
+            }
+            Ok(MqlOp::DropIndex {
+                collection,
+                name: idx_name,
+            })
         }
         "countDocuments" | "count" => {
             if calls.len() > 1 {
@@ -637,226 +660,5 @@ pub fn parse_mql(input: &str) -> Result<MqlOp, AppError> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    use super::*;
-    use mongodb::bson::Bson;
-
-    #[test]
-    fn coerces_hex_id_string_to_object_id() {
-        let coerced = coerce_pk_bson("_id", Bson::String("507f1f77bcf86cd799439011".into()));
-        assert!(matches!(coerced, Bson::ObjectId(_)));
-        // non-hex strings and non-_id columns pass through untouched
-        assert!(matches!(
-            coerce_pk_bson("_id", Bson::String("abc".into())),
-            Bson::String(_)
-        ));
-        assert!(matches!(
-            coerce_pk_bson("email", Bson::String("507f1f77bcf86cd799439011".into())),
-            Bson::String(_)
-        ));
-    }
-
-    #[test]
-    fn parses_plain_find() {
-        let op = parse_mql(r#"db.users.find({})"#).expect("parse failed");
-        match op {
-            MqlOp::Find {
-                collection,
-                filter,
-                limit,
-                skip,
-                ..
-            } => {
-                assert_eq!(collection, "users");
-                assert!(filter.is_empty());
-                assert_eq!(limit, DEFAULT_MQL_LIMIT);
-                assert_eq!(skip, 0);
-            }
-            _ => panic!("expected Find"),
-        }
-    }
-
-    #[test]
-    fn parses_find_with_filter_sort_limit_skip() {
-        let op = parse_mql(r#"db.orders.find({"status": "paid", "total": {"$gt": 10}}).sort({"created_at": -1}).limit(20).skip(40);"#)
-            .expect("parse failed");
-        match op {
-            MqlOp::Find {
-                collection,
-                filter,
-                sort,
-                limit,
-                skip,
-                ..
-            } => {
-                assert_eq!(collection, "orders");
-                assert_eq!(filter.get_str("status").unwrap(), "paid");
-                assert!(sort.is_some());
-                assert_eq!(limit, 20);
-                assert_eq!(skip, 40);
-            }
-            _ => panic!("expected Find"),
-        }
-    }
-
-    #[test]
-    fn parses_find_with_projection() {
-        let op = parse_mql(r#"db.users.find({"age": {"$gte": 18}}, {"name": 1, "email": 1})"#)
-            .expect("parse failed");
-        match op {
-            MqlOp::Find { projection, .. } => assert!(projection.is_some()),
-            _ => panic!("expected Find"),
-        }
-    }
-
-    #[test]
-    fn find_one_defaults_to_limit_1() {
-        let op = parse_mql(r#"db.users.findOne({"email": "a@b.c"})"#).expect("parse failed");
-        match op {
-            MqlOp::Find { limit, .. } => assert_eq!(limit, 1),
-            _ => panic!("expected Find"),
-        }
-    }
-
-    #[test]
-    fn parses_insert() {
-        let op =
-            parse_mql(r#"db.users.insert({"name": "Alice", "age": 30})"#).expect("parse failed");
-        match op {
-            MqlOp::Insert {
-                collection,
-                document,
-            } => {
-                assert_eq!(collection, "users");
-                assert_eq!(document.get_str("name").unwrap(), "Alice");
-                assert_eq!(document.get_i64("age").unwrap(), 30);
-            }
-            _ => panic!("expected Insert"),
-        }
-    }
-
-    #[test]
-    fn parses_count_documents() {
-        let op = parse_mql(r#"db.users.countDocuments({"active": true})"#).expect("parse failed");
-        match op {
-            MqlOp::Count { collection, filter } => {
-                assert_eq!(collection, "users");
-                assert!(filter.get_bool("active").unwrap());
-            }
-            _ => panic!("expected Count"),
-        }
-    }
-
-    #[test]
-    fn rejects_unquoted_keys_with_clear_message() {
-        let err = parse_mql(r#"db.users.find({name: "x"})"#).unwrap_err();
-        assert!(err.0.contains("double-quoted"));
-    }
-
-    #[test]
-    fn rejects_unsupported_method() {
-        assert!(parse_mql(r#"db.users.mapReduce()"#).is_err());
-        assert!(parse_mql(r#"SELECT 1"#).is_err());
-    }
-
-    #[test]
-    fn parses_sync_mutations_create_drop_update_delete() {
-        assert!(matches!(
-            parse_mql(r#"db.createCollection("users");"#).unwrap(),
-            MqlOp::CreateCollection { ref collection } if collection == "users"
-        ));
-        assert!(matches!(
-            parse_mql(r#"db.users.drop();"#).unwrap(),
-            MqlOp::DropCollection { ref collection } if collection == "users"
-        ));
-        assert!(matches!(
-            parse_mql(r#"db.users.updateOne({"_id": 1}, {"$set": {"name": "Alice"}});"#).unwrap(),
-            MqlOp::UpdateOne { ref collection, .. } if collection == "users"
-        ));
-        assert!(matches!(
-            parse_mql(r#"db.users.deleteOne({"_id": 1});"#).unwrap(),
-            MqlOp::DeleteOne { ref collection, .. } if collection == "users"
-        ));
-    }
-
-    #[test]
-    fn handles_strings_containing_braces_and_parens() {
-        let op = parse_mql(r#"db.users.find({"note": "weird ) } value"})"#).expect("parse failed");
-        match op {
-            MqlOp::Find { filter, .. } => {
-                assert_eq!(filter.get_str("note").unwrap(), "weird ) } value")
-            }
-            _ => panic!("expected Find"),
-        }
-    }
-
-    #[test]
-    #[allow(clippy::approx_constant)]
-    fn parses_extended_json_correctly() {
-        let raw = r#"{"_id": {"$oid": "507f1f77bcf86cd799439011"}, "date": {"$date": "2026-07-09T18:00:00Z"}, "long": {"$numberLong": "1234567890"}, "int": {"$numberInt": "42"}, "double": {"$numberDouble": "3.14159"}, "regex": {"$regex": "abc", "$options": "i"}}"#;
-        let doc = parse_json_doc(raw).expect("parse failed");
-
-        assert!(matches!(doc.get("_id").unwrap(), Bson::ObjectId(_)));
-        assert!(matches!(doc.get("date").unwrap(), Bson::DateTime(_)));
-        assert_eq!(doc.get_i64("long").unwrap(), 1234567890);
-        assert_eq!(doc.get_i32("int").unwrap(), 42);
-        assert_eq!(doc.get_f64("double").unwrap(), 3.14159);
-
-        if let Bson::RegularExpression(regex) = doc.get("regex").unwrap() {
-            assert_eq!(regex.pattern, "abc");
-            assert_eq!(regex.options, "i");
-        } else {
-            panic!("expected RegularExpression");
-        }
-    }
-
-    #[test]
-    fn clamp_find_limit_defaults_non_positive_and_caps_large() {
-        assert_eq!(clamp_find_limit(0, DEFAULT_MQL_LIMIT), DEFAULT_MQL_LIMIT);
-        assert_eq!(
-            clamp_find_limit(-5, DEFAULT_COLLECTION_PAGE_LIMIT),
-            DEFAULT_COLLECTION_PAGE_LIMIT
-        );
-        assert_eq!(clamp_find_limit(20, DEFAULT_MQL_LIMIT), 20);
-        assert_eq!(
-            clamp_find_limit(MAX_FIND_LIMIT, DEFAULT_MQL_LIMIT),
-            MAX_FIND_LIMIT
-        );
-        assert_eq!(
-            clamp_find_limit(1_000_000, DEFAULT_MQL_LIMIT),
-            MAX_FIND_LIMIT
-        );
-    }
-
-    #[test]
-    fn parse_mql_clamps_zero_negative_and_huge_limits() {
-        let cases = [
-            ("db.users.find({}).limit(0)", DEFAULT_MQL_LIMIT),
-            ("db.users.find({}).limit(-3)", DEFAULT_MQL_LIMIT),
-            ("db.users.find({}).limit(999999)", MAX_FIND_LIMIT),
-        ];
-        for (input, expected) in cases {
-            match parse_mql(input).expect("parse failed") {
-                MqlOp::Find { limit, .. } => assert_eq!(limit, expected, "input: {input}"),
-                _ => panic!("expected Find for {input}"),
-            }
-        }
-    }
-
-    #[test]
-    fn docs_to_result_aligns_cells_with_union_columns() {
-        use mongodb::bson::doc;
-        let docs = vec![doc! { "_id": 1, "a": "x" }, doc! { "_id": 2, "b": true }];
-
-        let res = docs_to_result(docs);
-
-        assert_eq!(res.columns, vec!["_id", "a", "b"]);
-        assert_eq!(
-            res.rows,
-            vec![
-                vec![json!(1), json!("x"), Value::Null],
-                vec![json!(2), Value::Null, json!(true)],
-            ]
-        );
-    }
-}
+#[path = "mongo_utils_tests.rs"]
+mod tests;

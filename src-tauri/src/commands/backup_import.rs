@@ -10,7 +10,9 @@ pub async fn import_csv_data(
     conn_id: String,
     table: String,
     file_path: String,
-    mapping: HashMap<String, String>, // Target DB Column -> Source CSV Header Name
+    mapping: HashMap<String, String>,
+    namespace: Option<String>,
+    options: Option<super::import_data::CsvOptions>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     if state.is_read_only(&conn_id) {
@@ -18,71 +20,16 @@ pub async fn import_csv_data(
             "Database connection is in Read-Only mode. Import operations are blocked.",
         ));
     }
-    let file = fs::File::open(&file_path).map_err(|e| AppError::new(e.to_string()))?;
-    let mut rdr = csv::ReaderBuilder::new().from_reader(file);
-
-    // Read headers to map names to indices
-    let headers = rdr
-        .headers()
-        .map_err(|e| AppError::new(e.to_string()))?
-        .clone();
-    let header_map: HashMap<String, usize> = headers
-        .iter()
-        .enumerate()
-        .map(|(i, h)| (h.to_string(), i))
-        .collect();
-
     let driver = state.driver(&conn_id)?;
-    let dest_columns: Vec<String> = mapping.keys().cloned().collect();
-
-    let mut chunk = Vec::new();
-    let batch_size = 1000;
-
-    for result in rdr.records() {
-        let record = result.map_err(|e| AppError::new(e.to_string()))?;
-        let mut row_values = Vec::new();
-
-        for col in &dest_columns {
-            let mut val = serde_json::Value::Null;
-            if let Some(src_header) = mapping.get(col) {
-                if let Some(&idx) = header_map.get(src_header) {
-                    if let Some(raw_str) = record.get(idx) {
-                        // Attempt to parse string to numeric/boolean/null, fallback to String
-                        if raw_str.is_empty() || raw_str.to_uppercase() == "NULL" {
-                            val = serde_json::Value::Null;
-                        } else if let Ok(i) = raw_str.parse::<i64>() {
-                            val = serde_json::Value::Number(i.into());
-                        } else if let Ok(f) = raw_str.parse::<f64>() {
-                            if let Some(num) = serde_json::Number::from_f64(f) {
-                                val = serde_json::Value::Number(num);
-                            } else {
-                                val = serde_json::Value::String(raw_str.to_string());
-                            }
-                        } else if let Ok(b) = raw_str.parse::<bool>() {
-                            val = serde_json::Value::Bool(b);
-                        } else {
-                            val = serde_json::Value::String(raw_str.to_string());
-                        }
-                    }
-                }
-            }
-            row_values.push(val);
-        }
-
-        chunk.push(row_values);
-        if chunk.len() >= batch_size {
-            driver
-                .bulk_insert(&table, &dest_columns, chunk.clone())
-                .await?;
-            chunk.clear();
-        }
-    }
-
-    if !chunk.is_empty() {
-        driver.bulk_insert(&table, &dest_columns, chunk).await?;
-    }
-
-    Ok(())
+    super::import_data::import_file(
+        driver,
+        namespace,
+        table,
+        file_path,
+        mapping,
+        super::import_data::Format::Csv(options.unwrap_or_default()),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -90,7 +37,8 @@ pub async fn import_json_data(
     conn_id: String,
     table: String,
     file_path: String,
-    mapping: HashMap<String, String>, // Target DB Column -> Source JSON Field Name
+    mapping: HashMap<String, String>,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     if state.is_read_only(&conn_id) {
@@ -98,110 +46,28 @@ pub async fn import_json_data(
             "Database connection is in Read-Only mode. Import operations are blocked.",
         ));
     }
-
-    let file = fs::File::open(&file_path).map_err(|e| AppError::new(e.to_string()))?;
-    let mut reader = std::io::BufReader::new(file);
-
-    use std::io::BufRead;
-    let mut is_json_array = false;
-    {
-        let buffer = reader
-            .fill_buf()
-            .map_err(|e| AppError::new(e.to_string()))?;
-        for &b in buffer {
-            if !b.is_ascii_whitespace() {
-                if b == b'[' {
-                    is_json_array = true;
-                }
-                break;
-            }
-        }
-    }
-
     let driver = state.driver(&conn_id)?;
-    let dest_columns: Vec<String> = mapping.keys().cloned().collect();
-    let mut chunk = Vec::with_capacity(1000);
-    let batch_size = 1000;
-
-    if is_json_array {
-        let json_val: serde_json::Value =
-            serde_json::from_reader(reader).map_err(|e| AppError::new(e.to_string()))?;
-
-        let items = match json_val {
-            serde_json::Value::Array(arr) => arr,
-            obj @ serde_json::Value::Object(_) => vec![obj],
-            _ => {
-                return Err(AppError::new(
-                    "JSON file must contain an array or a single object",
-                ))
-            }
-        };
-
-        for item in items {
-            if let serde_json::Value::Object(mut obj) = item {
-                let mut row_values = Vec::with_capacity(dest_columns.len());
-                for col in &dest_columns {
-                    let val = if let Some(src_field) = mapping.get(col) {
-                        obj.remove(src_field).unwrap_or(serde_json::Value::Null)
-                    } else {
-                        serde_json::Value::Null
-                    };
-                    row_values.push(val);
-                }
-                chunk.push(row_values);
-            }
-
-            if chunk.len() >= batch_size {
-                let to_insert = std::mem::take(&mut chunk);
-                driver.bulk_insert(&table, &dest_columns, to_insert).await?;
-            }
-        }
-    } else {
-        for line in reader.lines() {
-            let line = line.map_err(|e| AppError::new(e.to_string()))?;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(serde_json::Value::Object(mut obj)) =
-                serde_json::from_str::<serde_json::Value>(trimmed)
-            {
-                let mut row_values = Vec::with_capacity(dest_columns.len());
-                for col in &dest_columns {
-                    let val = if let Some(src_field) = mapping.get(col) {
-                        obj.remove(src_field).unwrap_or(serde_json::Value::Null)
-                    } else {
-                        serde_json::Value::Null
-                    };
-                    row_values.push(val);
-                }
-                chunk.push(row_values);
-            }
-
-            if chunk.len() >= batch_size {
-                let to_insert = std::mem::take(&mut chunk);
-                driver.bulk_insert(&table, &dest_columns, to_insert).await?;
-            }
-        }
-    }
-
-    if !chunk.is_empty() {
-        driver.bulk_insert(&table, &dest_columns, chunk).await?;
-    }
-
-    Ok(())
+    super::import_data::import_file(
+        driver,
+        namespace,
+        table,
+        file_path,
+        mapping,
+        super::import_data::Format::Json,
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn create_database_backup(
     conn_id: String,
     output_path: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    let validated = crate::backup_file::validate_user_output_path(&output_path)?;
     let driver = state.driver(&conn_id)?;
-    driver
-        .backup_to_path(std::path::Path::new(&output_path))
-        .await?;
+    crate::backup_file::write_backup(driver.as_ref(), namespace.as_deref(), &validated).await?;
     Ok(())
 }
 
@@ -229,10 +95,13 @@ pub fn start_database_backup(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
+    let validated = crate::backup_file::validate_user_output_path(&output_path)?;
     let backup_id = uuid::Uuid::new_v4().to_string();
     let driver = state.driver(&conn_id)?;
     let app_handle_clone = app_handle.clone();
     let backup_id_clone = backup_id.clone();
+    let cancel = state.register_backup(&backup_id);
+    let state = state.inner().clone();
 
     tauri::async_runtime::spawn(async move {
         // Emit running event
@@ -249,18 +118,17 @@ pub fn start_database_backup(
             },
         );
 
-        if let Some(ref db) = db_name {
-            if !db.is_empty() {
-                let _ = driver.set_database(db).await;
-            }
-        }
-
-        // Run backup
-        match driver
-            .backup_to_path(std::path::Path::new(&output_path))
-            .await
-        {
-            Ok(()) => {
+        // Run backup in the requested namespace without mutating connection-wide driver state.
+        let result = crate::backup_file::write_backup_cancellable(
+            driver.as_ref(),
+            db_name.as_deref(),
+            &validated,
+            &cancel,
+        )
+        .await;
+        state.finish_backup(&backup_id_clone);
+        match result {
+            Ok(crate::backup_file::BackupOutcome::Completed) => {
                 let _ = app_handle_clone.emit(
                     "backup-status",
                     BackupStatusPayload {
@@ -268,6 +136,20 @@ pub fn start_database_backup(
                         job_type: "backup".to_string(),
                         status: "completed".to_string(),
                         progress: Some(100),
+                        current: None,
+                        total: None,
+                        error: None,
+                    },
+                );
+            }
+            Ok(crate::backup_file::BackupOutcome::Cancelled) => {
+                let _ = app_handle_clone.emit(
+                    "backup-status",
+                    BackupStatusPayload {
+                        id: backup_id_clone.clone(),
+                        job_type: "backup".to_string(),
+                        status: "cancelled".to_string(),
+                        progress: Some(0),
                         current: None,
                         total: None,
                         error: None,
@@ -292,6 +174,15 @@ pub fn start_database_backup(
     });
 
     Ok(backup_id)
+}
+
+#[tauri::command]
+pub fn cancel_database_backup(job_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    if state.cancel_backup(&job_id) {
+        Ok(())
+    } else {
+        Err(AppError::new("Backup job not found or already publishing"))
+    }
 }
 
 #[allow(dead_code)]
@@ -491,6 +382,8 @@ pub fn start_database_restore(
     let app_handle_clone = app_handle.clone();
     let restore_id_clone = restore_id.clone();
     let cont_on_err = continue_on_error.unwrap_or(false);
+    let cancellation = state.register_restore(&restore_id);
+    let state = state.inner().clone();
 
     tauri::async_runtime::spawn(async move {
         // Emit running initial
@@ -507,97 +400,79 @@ pub fn start_database_restore(
             },
         );
 
-        // Switch database if needed
-        if let Some(ref db) = db_name {
-            let _ = driver.set_database(db).await;
-        }
-
-        // Read and parse statements
-        let file = match std::fs::File::open(&file_path) {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = app_handle_clone.emit(
-                    "backup-status",
-                    BackupStatusPayload {
-                        id: restore_id_clone,
-                        job_type: "restore".to_string(),
-                        status: "failed".to_string(),
-                        progress: Some(0),
-                        current: Some(0),
-                        total: Some(0),
-                        error: Some(format!("Failed to open backup file: {}", e)),
-                    },
-                );
-                return;
+        let result = async {
+            if cancellation.is_cancelled() {
+                return Ok(crate::drivers::ScriptOutcome::default().cancelled());
             }
-        };
-
-        let statements = match parse_backup_statements_from_reader(std::io::BufReader::new(file)) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = app_handle_clone.emit(
-                    "backup-status",
-                    BackupStatusPayload {
-                        id: restore_id_clone,
-                        job_type: "restore".to_string(),
-                        status: "failed".to_string(),
-                        progress: Some(0),
-                        current: Some(0),
-                        total: Some(0),
-                        error: Some(format!("Failed to parse backup file: {}", e)),
-                    },
-                );
-                return;
-            }
-        };
-        let total = statements.len();
-        if total == 0 {
-            let _ = app_handle_clone.emit(
-                "backup-status",
-                BackupStatusPayload {
-                    id: restore_id_clone,
-                    job_type: "restore".to_string(),
-                    status: "completed".to_string(),
-                    progress: Some(100),
-                    current: Some(0),
-                    total: Some(0),
-                    error: None,
-                },
-            );
-            return;
-        }
-
-        // Throttle progress events by time so fast restores don't flood the UI.
-        let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
-        let on_progress = |current: usize| {
-            let now = Instant::now();
-            {
-                let mut last = last_emit.lock().unwrap_or_else(PoisonError::into_inner);
-                if !should_emit_restore_progress(*last, now, current == total) {
-                    return;
+            // Read and parse statements
+            let file = match std::fs::File::open(&file_path) {
+                Ok(f) => f,
+                Err(e) => {
+                    return Err(AppError::new(format!("Failed to open backup file: {e}")));
                 }
-                *last = Some(now);
-            }
-            let current_pct = ((current * 100) / total) as u32;
-            // Progress events are best-effort; a dropped one is harmless.
-            let _ = app_handle_clone.emit(
-                "backup-status",
-                BackupStatusPayload {
-                    id: restore_id_clone.clone(),
-                    job_type: "restore".to_string(),
-                    status: "running".to_string(),
-                    progress: Some(current_pct),
-                    current: Some(current),
-                    total: Some(total),
-                    error: None,
-                },
-            );
-        };
+            };
 
-        let (final_status, final_error) = match driver
-            .execute_script(&statements, cont_on_err, &on_progress)
-            .await
-        {
+            let statements =
+                match parse_backup_statements_from_reader(std::io::BufReader::new(file)) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Err(AppError::new(format!("Failed to parse backup file: {e}")));
+                    }
+                };
+            if cancellation.is_cancelled() {
+                return Ok(crate::drivers::ScriptOutcome::default().cancelled());
+            }
+            let total = statements.len();
+            if total == 0 {
+                let outcome = crate::drivers::ScriptOutcome::default();
+                return Ok(if cancellation.begin_finish() {
+                    outcome
+                } else {
+                    outcome.cancelled()
+                });
+            }
+
+            // Throttle progress events by time so fast restores don't flood the UI.
+            let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
+            let on_progress = |current: usize| {
+                let now = Instant::now();
+                {
+                    let mut last = last_emit.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !should_emit_restore_progress(*last, now, current == total) {
+                        return;
+                    }
+                    *last = Some(now);
+                }
+                let current_pct = ((current * 100) / total).min(99) as u32;
+                // Progress events are best-effort; a dropped one is harmless.
+                let _ = app_handle_clone.emit(
+                    "backup-status",
+                    BackupStatusPayload {
+                        id: restore_id_clone.clone(),
+                        job_type: "restore".to_string(),
+                        status: "running".to_string(),
+                        progress: Some(current_pct),
+                        current: Some(current),
+                        total: Some(total),
+                        error: None,
+                    },
+                );
+            };
+
+            driver
+                .execute_script_in(
+                    db_name.as_deref(),
+                    &statements,
+                    cont_on_err,
+                    &on_progress,
+                    Some(&cancellation),
+                )
+                .await
+        }
+        .await;
+        state.finish_restore(&restore_id_clone);
+        let (final_status, final_error) = match result {
+            Ok(outcome) if outcome.cancelled => ("cancelled", outcome.first_error),
             Ok(outcome) if outcome.error_count > 0 => (
                 "completed",
                 Some(format!(
@@ -616,9 +491,9 @@ pub fn start_database_restore(
                 id: restore_id_clone,
                 job_type: "restore".to_string(),
                 status: final_status.to_string(),
-                progress: Some(if final_status == "completed" { 100 } else { 0 }),
-                current: Some(total),
-                total: Some(total),
+                progress: (final_status == "completed").then_some(100),
+                current: None,
+                total: None,
                 error: final_error,
             },
         );
@@ -628,9 +503,19 @@ pub fn start_database_restore(
 }
 
 #[tauri::command]
+pub fn cancel_database_restore(job_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    if state.cancel_restore(&job_id) {
+        Ok(())
+    } else {
+        Err(AppError::new("Restore job not found or already finishing"))
+    }
+}
+
+#[tauri::command]
 pub async fn restore_database_backup(
     conn_id: String,
     file_path: String,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     if state.is_read_only(&conn_id) {
@@ -643,7 +528,9 @@ pub async fn restore_database_backup(
     let statements = parse_backup_statements_from_reader(std::io::BufReader::new(file))
         .map_err(|e| AppError::new(e.to_string()))?;
 
-    driver.execute_script(&statements, false, &|_| {}).await?;
+    driver
+        .execute_script_in(namespace.as_deref(), &statements, false, &|_| {}, None)
+        .await?;
     Ok(())
 }
 
@@ -661,74 +548,7 @@ pub async fn get_csv_headers(file_path: String) -> Result<Vec<String>, AppError>
 
 #[tauri::command]
 pub async fn get_json_keys(file_path: String) -> Result<Vec<String>, AppError> {
-    tokio::task::spawn_blocking(move || {
-        use std::io::Read;
-        let file = fs::File::open(&file_path).map_err(|e| AppError::new(e.to_string()))?;
-        // Read up to 64KB to find the first object without loading giant files into RAM
-        let mut handle = file.take(64 * 1024);
-        let mut buf = Vec::new();
-        handle
-            .read_to_end(&mut buf)
-            .map_err(|e| AppError::new(e.to_string()))?;
-
-        if let Some(start) = buf.iter().position(|&b| b == b'{') {
-            let mut depth = 0;
-            let mut in_string = false;
-            let mut escape = false;
-            let mut end = None;
-
-            for (idx, &b) in buf[start..].iter().enumerate() {
-                if escape {
-                    escape = false;
-                    continue;
-                }
-                if b == b'\\' {
-                    escape = true;
-                    continue;
-                }
-                if b == b'"' {
-                    in_string = !in_string;
-                    continue;
-                }
-                if !in_string {
-                    if b == b'{' {
-                        depth += 1;
-                    } else if b == b'}' {
-                        depth -= 1;
-                        if depth == 0 {
-                            end = Some(start + idx + 1);
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if let Some(end_idx) = end {
-                if let Ok(serde_json::Value::Object(map)) =
-                    serde_json::from_slice::<serde_json::Value>(&buf[start..end_idx])
-                {
-                    return Ok(map.keys().cloned().collect());
-                }
-            }
-        }
-
-        // Fallback if < 64KB didn't contain full first object or was empty
-        let raw = fs::read_to_string(&file_path).map_err(|e| AppError::new(e.to_string()))?;
-        let json_val: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|e| AppError::new(e.to_string()))?;
-        let first_obj = match json_val {
-            serde_json::Value::Array(arr) => arr.first().cloned(),
-            obj @ serde_json::Value::Object(_) => Some(obj),
-            _ => None,
-        };
-        if let Some(serde_json::Value::Object(map)) = first_obj {
-            Ok(map.keys().cloned().collect())
-        } else {
-            Ok(vec![])
-        }
-    })
-    .await
-    .map_err(|e| AppError::new(e.to_string()))?
+    super::import_data::json_keys(file_path).await
 }
 
 #[tauri::command]
@@ -740,18 +560,7 @@ pub fn get_csv_headers_from_string(content: String) -> Result<Vec<String>, AppEr
 
 #[tauri::command]
 pub fn get_json_keys_from_string(content: String) -> Result<Vec<String>, AppError> {
-    let json_val: serde_json::Value =
-        serde_json::from_str(&content).map_err(|e| AppError::new(e.to_string()))?;
-    let first_obj = match json_val {
-        serde_json::Value::Array(arr) => arr.first().cloned(),
-        obj @ serde_json::Value::Object(_) => Some(obj),
-        _ => None,
-    };
-    if let Some(serde_json::Value::Object(map)) = first_obj {
-        Ok(map.keys().cloned().collect())
-    } else {
-        Ok(vec![])
-    }
+    super::import_data::json_keys_from_content(&content)
 }
 
 #[tauri::command]
@@ -760,6 +569,8 @@ pub async fn import_raw_csv_data(
     table: String,
     content: String,
     mapping: HashMap<String, String>,
+    namespace: Option<String>,
+    options: Option<super::import_data::CsvOptions>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let temp_dir = std::env::temp_dir();
@@ -771,6 +582,8 @@ pub async fn import_raw_csv_data(
         table,
         temp_file.to_string_lossy().to_string(),
         mapping,
+        namespace,
+        options,
         state,
     )
     .await;
@@ -784,6 +597,7 @@ pub async fn import_raw_json_data(
     table: String,
     content: String,
     mapping: HashMap<String, String>,
+    namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let temp_dir = std::env::temp_dir();
@@ -795,6 +609,7 @@ pub async fn import_raw_json_data(
         table,
         temp_file.to_string_lossy().to_string(),
         mapping,
+        namespace,
         state,
     )
     .await;

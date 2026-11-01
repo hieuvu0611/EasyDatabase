@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useVirtualizer, type Range } from "@tanstack/react-virtual";
 import CodeMirror from "@uiw/react-codemirror";
 import { sql } from "@codemirror/lang-sql";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { useThemeStore } from "../../stores/themeStore";
 import { TableDataDiff, TableDiff } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
+import { blockAlignedIndexes } from "../object-view/rowRange";
 import {
   Alert,
   Badge,
@@ -17,6 +19,10 @@ import {
 
 const SQL_EXTENSIONS = [sql()];
 const MAX_INSERT_COLUMNS = 6;
+const ESTIMATED_DIFF_ROW_HEIGHT = 40;
+const INITIAL_DIFF_ROW_WINDOW = 30;
+const ROW_BLOCK = 10;
+const rangeExtractor = (range: Range) => blockAlignedIndexes(range, ROW_BLOCK);
 
 interface DataDiffPanelProps {
   selectedTable: TableDiff | null;
@@ -65,6 +71,26 @@ export function DataDiffPanel({
   const { t } = useTranslation();
   const pref = useThemeStore((s) => s.pref);
   const [viewMode, setViewMode] = useState<ViewMode>("rows");
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+  const insertCount = dataDiff?.inserts.length ?? 0;
+  const updateCount = dataDiff?.updates.length ?? 0;
+  const deleteCount = dataDiff?.deletes.length ?? 0;
+  const visibleDeleteCount = includeDeletes ? deleteCount : 0;
+  const totalRowChanges = insertCount + updateCount + deleteCount;
+  const visibleRowCount =
+    selectedTable && !dataLoading && dataDiff && viewMode === "rows"
+      ? insertCount + updateCount + visibleDeleteCount
+      : 0;
+
+  const rowVirtualizer = useVirtualizer({
+    count: visibleRowCount,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => 40,
+    overscan: 12,
+    rangeExtractor,
+    useFlushSync: false,
+  });
 
   if (!selectedTable) {
     return (
@@ -84,11 +110,6 @@ export function DataDiffPanel({
           ? [dataDiff.pk_column]
           : [];
 
-  const totalRowChanges = dataDiff
-    ? dataDiff.inserts.length + dataDiff.updates.length + dataDiff.deletes.length
-    : 0;
-  const deleteCount = dataDiff?.deletes.length ?? 0;
-
   const renderBody = () => {
     if (dataLoading) {
       return (
@@ -99,7 +120,10 @@ export function DataDiffPanel({
         </div>
       );
     }
-    if (!dataDiff || totalRowChanges === 0) {
+    if (!dataDiff) {
+      return <EmptyState icon="table" title={t("csDataComparisonUnavailable")} />;
+    }
+    if (totalRowChanges === 0) {
       return (
         <EmptyState
           tone="success"
@@ -122,6 +146,21 @@ export function DataDiffPanel({
         />
       );
     }
+    const measuredRows = rowVirtualizer.getVirtualItems();
+    const rowIndices =
+      measuredRows.length > 0
+        ? measuredRows.map((v) => v.index)
+        : Array.from(
+            { length: Math.min(visibleRowCount, INITIAL_DIFF_ROW_WINDOW) },
+            (_, i) => i
+          );
+    const totalHeight = rowVirtualizer.getTotalSize();
+    const padTop = measuredRows.length > 0 ? measuredRows[0].start : 0;
+    const padBottom =
+      measuredRows.length > 0
+        ? Math.max(0, totalHeight - measuredRows[measuredRows.length - 1].end)
+        : Math.max(0, (visibleRowCount - rowIndices.length) * ESTIMATED_DIFF_ROW_HEIGHT);
+
     return (
       <table
         className="w-full text-left ed-t-mono"
@@ -144,72 +183,106 @@ export function DataDiffPanel({
           </tr>
         </thead>
         <tbody>
-          {dataDiff.inserts.map((row, idx) => {
-            const entries = Object.entries(row);
-            const hidden = entries.length - MAX_INSERT_COLUMNS;
+          {padTop > 0 ? (
+            <tr aria-hidden="true">
+              <td colSpan={3} style={{ height: padTop, padding: 0, border: "none" }} />
+            </tr>
+          ) : null}
+
+          {rowIndices.map((idx) => {
+            if (idx < insertCount) {
+              const row = dataDiff.inserts[idx];
+              const entries = Object.entries(row);
+              const hidden = entries.length - MAX_INSERT_COLUMNS;
+              return (
+                <tr
+                  key={`ins-${idx}`}
+                  data-index={idx}
+                  ref={rowVirtualizer.measureElement}
+                  style={{ background: "var(--success-soft)" }}
+                >
+                  <td style={cellStyle}>
+                    <Badge tone="success" mono>+ INSERT</Badge>
+                  </td>
+                  <td style={cellStyle}>
+                    {pkCols.map((k) => `${k}=${formatCellValue(row[k])}`).join(", ")}
+                  </td>
+                  <td style={cellStyle}>
+                    <div className="flex flex-wrap" style={{ gap: "var(--space-1)" }}>
+                      {entries.slice(0, MAX_INSERT_COLUMNS).map(([k, v]) => (
+                        <span key={k}>
+                          <span style={{ color: "var(--text-secondary)" }}>{k}: </span>
+                          {formatCellValue(v)}
+                        </span>
+                      ))}
+                      {hidden > 0 ? (
+                        <span style={{ color: "var(--text-secondary)" }}>
+                          {t("csMoreColumns").replace("{count}", String(hidden))}
+                        </span>
+                      ) : null}
+                    </div>
+                  </td>
+                </tr>
+              );
+            }
+
+            const updIdx = idx - insertCount;
+            if (updIdx < updateCount) {
+              const upd = dataDiff.updates[updIdx];
+              return (
+                <tr
+                  key={`upd-${updIdx}`}
+                  data-index={idx}
+                  ref={rowVirtualizer.measureElement}
+                  style={{ background: "var(--warning-soft)" }}
+                >
+                  <td style={cellStyle}>
+                    <Badge tone="warning" mono>~ UPDATE</Badge>
+                  </td>
+                  <td style={cellStyle}>{pkText(upd.pk_values, upd.pk_value)}</td>
+                  <td style={cellStyle}>
+                    <div className="flex flex-wrap" style={{ gap: "var(--space-2)" }}>
+                      {Object.entries(upd.changed_columns).map(([col, newVal]) => (
+                        <span key={col} className="inline-flex items-center" style={{ gap: "var(--space-1)" }}>
+                          <b>{col}:</b>
+                          <span style={{ color: "var(--destructive)", textDecoration: "line-through" }}>
+                            {formatCellValue(upd.old_columns[col])}
+                          </span>
+                          <span style={{ color: "var(--text-secondary)" }}>→</span>
+                          <span style={{ color: "var(--success)", fontWeight: 600 }}>
+                            {formatCellValue(newVal)}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              );
+            }
+
+            const delIdx = idx - insertCount - updateCount;
+            const delPk = dataDiff.deletes[delIdx];
             return (
-              <tr key={`ins-${idx}`} style={{ background: "var(--success-soft)" }}>
+              <tr
+                key={`del-${delIdx}`}
+                data-index={idx}
+                ref={rowVirtualizer.measureElement}
+                style={{ background: "var(--destructive-soft)" }}
+              >
                 <td style={cellStyle}>
-                  <Badge tone="success" mono>+ INSERT</Badge>
+                  <Badge tone="destructive" mono>- DELETE</Badge>
                 </td>
-                <td style={cellStyle}>
-                  {pkCols.map((k) => `${k}=${formatCellValue(row[k])}`).join(", ")}
-                </td>
-                <td style={cellStyle}>
-                  <div className="flex flex-wrap" style={{ gap: "var(--space-1)" }}>
-                    {entries.slice(0, MAX_INSERT_COLUMNS).map(([k, v]) => (
-                      <span key={k}>
-                        <span style={{ color: "var(--text-secondary)" }}>{k}: </span>
-                        {formatCellValue(v)}
-                      </span>
-                    ))}
-                    {hidden > 0 ? (
-                      <span style={{ color: "var(--text-secondary)" }}>
-                        {t("csMoreColumns").replace("{count}", String(hidden))}
-                      </span>
-                    ) : null}
-                  </div>
-                </td>
+                <td style={cellStyle}>{pkText(dataDiff.delete_keys?.[delIdx], delPk)}</td>
+                <td style={cellStyle} />
               </tr>
             );
           })}
 
-          {dataDiff.updates.map((upd, idx) => (
-            <tr key={`upd-${idx}`} style={{ background: "var(--warning-soft)" }}>
-              <td style={cellStyle}>
-                <Badge tone="warning" mono>~ UPDATE</Badge>
-              </td>
-              <td style={cellStyle}>{pkText(upd.pk_values, upd.pk_value)}</td>
-              <td style={cellStyle}>
-                <div className="flex flex-wrap" style={{ gap: "var(--space-2)" }}>
-                  {Object.entries(upd.changed_columns).map(([col, newVal]) => (
-                    <span key={col} className="inline-flex items-center" style={{ gap: "var(--space-1)" }}>
-                      <b>{col}:</b>
-                      <span style={{ color: "var(--destructive)", textDecoration: "line-through" }}>
-                        {formatCellValue(upd.old_columns[col])}
-                      </span>
-                      <span style={{ color: "var(--text-secondary)" }}>→</span>
-                      <span style={{ color: "var(--success)", fontWeight: 600 }}>
-                        {formatCellValue(newVal)}
-                      </span>
-                    </span>
-                  ))}
-                </div>
-              </td>
+          {padBottom > 0 ? (
+            <tr aria-hidden="true">
+              <td colSpan={3} style={{ height: padBottom, padding: 0, border: "none" }} />
             </tr>
-          ))}
-
-          {includeDeletes
-            ? dataDiff.deletes.map((delPk, idx) => (
-                <tr key={`del-${idx}`} style={{ background: "var(--destructive-soft)" }}>
-                  <td style={cellStyle}>
-                    <Badge tone="destructive" mono>- DELETE</Badge>
-                  </td>
-                  <td style={cellStyle}>{pkText(dataDiff.delete_keys?.[idx], delPk)}</td>
-                  <td style={cellStyle} />
-                </tr>
-              ))
-            : null}
+          ) : null}
         </tbody>
       </table>
     );
@@ -287,6 +360,7 @@ export function DataDiffPanel({
       ) : null}
 
       <div
+        ref={scrollContainerRef}
         className="flex-1 overflow-auto"
         style={{
           border: "1px solid var(--separator)",

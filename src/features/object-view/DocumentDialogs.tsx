@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, ConfirmDialog, Modal, Textarea } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
+import { useUnsavedDraft } from "../workspace/unsavedWork";
 
 const EMPTY_DOC = "{\n  \n}";
 const EDIT_ROWS = 16;
@@ -58,22 +59,26 @@ export function BulkDeleteDialog({ count, onConfirm, onCancel }: {
   );
 }
 
-export function EditDocumentModal({ doc, onSave, onCancel }: {
+export function EditDocumentModal({ objectId, doc, pkValue, onSave, onCancel }: {
+  objectId: string;
   doc: Record<string, unknown>;
-  onSave: (idHex: string, json: string) => Promise<void>;
+  pkValue?: unknown;
+  onSave: (pkValue: unknown, json: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
-  const [json, setJson] = useState(() => JSON.stringify(doc, null, 2));
+  const [initialJson] = useState(() => JSON.stringify(doc, null, 2));
+  const [json, setJson] = useState(initialJson);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const isValid = isValidJson(json);
+  useUnsavedDraft(objectId, json !== initialJson);
 
   const handleSave = async () => {
     if (!isValid) { setError(t("docFixJson")); return; }
     setError(null);
     setLoading(true);
-    try { await onSave(String(doc._id ?? ""), json); }
+    try { await onSave(pkValue !== undefined ? pkValue : doc._id, json); }
     catch (e) { setError(String(e)); }
     finally { setLoading(false); }
   };
@@ -114,7 +119,8 @@ export function EditDocumentModal({ doc, onSave, onCancel }: {
   );
 }
 
-export function InsertDocumentForm({ onInsert, onCancel }: {
+export function InsertDocumentForm({ objectId, onInsert, onCancel }: {
+  objectId: string;
   onInsert: (json: string) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -123,6 +129,7 @@ export function InsertDocumentForm({ onInsert, onCancel }: {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const isValid = isValidJson(json);
+  useUnsavedDraft(objectId, json !== EMPTY_DOC);
 
   useEffect(() => setError(null), [json]);
 

@@ -45,7 +45,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
     threads, activeThreadId, selectedModelId, agentMode, sending, error,
     createThread, selectThread, deleteThread, clearActiveThread, setSelectedModelId, setAgentMode,
     attachedRuleIds, toggleAttachedRule, clearError, approveToolCall, rejectToolCall,
-    cancelRun: cancelRunAction,
+    cancelRun: cancelRunAction, continueRun: continueRunAction,
   } = useAgentStore();
 
   const [input, setInput] = useState("");
@@ -56,7 +56,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const target = useAgentTarget(pickedConnId);
-  const { activeConn, activeObj, namespace, env, knownTables } = target;
+  const { activeConn, activeObj, database, namespace, env, knownTables } = target;
   const isProduction = env === "production";
 
   // Full auto is not allowed against production: fall back to auto-safe.
@@ -99,7 +99,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
   }, [activeThread?.messages.length, sending]);
 
   const send = useAgentSend({
-    conn: activeConn, activeObj, namespace, modelId: effectiveModelId, mode: agentMode,
+    conn: activeConn, activeObj, database, namespace, modelId: effectiveModelId, mode: agentMode,
     promptDraft: settings.ai.agent_system_prompt ?? "",
   });
 
@@ -215,6 +215,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
         {activeThread?.messages.map((msg) => (
           <AgentMessageBubble
             key={msg.id} message={msg} connId={activeConn?.id ?? null}
+            namespace={namespace}
             knownTables={knownTables}
             onOpenInConsole={handleOpenInConsole} onOpenTable={handleOpenTable}
             onApproveToolCall={approve}
@@ -227,7 +228,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
         {(sending || activeThread?.run?.status === "awaiting_approval") && (
           <div data-testid="agent-sending-indicator" className="flex items-center gap-2 px-3 py-2 ed-t-caption">
             {sending && <Spinner size={15} />}
-            <span>{sending ? t("agentSendingStatus") : t("agentAwaitingApprovalStatus")}</span>
+            <span>{activeThread?.run?.stopRequested ? t("agentStoppingStatus") : sending ? t("agentSendingStatus") : t("agentAwaitingApprovalStatus")}</span>
             <Button size="sm" icon="stop" data-testid="agent-stop-btn" onClick={() => activeThread && cancelRunAction(activeThread.id)}>
               {t("agentStopBtn")}
             </Button>
@@ -261,7 +262,18 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
         )}
         {!sending && activeThread?.run?.status === "budget_exhausted" && (
           <div data-testid="agent-run-budget-alert">
-            <Alert tone="warning">
+            <Alert
+              tone="warning"
+              actions={
+                <Button
+                  size="sm"
+                  data-testid="agent-continue-btn"
+                  onClick={() => activeThread && void continueRunAction(activeThread.id)}
+                >
+                  {t("agentContinueBtn")}
+                </Button>
+              }
+            >
               {t("agentRunBudgetExhausted").replace("{n}", String(MAX_TOOL_STEPS))}
             </Alert>
           </div>

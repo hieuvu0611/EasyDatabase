@@ -327,6 +327,12 @@ export function CompareSyncWorkspace({
       for (const col of tbl.columns) {
         if (col.diff_type === "DROP") count++;
       }
+      for (const idx of tbl.index_diffs ?? []) {
+        if (idx.diff_type === "DROP" || idx.diff_type === "ALTER") count++;
+      }
+      for (const fk of tbl.fk_diffs ?? []) {
+        if (fk.diff_type === "DROP" || fk.diff_type === "ALTER") count++;
+      }
     }
     return count;
   }, [schemaDiff, selectedTableNames]);

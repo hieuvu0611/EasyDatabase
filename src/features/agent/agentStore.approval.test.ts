@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as schemaApi from "../explorer/schemaApi";
 import * as agentApi from "./agentApi";
+import * as consoleQueryApi from "../sql-console/consoleQueryApi";
 import { useAgentStore } from "./agentStore";
 import { useConnectionStore } from "../connection/connectionStore";
 import { computeActionDigest } from "./agentActionTarget";
@@ -34,6 +35,8 @@ const toolStatus = () =>
 describe("agent approval is bound to the proposed target", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(consoleQueryApi, "runConsoleQuery").mockImplementation((connId, sql, namespace) =>
+      namespace ? schemaApi.runQuery(connId, sql, namespace) : schemaApi.runQuery(connId, sql));
     vi.spyOn(agentApi, "sendAgentChatMessage").mockResolvedValue({
       content: "done", provider_label: "p", model_id: "m",
     } as never);

@@ -40,6 +40,12 @@ describe("ObjectMenu", () => {
     expect(screen.getByTestId("mock-modal")).toBeTruthy();
   });
 
+  it("hides mock data for redis, which cannot bulk-insert", () => {
+    render(<ObjectMenu object={{ ...pg, engine: "redis", database: "0" }} />);
+    fireEvent.click(screen.getByRole("button", { name: /Actions/ }));
+    expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual(["Export…", "Import Data"]);
+  });
+
   it("appends view-specific entries after the table actions", () => {
     const onSelect = vi.fn();
     render(<ObjectMenu object={pg} extraItems={[{ label: "Columns", onSelect }]} />);

@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { describeSchema, listTables } from "../explorer/schemaApi";
+import { createSavedQuery } from "../saved-queries/savedQueriesApi";
 import { createEgressPolicy, currentEgressPolicy, findBlockedReference, isTableAllowed } from "../../lib/egressPolicy";
 import type {
   AgentChatRequest,
@@ -17,19 +19,33 @@ import {
 
 const MAX_SCHEMA_TABLES = 60;
 
-export const sendAgentChatMessage = (
-  req: AgentChatRequest
-): Promise<AgentChatResponse> =>
-  invoke<AgentChatResponse>("agent_chat", {
-    messages: req.messages,
-    schemaContext: req.schemaContext ?? null,
-    activeContext: req.activeContext ?? null,
-    modelId: req.modelId ?? null,
-    agentSystemPrompt: req.agentSystemPrompt ?? null,
-    dbType: req.dbType ?? null,
-    agentMode: req.agentMode ?? null,
-    rulesContext: req.rulesContext ?? null,
+export async function sendAgentChatMessage(
+  req: AgentChatRequest,
+  requestId: string,
+  onReady: () => void,
+): Promise<AgentChatResponse> {
+  const unlisten = await listen<string>("agent-chat-ready", (event) => {
+    if (event.payload === requestId) onReady();
   });
+  try {
+    return await invoke<AgentChatResponse>("agent_chat", {
+      messages: req.messages,
+      schemaContext: req.schemaContext ?? null,
+      activeContext: req.activeContext ?? null,
+      modelId: req.modelId ?? null,
+      agentSystemPrompt: req.agentSystemPrompt ?? null,
+      dbType: req.dbType ?? null,
+      agentMode: req.agentMode ?? null,
+      rulesContext: req.rulesContext ?? null,
+      requestId,
+    });
+  } finally {
+    unlisten();
+  }
+}
+
+export const cancelAgentChatMessage = (requestId: string): Promise<void> =>
+  invoke<void>("cancel_agent_chat", { requestId });
 
 export const fetchProviderModels = (params: {
   provider: string;
@@ -56,7 +72,7 @@ export async function saveAgentSqlSnippet(
   name: string,
   sql: string
 ): Promise<SavedQuery> {
-  const saved = await invoke<SavedQuery>("create_saved_query", { name, sql });
+  const saved = await createSavedQuery(name, sql);
   useSavedQueriesStore.getState().addQuery(saved);
   return saved;
 }
@@ -314,14 +330,16 @@ export function parseKnowledgeFileText(
  */
 export async function buildSafeAgentSchemaContext(
   connId: string,
-  blacklistTables: string[] = []
+  blacklistTables: string[] = [],
+  namespace?: string | null
 ): Promise<string> {
   if (!connId) return "";
   const policy = createEgressPolicy(blacklistTables);
   const isAllowed = (name: string) => isTableAllowed(policy, name);
+  const ns = namespace?.trim() || undefined;
 
   try {
-    const schemaInfos = await describeSchema(connId);
+    const schemaInfos = await (ns ? describeSchema(connId, ns) : describeSchema(connId));
     const filtered = schemaInfos.filter((t) => isAllowed(t.table_name));
     if (filtered.length > 0) {
       const capped = filtered.slice(0, MAX_SCHEMA_TABLES);
@@ -346,7 +364,7 @@ export async function buildSafeAgentSchemaContext(
   }
 
   try {
-    const tables = await listTables(connId);
+    const tables = await (ns ? listTables(connId, ns) : listTables(connId));
     const filtered = tables.filter((t) => isAllowed(t.name));
     const capped = filtered.slice(0, MAX_SCHEMA_TABLES);
     return capped.map((t) => `- ${t.name}`).join("\n");

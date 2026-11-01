@@ -14,6 +14,10 @@ import { ConfirmCloseModal } from "./ConfirmCloseModal";
 import { useBackupStore } from "../../stores/backupStore";
 import { useConnectionStore } from "../connection/connectionStore";
 import type { ConnectionMeta } from "../../shared/types";
+import { registerUnsavedWork } from "../workspace/unsavedWork";
+import { useWorkspaceStore } from "../../stores/workspaceStore";
+import { CellExpandModal } from "../../shared/ui/CellExpandModal";
+import { EditDocumentModal } from "../object-view/DocumentDialogs";
 
 describe("ConfirmCloseModal", () => {
   const onClose = vi.fn();
@@ -30,6 +34,39 @@ describe("ConfirmCloseModal", () => {
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Quit Application" })).toBeInTheDocument();
+  });
+
+  it("warns about unsaved work when quitting", () => {
+    useWorkspaceStore.setState({ openObjects: [{ id: "dirty", connId: "c", table: "t", label: "t", engine: "postgres" }] });
+    const cleanup = registerUnsavedWork("dirty", () => true);
+    const view = render(<ConfirmCloseModal onClose={onClose} />);
+    expect(screen.getByTestId("confirm-close-unsaved-warning")).toBeInTheDocument();
+    view.unmount();
+    cleanup();
+    useWorkspaceStore.setState({ openObjects: [] });
+  });
+
+  it("warns when a JSON cell editor has an unsaved draft", () => {
+    useWorkspaceStore.setState({ openObjects: [{ id: "draft", connId: "c", table: "t", label: "t", engine: "postgres" }] });
+    const editor = render(<CellExpandModal objectId="draft" column="data" value={{ a: 1 }} onClose={vi.fn()} onSave={vi.fn()} />);
+    fireEvent.click(screen.getByRole("radio", { name: /raw/i }));
+    fireEvent.change(screen.getByLabelText(/raw/i), { target: { value: "{" } });
+    const dialog = render(<ConfirmCloseModal onClose={onClose} />);
+    expect(screen.getByTestId("confirm-close-unsaved-warning")).toBeInTheDocument();
+    dialog.unmount();
+    editor.unmount();
+    useWorkspaceStore.setState({ openObjects: [] });
+  });
+
+  it("warns when an existing document has an invalid unsaved edit", () => {
+    useWorkspaceStore.setState({ openObjects: [{ id: "document", connId: "c", table: "t", label: "t", engine: "mongo" }] });
+    const editor = render(<EditDocumentModal objectId="document" doc={{ name: "original" }} onSave={vi.fn()} onCancel={vi.fn()} />);
+    fireEvent.change(screen.getByRole("textbox", { name: /edit document/i }), { target: { value: "{" } });
+    const dialog = render(<ConfirmCloseModal onClose={onClose} />);
+    expect(screen.getByTestId("confirm-close-unsaved-warning")).toBeInTheDocument();
+    dialog.unmount();
+    editor.unmount();
+    useWorkspaceStore.setState({ openObjects: [] });
   });
 
   it("calls onClose when Cancel button is clicked", () => {

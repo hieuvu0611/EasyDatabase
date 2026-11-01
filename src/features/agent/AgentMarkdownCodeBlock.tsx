@@ -22,6 +22,7 @@ interface AgentMarkdownCodeBlockProps {
   lang: string;
   content: string;
   connId?: string | null;
+  namespace?: string | null;
   onOpenInConsole: (code: string) => void;
 }
 
@@ -29,6 +30,7 @@ export function AgentMarkdownCodeBlock({
   lang,
   content,
   connId,
+  namespace,
   onOpenInConsole,
 }: AgentMarkdownCodeBlockProps) {
   const { t } = useTranslation();
@@ -43,12 +45,15 @@ export function AgentMarkdownCodeBlock({
     if (!connId) return;
     setOutcome({ loading: true });
     const started = performance.now();
+    const ns = namespace?.trim() || undefined;
     try {
       // The backend decides what counts as a read: only SQL we flag as a mutation
       // (badge + destructive button) goes through the generic path.
       const res = isMutation
-        ? await runQuery(connId, content)
-        : await runReadOnlyQuery(connId, content);
+        ? await (ns ? runQuery(connId, content, ns) : runQuery(connId, content))
+        : await (ns
+            ? runReadOnlyQuery(connId, content, ns)
+            : runReadOnlyQuery(connId, content));
       setOutcome({
         loading: false,
         columns: res.columns ?? [],

@@ -5,6 +5,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { capFinishedJobs, MAX_FINISHED_JOBS, useBackupStore, type BackupJob } from "./backupStore";
+import { whenJobStatus } from "../features/checkpoint/checkpointJobs";
 
 const makeJob = (id: string, status: BackupJob["status"]): BackupJob => ({
   id,
@@ -38,7 +39,7 @@ describe("capFinishedJobs", () => {
 
 describe("useBackupStore", () => {
   beforeEach(() => {
-    useBackupStore.setState({ jobs: [] });
+    useBackupStore.setState({ jobs: [], pendingEvents: {} });
   });
 
   it("trims the oldest finished job when adding beyond the cap", () => {
@@ -50,5 +51,39 @@ describe("useBackupStore", () => {
     expect(jobs).toHaveLength(MAX_FINISHED_JOBS);
     expect(jobs[0].id).toBe(`j-${MAX_FINISHED_JOBS}`);
     expect(jobs.some((j) => j.id === "j-0")).toBe(false);
+  });
+
+  it("applies an early terminal event when the job is registered", () => {
+    const store = useBackupStore.getState();
+    store.updateJob("early", "running", undefined, 40);
+    store.updateJob("early", "failed", "disk full", 40);
+    store.updateJob("early", "running", undefined, 80);
+    store.addJob(makeJob("early", "running"));
+
+    expect(useBackupStore.getState().jobs[0]).toMatchObject({
+      status: "failed", error: "disk full", progress: 40,
+    });
+    expect(useBackupStore.getState().pendingEvents).toEqual({});
+  });
+
+  it("does not replace a finished status with late progress", () => {
+    const store = useBackupStore.getState();
+    store.addJob(makeJob("done", "running"));
+    store.updateJob("done", "cancelled");
+    store.updateJob("done", "running", undefined, 90);
+    expect(useBackupStore.getState().jobs[0].status).toBe("cancelled");
+  });
+
+  it("retains the terminal status of an old running job so its workflow can continue", async () => {
+    const store = useBackupStore.getState();
+    store.addJob(makeJob("long-running", "running"));
+    const outcome = whenJobStatus("long-running");
+    for (let i = 0; i < MAX_FINISHED_JOBS; i++) {
+      store.addJob(makeJob(`newer-${i}`, "completed"));
+    }
+    store.updateJob("long-running", "cancelled");
+
+    expect(useBackupStore.getState().jobs.find((job) => job.id === "long-running")?.status).toBe("cancelled");
+    await expect(outcome).resolves.toBe("cancelled");
   });
 });

@@ -1,6 +1,6 @@
 import { useState, useCallback, useMemo, type MouseEvent } from "react";
 import { Pin, PinOff, Copy, X, XSquare } from "lucide-react";
-import { TabBar, type WorkspaceTab, type Env } from "../../shared/ds";
+import { ConfirmDialog, TabBar, type WorkspaceTab, type Env } from "../../shared/ds";
 import { useWorkspaceStore, type OpenObject } from "../../stores/workspaceStore";
 import { useConnectionStore } from "../connection/connectionStore";
 import { useTranslation } from "../../hooks/useTranslation";
@@ -9,6 +9,7 @@ import { TabContextMenu, type TabMenuItem } from "../../shared/ui/tabs/TabContex
 import { useTabDrag } from "../../shared/ui/tabs/useTabDrag";
 import { idsToClose, type CloseMode } from "../../shared/ui/tabs/tabOps";
 import { getTabContextBadge, type TabConnectionInfo } from "./workspaceObjects";
+import { hasUnsavedWork } from "./unsavedWork";
 
 const MIDDLE_BUTTON = 1;
 
@@ -35,6 +36,7 @@ export function WorkspaceTabBar() {
   const activeConnections = useConnectionStore((s) => s.activeConnections);
   const setActiveConnectionId = useConnectionStore((s) => s.setActiveConnectionId);
   const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null);
+  const [pendingClose, setPendingClose] = useState<string[] | null>(null);
   const { dragProps } = useTabDrag(moveObject);
   const closeMenu = useCallback(() => setMenu(null), []);
 
@@ -66,7 +68,11 @@ export function WorkspaceTabBar() {
     return Array.from(map.values());
   }, [savedConnections, activeConnections]);
 
-  const close = (id: string, mode: CloseMode) => closeObjects(idsToClose(openObjects, id, mode));
+  const close = (id: string, mode: CloseMode) => {
+    const ids = idsToClose(openObjects, id, mode);
+    if (hasUnsavedWork(ids)) setPendingClose(ids);
+    else closeObjects(ids);
+  };
 
   const select = (id: string) => {
     const o = openObjects.find((x) => x.id === id);
@@ -133,6 +139,9 @@ export function WorkspaceTabBar() {
         tabProps={tabProps}
       />
       {menu && menuObject && <TabContextMenu x={menu.x} y={menu.y} items={menuItems(menuObject)} onClose={closeMenu} />}
+      {pendingClose && <ConfirmDialog open title={t("workspaceUnsavedTitle")} subtitle={t("workspaceUnsavedDesc")}
+        confirmLabel={t("tabDiscardBtn")} cancelLabel={t("cancelButton")}
+        onCancel={() => setPendingClose(null)} onConfirm={() => { closeObjects(pendingClose); setPendingClose(null); }} />}
     </>
   );
 }

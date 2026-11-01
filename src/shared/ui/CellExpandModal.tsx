@@ -3,12 +3,14 @@ import { Badge, Button, IconButton, Modal, SegmentedControl, Textarea } from "..
 import { formatCellValue, toJsonCellValue } from "./formatCellValue";
 import { JsonNode } from "./JsonTree";
 import { useTranslation } from "../../hooks/useTranslation";
+import { useUnsavedDraft } from "../../features/workspace/unsavedWork";
 
 type ViewMode = "tree" | "raw";
 
 interface CellExpandModalProps {
   column: string;
   value: unknown;
+  objectId?: string;
   onClose: () => void;
   /** When provided, JSON values become editable and Save stages the new value. */
   onSave?: (newValue: unknown) => void;
@@ -16,7 +18,7 @@ interface CellExpandModalProps {
 
 const pretty = (v: unknown) => JSON.stringify(v, null, 2);
 
-export function CellExpandModal({ column, value, onClose, onSave }: CellExpandModalProps) {
+export function CellExpandModal({ column, value, objectId, onClose, onSave }: CellExpandModalProps) {
   const { t } = useTranslation();
   const { raw, isJson } = useMemo(() => formatCellValue(value), [value]);
   const jsonCell = useMemo(() => toJsonCellValue(value), [value]);
@@ -45,6 +47,7 @@ export function CellExpandModal({ column, value, onClose, onSave }: CellExpandMo
   const isDirty = isEditable && pretty(current) !== pretty(jsonCell?.tree);
   const canSwitchToTree = mode === "tree" || rawParsed.ok;
   const isRawInvalid = mode === "raw" && !rawParsed.ok;
+  useUnsavedDraft(objectId, isDirty || (isEditable && isRawInvalid));
 
   const switchMode = (next: ViewMode) => {
     if (next === mode) return;

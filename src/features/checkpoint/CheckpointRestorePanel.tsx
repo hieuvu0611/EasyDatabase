@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Alert, Badge, EmptyState, SearchField } from "../../shared/ds";
 import { useToast } from "../../shared/ui/Toast";
@@ -24,18 +24,27 @@ export function CheckpointRestorePanel({ target, versions, isReadOnly, isProduct
   const { toast } = useToast();
   const { checkpoints, error, replace, remove } = versions;
   const [restoreTarget, setRestoreTarget] = useState<CheckpointEntry | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const restoreInFlight = useRef(false);
   const [filter, setFilter] = useState("");
   const query = filter.trim().toLowerCase();
   const shown = query ? checkpoints.filter((cp) => `${cp.name} ${cp.note}`.toLowerCase().includes(query)) : checkpoints;
 
   const handleRestore = async () => {
-    if (!restoreTarget) return;
+    if (!restoreTarget || restoreInFlight.current) return;
+    restoreInFlight.current = true;
+    setRestoring(true);
+    setRestoreTarget(null);
     try {
-      await startCheckpointRestore(target, restoreTarget);
-      setRestoreTarget(null);
-      toast(t("restoreStartedSuccess"), "success");
+      const succeeded = await startCheckpointRestore(target, restoreTarget);
+      if (succeeded) {
+        toast(t(restoreTarget.remote_key ? "restoreCompleted" : "restoreStartedSuccess"), "success");
+      }
     } catch (e) {
       toast(`${t("restoreFailed")}: ${e}`, "error");
+    } finally {
+      restoreInFlight.current = false;
+      setRestoring(false);
     }
   };
 
@@ -99,6 +108,7 @@ export function CheckpointRestorePanel({ target, versions, isReadOnly, isProduct
                   key={cp.id}
                   checkpoint={cp}
                   canRestore={!isReadOnly}
+                  restoring={restoring}
                   onRestore={() => setRestoreTarget(cp)}
                   onReveal={() => void handleReveal(cp)}
                   onSave={(n, nt) => handleSave(cp, n, nt)}

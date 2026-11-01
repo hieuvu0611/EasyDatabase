@@ -27,6 +27,12 @@ export const erEn = {
   erFocusDepthDirect: "Direct (1-hop)",
   erFocusDepthAll: "All connected",
   erShowAllTablesBtn: "Show all tables",
+  tdColorBlue: "Blue",
+  tdColorEmerald: "Emerald",
+  tdColorPurple: "Purple",
+  tdColorOrange: "Orange",
+  tdColorRed: "Red",
+  tdColorSlate: "Slate",
 } as const;
 
 export const erVi = {
@@ -57,4 +63,10 @@ export const erVi = {
   erFocusDepthDirect: "Trực tiếp (1 bậc)",
   erFocusDepthAll: "Toàn chuỗi",
   erShowAllTablesBtn: "Hiện tất cả bảng",
+  tdColorBlue: "Xanh dương",
+  tdColorEmerald: "Xanh ngọc",
+  tdColorPurple: "Tím",
+  tdColorOrange: "Cam",
+  tdColorRed: "Đỏ",
+  tdColorSlate: "Xám đá",
 } as const;

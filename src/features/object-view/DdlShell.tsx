@@ -22,12 +22,12 @@ export function DdlShell({ object }: { object: OpenObject }) {
     setSource(null);
     setError("");
     const load = async () => {
-      await ensureMongoDb(object);
-      const cols = await describeTable(object.connId, object.table);
+      await ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database });
+      const cols = await describeTable(object.connId, object.table, object.database);
       // Indexes and FKs only enrich the DDL; the columns alone are still a usable answer.
       const [indexes, foreignKeys] = await Promise.all([
-        Promise.resolve(listIndexes(object.connId, object.table)).catch(() => []),
-        Promise.resolve(listForeignKeys(object.connId, object.table)).catch(() => []),
+        Promise.resolve(listIndexes(object.connId, object.table, object.database)).catch(() => []),
+        Promise.resolve(listForeignKeys(object.connId, object.table, object.database)).catch(() => []),
       ]);
       setSource({ cols, indexes: indexes ?? [], foreignKeys: foreignKeys ?? [] });
     };

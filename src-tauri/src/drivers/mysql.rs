@@ -4,569 +4,115 @@ use serde_json::{json, Value};
 use sqlx::{Column, Connection, Executor, Row, TypeInfo};
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "mysql_cancellation_tests.rs"]
+mod cancellation_tests;
+
 use super::catalog::{group_catalog_rows, CatalogRow, CATALOG_ROW_LIMIT};
 use crate::drivers::export_stream::{ChunkSender, RecordBatcher};
 use crate::drivers::{apply_server_limit, is_select, split_sql_statements, Driver, ScriptOutcome};
 use crate::error::AppError;
 use crate::model::{
-    BatchEditInput, CatalogEntry, ColumnInfo, DependencyInfo, ForeignKeyInfo, IndexInfo,
-    QueryResult, RefactorPreview, SchemaInfo, StatementLog, TableInfo, TableSchemaInfo,
+    BatchEditInput, CatalogEntry, ColumnInfo, ForeignKeyInfo, IndexInfo, QueryResult,
+    RefactorPreview, SchemaInfo, StatementLog, TableInfo, TableSchemaInfo,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MySqlColumnType {
-    Bool,
-    TinyInt,
-    SmallInt,
-    Int,
-    BigInt,
-    BigIntUnsigned,
-    Float,
-    Double,
-    Decimal,
-    Date,
-    Time,
-    DateTime,
-    Json,
-    Text,
-    Bytes,
-    Unknown,
-}
-
-fn classify_mysql_type(name: &str) -> MySqlColumnType {
-    match name.to_uppercase().as_str() {
-        "BOOLEAN" | "BOOL" => MySqlColumnType::Bool,
-        "TINYINT" => MySqlColumnType::TinyInt,
-        "SMALLINT" | "YEAR" => MySqlColumnType::SmallInt,
-        "INT" | "INTEGER" | "MEDIUMINT" => MySqlColumnType::Int,
-        "BIGINT" => MySqlColumnType::BigInt,
-        "BIGINT UNSIGNED" => MySqlColumnType::BigIntUnsigned,
-        "FLOAT" => MySqlColumnType::Float,
-        "DOUBLE" => MySqlColumnType::Double,
-        "DECIMAL" | "NUMERIC" => MySqlColumnType::Decimal,
-        "DATE" => MySqlColumnType::Date,
-        "TIME" => MySqlColumnType::Time,
-        "DATETIME" | "TIMESTAMP" => MySqlColumnType::DateTime,
-        "JSON" => MySqlColumnType::Json,
-        "VARCHAR" | "CHAR" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "TINYTEXT" | "ENUM" | "SET" => {
-            MySqlColumnType::Text
-        }
-        "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB" => {
-            MySqlColumnType::Bytes
-        }
-        _ => MySqlColumnType::Unknown,
-    }
-}
-
-/// Converts a MySQL binary cell (`VARBINARY`/`BLOB`/`BINARY`) to a JSON `String`.
-/// Valid UTF-8 bytes become a plain string (covering MySQL 8.0+ `information_schema`,
-/// `SHOW` outputs, `GROUP_CONCAT`, and `*_bin` collated strings); arbitrary binary
-/// data is formatted as a `0x...` hex literal so it never silently degrades to `Null`.
-#[must_use]
-fn bytes_to_json_value(bytes: Vec<u8>) -> Value {
-    match String::from_utf8(bytes) {
-        Ok(s) => Value::String(s),
-        Err(err) => {
-            let raw = err.into_bytes();
-            let mut hex = String::with_capacity(2 + raw.len() * 2);
-            hex.push_str("0x");
-            for b in raw {
-                use std::fmt::Write as _;
-                let _ = write!(hex, "{b:02x}");
-            }
-            Value::String(hex)
-        }
-    }
-}
-
-/// Decodes a non-null string column at `idx`, falling back to `Vec<u8>` (UTF-8 lossy)
-/// when MySQL 8.0+ returns metadata/system columns with binary collation (`VARBINARY`/`BLOB`).
-fn row_string(row: &sqlx::mysql::MySqlRow, idx: usize) -> Result<String, sqlx::Error> {
-    row.try_get::<String, _>(idx).or_else(|_| {
-        row.try_get::<Vec<u8>, _>(idx)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-    })
-}
-
-/// Decodes an optional string column at `idx`, falling back to `Option<Vec<u8>>` (UTF-8 lossy)
-/// when MySQL 8.0+ returns metadata/system columns with binary collation (`VARBINARY`/`BLOB`).
-fn row_opt_string(row: &sqlx::mysql::MySqlRow, idx: usize) -> Result<Option<String>, sqlx::Error> {
-    row.try_get::<Option<String>, _>(idx).or_else(|_| {
-        row.try_get::<Option<Vec<u8>>, _>(idx)
-            .map(|opt| opt.map(|b| String::from_utf8_lossy(&b).into_owned()))
-    })
-}
-
-/// Decodes an integer column at `idx` across signed/unsigned/decimal representations.
-fn row_i64(row: &sqlx::mysql::MySqlRow, idx: usize) -> Result<i64, sqlx::Error> {
-    row.try_get::<i64, _>(idx)
-        .or_else(|_| row.try_get::<u64, _>(idx).map(|n| n as i64))
-        .or_else(|_| row.try_get::<i32, _>(idx).map(i64::from))
-        .or_else(|_| row.try_get::<u32, _>(idx).map(i64::from))
-        .or_else(|_| row_string(row, idx).map(|s| s.trim().parse::<i64>().unwrap_or(0)))
-}
-
-/// Decodes an optional unsigned integer column at `idx` (e.g. `information_schema.TABLES.TABLE_ROWS`).
-fn row_opt_u64(row: &sqlx::mysql::MySqlRow, idx: usize) -> Result<Option<u64>, sqlx::Error> {
-    row.try_get::<Option<u64>, _>(idx).or_else(|_| {
-        row.try_get::<Option<i64>, _>(idx)
-            .map(|opt| opt.map(|n| n.max(0) as u64))
-    })
-}
-
-fn decode_mysql_cell_fallback(row: &sqlx::mysql::MySqlRow, i: usize) -> Value {
-    row.try_get::<Option<String>, _>(i)
-        .map(|v| v.map_or(Value::Null, Value::String))
-        .or_else(|_| {
-            row.try_get::<Option<i64>, _>(i)
-                .map(|v| v.map_or(Value::Null, |n| json!(n)))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<u64>, _>(i)
-                .map(|v| v.map_or(Value::Null, |n| json!(n)))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<f64>, _>(i)
-                .map(|v| v.map_or(Value::Null, |n| json!(n)))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<bool>, _>(i)
-                .map(|v| v.map_or(Value::Null, Value::Bool))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<chrono::NaiveDateTime>, _>(i)
-                .map(|v| v.map_or(Value::Null, |dt| Value::String(dt.to_string())))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<chrono::NaiveDate>, _>(i)
-                .map(|v| v.map_or(Value::Null, |d| Value::String(d.to_string())))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<chrono::NaiveTime>, _>(i)
-                .map(|v| v.map_or(Value::Null, |t| Value::String(t.to_string())))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<bigdecimal::BigDecimal>, _>(i)
-                .map(|v| v.map_or(Value::Null, |n| Value::String(n.to_string())))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>(i)
-                .map(|v| v.map_or(Value::Null, |j| j.0))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<Vec<u8>>, _>(i)
-                .map(|v| v.map_or(Value::Null, bytes_to_json_value))
-        })
-        .unwrap_or(Value::Null)
-}
-
-fn decode_mysql_cell(row: &sqlx::mysql::MySqlRow, i: usize, col_type: MySqlColumnType) -> Value {
-    let res = match col_type {
-        MySqlColumnType::Bool => row
-            .try_get::<Option<bool>, _>(i)
-            .map(|v| v.map_or(Value::Null, Value::Bool)),
-        MySqlColumnType::TinyInt => row
-            .try_get::<Option<i8>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| json!(n)))
-            .or_else(|_| {
-                row.try_get::<Option<bool>, _>(i)
-                    .map(|v| v.map_or(Value::Null, Value::Bool))
-            }),
-        MySqlColumnType::SmallInt => row
-            .try_get::<Option<i16>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| json!(n))),
-        MySqlColumnType::Int => row
-            .try_get::<Option<i32>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| json!(n)))
-            .or_else(|_| {
-                row.try_get::<Option<u32>, _>(i)
-                    .map(|v| v.map_or(Value::Null, |n| json!(n)))
-            }),
-        MySqlColumnType::BigInt => row
-            .try_get::<Option<i64>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| json!(n)))
-            .or_else(|_| {
-                row.try_get::<Option<u64>, _>(i)
-                    .map(|v| v.map_or(Value::Null, |n| json!(n)))
-            }),
-        MySqlColumnType::BigIntUnsigned => row
-            .try_get::<Option<u64>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| json!(n)))
-            .or_else(|_| {
-                row.try_get::<Option<i64>, _>(i)
-                    .map(|v| v.map_or(Value::Null, |n| json!(n)))
-            }),
-        MySqlColumnType::Float => row
-            .try_get::<Option<f32>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| json!(n as f64))),
-        MySqlColumnType::Double => row
-            .try_get::<Option<f64>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| json!(n))),
-        MySqlColumnType::Decimal => row
-            .try_get::<Option<bigdecimal::BigDecimal>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| Value::String(n.to_string()))),
-        MySqlColumnType::Date => row
-            .try_get::<Option<chrono::NaiveDate>, _>(i)
-            .map(|v| v.map_or(Value::Null, |d| Value::String(d.to_string()))),
-        MySqlColumnType::Time => row
-            .try_get::<Option<chrono::NaiveTime>, _>(i)
-            .map(|v| v.map_or(Value::Null, |t| Value::String(t.to_string()))),
-        MySqlColumnType::DateTime => row
-            .try_get::<Option<chrono::NaiveDateTime>, _>(i)
-            .map(|v| v.map_or(Value::Null, |dt| Value::String(dt.to_string())))
-            .or_else(|_| {
-                row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(i)
-                    .map(|v| v.map_or(Value::Null, |dt| Value::String(dt.to_rfc3339())))
-            }),
-        MySqlColumnType::Json => row
-            .try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>(i)
-            .map(|v| v.map_or(Value::Null, |j| j.0)),
-        MySqlColumnType::Text => row
-            .try_get::<Option<String>, _>(i)
-            .map(|v| v.map_or(Value::Null, Value::String)),
-        MySqlColumnType::Bytes => row
-            .try_get::<Option<Vec<u8>>, _>(i)
-            .map(|v| v.map_or(Value::Null, bytes_to_json_value)),
-        MySqlColumnType::Unknown => return decode_mysql_cell_fallback(row, i),
-    };
-
-    res.unwrap_or_else(|_| decode_mysql_cell_fallback(row, i))
-}
-
-/// Quote a MySQL identifier (backtick doubled).
-/// ` AND `col` <=> ?` for every expected column (NULL-safe equality).
-#[must_use]
-fn expected_predicates(cols: &[&str]) -> String {
-    cols.iter()
-        .map(|name| format!(" AND `{}` <=> ?", name.replace('`', "``")))
-        .collect()
-}
-
-pub(crate) fn quote_ident(name: &str) -> String {
-    format!("`{}`", name.replace('`', "``"))
-}
-
-pub(crate) fn quote_table_ref(table: &str) -> String {
-    if let Some((db, t)) = table.split_once('.') {
-        format!(
-            "{}.{}",
-            quote_ident(db.trim_matches('`')),
-            quote_ident(t.trim_matches('`'))
-        )
-    } else {
-        quote_ident(table.trim_matches('`'))
-    }
-}
+#[path = "mysql_helpers.rs"]
+mod mysql_helpers;
+pub(crate) use self::mysql_helpers::*;
+#[path = "mysql_exec.rs"]
+mod mysql_exec;
+#[allow(unused_imports)]
+use self::mysql_exec::*;
+#[path = "mysql_write.rs"]
+mod mysql_write;
 
 pub struct MysqlDriver {
     pub pool: sqlx::MySqlPool,
+    pub active_database: std::sync::RwLock<Option<String>>,
 }
 
 impl MysqlDriver {
-    /// Shared body of `run_query` / `run_read_only_query`. In read-only mode the
-    /// statements run inside a read-only transaction that is always rolled back.
-    async fn run_statements_checked(
-        &self,
-        sql: &str,
-        read_only: bool,
-    ) -> Result<QueryResult, AppError> {
-        let statements = split_sql_statements(sql);
-        if statements.is_empty() {
-            return Ok(QueryResult {
-                columns: vec![],
-                rows: vec![],
-                rows_affected: Some(0),
-                execution_log: Some(vec![]),
-            });
-        }
-
-        let mut conn = self.pool.acquire().await.map_err(AppError::from)?;
-        if !read_only {
-            return run_statements(&mut conn, statements).await;
-        }
-        // `Transaction` rolls back on drop, so a cancelled future (e.g. a timeout)
-        // cannot return the connection to the pool inside an open transaction.
-        let mut tx = conn.begin_with("START TRANSACTION READ ONLY").await?;
-        let result = run_statements(&mut tx, statements).await;
-        // The outcome is already decided; a failed rollback is retried by sqlx on drop.
-        tx.rollback().await.ok();
-        result
-    }
-    pub(crate) async fn write_logical_dump_to_writer<W: tokio::io::AsyncWrite + Send + Unpin>(
-        &self,
-        writer: &mut W,
-    ) -> Result<(), AppError> {
-        use tokio::io::AsyncWriteExt;
-
-        let header = format!(
-            "-- EasyDatabase MySQL Logical Backup\n-- Date: {}\n\n",
-            chrono::Utc::now()
-        );
-        writer
-            .write_all(header.as_bytes())
-            .await
-            .map_err(|e| AppError::new(e.to_string()))?;
-
-        let tables = self.list_tables().await?;
-        let mut conn = self.pool.acquire().await?.detach();
-        let _ = sqlx::query("SET SESSION max_execution_time = 0")
-            .execute(&mut conn)
-            .await;
-
-        for table_info in tables {
-            let table = &table_info.name;
-            let table_quoted = format!("`{}`", table.replace('`', "``"));
-
-            let struct_header = format!("-- Structure for table {}\n", table_quoted);
-            writer
-                .write_all(struct_header.as_bytes())
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
-
-            let show_sql = format!("SHOW CREATE TABLE {}", table_quoted);
-            let show_res = sqlx::query(&show_sql).fetch_optional(&mut conn).await;
-
-            let mut create_written = false;
-            if let Ok(Some(row)) = show_res {
-                if let Ok(create_sql) = row_string(&row, 1) {
-                    writer
-                        .write_all(create_sql.as_bytes())
-                        .await
-                        .map_err(|e| AppError::new(e.to_string()))?;
-                    writer
-                        .write_all(b";\n\n")
-                        .await
-                        .map_err(|e| AppError::new(e.to_string()))?;
-                    create_written = true;
-                }
-            }
-
-            if !create_written {
-                let columns = self.describe_table(table).await?;
-                let mut col_defs = Vec::new();
-                for col in &columns {
-                    let nullable_str = if col.nullable { "" } else { " NOT NULL" };
-                    let pk_str = if col.is_pk { " PRIMARY KEY" } else { "" };
-                    col_defs.push(format!(
-                        "    `{}` {}{}{}",
-                        col.name.replace('`', "``"),
-                        col.data_type,
-                        nullable_str,
-                        pk_str
-                    ));
-                }
-                let ddl = format!(
-                    "CREATE TABLE {} (\n{}\n);\n\n",
-                    table_quoted,
-                    col_defs.join(",\n")
-                );
-                writer
-                    .write_all(ddl.as_bytes())
-                    .await
-                    .map_err(|e| AppError::new(e.to_string()))?;
-            }
-
-            let data_header = format!("-- Data for table {}\n", table_quoted);
-            writer
-                .write_all(data_header.as_bytes())
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
-
-            let select_query = format!("SELECT * FROM {}", table_quoted);
-            let describe = (&mut conn).describe(&select_query).await?;
-            let columns: Vec<String> = describe
-                .columns()
-                .iter()
-                .map(|c| c.name().to_string())
-                .collect();
-            let decoders: Vec<MySqlColumnType> = describe
-                .columns()
-                .iter()
-                .map(|c| classify_mysql_type(c.type_info().name()))
-                .collect();
-
-            if !columns.is_empty() {
-                let col_names = columns
-                    .iter()
-                    .map(|c| format!("`{}`", c.replace('`', "``")))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-
-                let mut stream = sqlx::query(&select_query).fetch(&mut conn);
-                let mut chunk_buf = String::new();
-                let mut rows_in_chunk = 0;
-
-                while let Some(row) = stream.next().await {
-                    let row = row?;
-                    let values: Vec<String> = (0..columns.len())
-                        .map(|i| {
-                            let val = decode_mysql_cell(&row, i, decoders[i]);
-                            json_to_sql_literal(&val)
-                        })
-                        .collect();
-
-                    chunk_buf.push_str(&format!(
-                        "INSERT INTO {} ({}) VALUES ({});\n",
-                        table_quoted,
-                        col_names,
-                        values.join(", ")
-                    ));
-                    rows_in_chunk += 1;
-
-                    if rows_in_chunk >= 200 {
-                        writer
-                            .write_all(chunk_buf.as_bytes())
-                            .await
-                            .map_err(|e| AppError::new(e.to_string()))?;
-                        chunk_buf.clear();
-                        rows_in_chunk = 0;
-                    }
-                }
-                drop(stream);
-
-                if !chunk_buf.is_empty() {
-                    writer
-                        .write_all(chunk_buf.as_bytes())
-                        .await
-                        .map_err(|e| AppError::new(e.to_string()))?;
-                }
-            }
-            writer
-                .write_all(b"\n")
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
-        }
-
-        writer
-            .flush()
-            .await
-            .map_err(|e| AppError::new(e.to_string()))?;
-        sqlx::Connection::close(conn).await?;
-        Ok(())
-    }
-}
-
-/// Runs every statement on `conn`, returning the last result set (or the DML total).
-async fn run_statements(
-    conn: &mut sqlx::MySqlConnection,
-    statements: Vec<String>,
-) -> Result<QueryResult, AppError> {
-    let mut logs = Vec::new();
-    let mut last_columns = Vec::new();
-    let mut last_rows = Vec::new();
-    let mut total_affected: u64 = 0;
-    let mut has_dml = false;
-
-    for stmt in statements {
-        let start = std::time::Instant::now();
-        if is_select(&stmt) {
-            let row_cap = if crate::drivers::has_top_level_limit(&stmt) {
-                50_000
-            } else {
-                5_000
-            };
-            let effective_stmt = apply_server_limit(&stmt, row_cap + 1);
-            let mut stream = sqlx::query(&effective_stmt).fetch(&mut *conn);
-            let mut rows = Vec::new();
-            let mut columns: Vec<String> = Vec::new();
-            let mut col_decoders: Vec<MySqlColumnType> = Vec::new();
-
-            while let Some(row_result) = stream.next().await {
-                let row = match row_result {
-                    Ok(r) => r,
-                    Err(e) => {
-                        logs.push(StatementLog {
-                            sql: stmt.clone(),
-                            rows_affected: None,
-                            rows_count: None,
-                            elapsed_ms: start.elapsed().as_millis() as u64,
-                            status: "error".to_string(),
-                            error: Some(e.to_string()),
-                        });
-                        return Err(AppError::new(format!(
-                            "Error executing query: {}\n{}",
-                            stmt, e
-                        )));
-                    }
-                };
-                if columns.is_empty() {
-                    columns = row.columns().iter().map(|c| c.name().to_string()).collect();
-                    col_decoders = row
-                        .columns()
-                        .iter()
-                        .map(|c| classify_mysql_type(c.type_info().name()))
-                        .collect();
-                }
-                let cells: Vec<Value> = col_decoders
-                    .iter()
-                    .enumerate()
-                    .map(|(i, dec)| decode_mysql_cell(&row, i, *dec))
-                    .collect();
-                rows.push(cells);
-                if rows.len() >= row_cap {
-                    break;
-                }
-            }
-
-            let row_count = rows.len();
-            logs.push(StatementLog {
-                sql: stmt.clone(),
-                rows_affected: None,
-                rows_count: Some(row_count),
-                elapsed_ms: start.elapsed().as_millis() as u64,
-                status: "success".to_string(),
-                error: None,
-            });
-            last_columns = columns;
-            last_rows = rows;
-        } else {
-            let r = match sqlx::query(&stmt).execute(&mut *conn).await {
-                Ok(res) => res,
-                Err(e) => {
-                    logs.push(StatementLog {
-                        sql: stmt.clone(),
-                        rows_affected: None,
-                        rows_count: None,
-                        elapsed_ms: start.elapsed().as_millis() as u64,
-                        status: "error".to_string(),
-                        error: Some(e.to_string()),
-                    });
-                    return Err(AppError::new(format!(
-                        "Error executing command: {}\n{}",
-                        stmt, e
-                    )));
-                }
-            };
-            let affected = r.rows_affected();
-            total_affected += affected;
-            has_dml = true;
-            logs.push(StatementLog {
-                sql: stmt.clone(),
-                rows_affected: Some(affected),
-                rows_count: None,
-                elapsed_ms: start.elapsed().as_millis() as u64,
-                status: "success".to_string(),
-                error: None,
-            });
+    #[must_use]
+    pub fn new(pool: sqlx::MySqlPool) -> Self {
+        Self {
+            pool,
+            active_database: std::sync::RwLock::new(None),
         }
     }
-
-    let rows_affected = if has_dml && last_rows.is_empty() {
-        Some(total_affected)
-    } else {
-        None
-    };
-
-    Ok(QueryResult {
-        columns: last_columns,
-        rows: last_rows,
-        rows_affected,
-        execution_log: Some(logs),
-    })
 }
 
 #[async_trait]
 impl Driver for MysqlDriver {
+    fn current_namespace(&self) -> Option<String> {
+        self.effective_database(None)
+    }
+
+    fn supports_mcp_write_approval(&self) -> bool {
+        self.current_namespace().is_some()
+    }
+
+    fn supports_query_cancellation(&self, _sql: &str, _read_only: bool) -> bool {
+        true
+    }
+
+    fn query_cancellation_is_cooperative(&self) -> bool {
+        true
+    }
+
+    async fn run_cancellable_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+        read_only: bool,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+        _report_error: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<QueryResult, AppError> {
+        if *cancel.borrow() {
+            return Err(AppError::new("Query stopped before execution."));
+        }
+        let statements = split_sql_statements(sql);
+        if statements.is_empty() {
+            return self
+                .run_statements_checked_in(namespace, sql, read_only)
+                .await;
+        }
+        let mut conn = tokio::select! {
+            result = self.pool.acquire() => result?,
+            _ = cancel.changed() => return Err(AppError::new("Query stopped before execution.")),
+        };
+        if let Some(db) = self.effective_database(namespace) {
+            select_schema_on_connection(&mut conn, &db).await?;
+        }
+        if !read_only {
+            return run_statements(&mut conn, statements, Some(cancel)).await;
+        }
+        let mut tx = conn.begin_with("START TRANSACTION READ ONLY").await?;
+        let result = run_statements(&mut tx, statements, Some(cancel)).await;
+        tx.rollback().await?;
+        result
+    }
+
+    async fn execute_schema_script_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<(), AppError> {
+        let statements = crate::drivers::schema_script_statements(sql)?;
+        let database = self.schema_script_database(namespace)?;
+        let mut conn = self.script_connection().await?;
+        select_schema_on_connection(&mut conn, &database).await?;
+        for (index, statement) in statements.iter().enumerate() {
+            if let Err(error) = sqlx::query(statement).execute(&mut conn).await {
+                return Err(AppError::new(format!(
+                    "Schema statement {}/{} failed: {}. MySQL DDL may commit implicitly; earlier changes may have been applied.",
+                    index + 1, statements.len(), error
+                )));
+            }
+        }
+        conn.close().await?;
+        Ok(())
+    }
     fn sql_renderer(&self) -> Option<Arc<dyn crate::drivers::export_stream::SqlRenderer>> {
         Some(Arc::new(crate::drivers::sql_render::MysqlRenderer))
     }
@@ -586,8 +132,9 @@ impl Driver for MysqlDriver {
         if trimmed.is_empty() {
             return Err(AppError::new("Database name cannot be empty"));
         }
-        let sql = format!("USE {}", quote_ident(trimmed));
-        sqlx::raw_sql(&sql).execute(&self.pool).await?;
+        let mut conn = self.pool.acquire().await?;
+        select_schema_on_connection(&mut conn, trimmed).await?;
+        self.set_active_database(trimmed);
         Ok(())
     }
 
@@ -598,10 +145,8 @@ impl Driver for MysqlDriver {
         batch_size: usize,
         tx: &ChunkSender,
     ) -> Result<u64, AppError> {
-        let sql = match namespace {
-            Some(db) => format!("SELECT * FROM {}.{}", quote_ident(db), quote_ident(table)),
-            None => format!("SELECT * FROM {}", quote_ident(table)),
-        };
+        let qualified = self.qualified_table_in(table, namespace);
+        let sql = format!("SELECT * FROM {qualified}");
         // A dedicated connection outside the pool: the per-query timeout can be lifted
         // for long exports without leaking into pooled connections, and dropping it on
         // cancel closes the socket (server aborts) instead of draining unread rows.
@@ -646,28 +191,19 @@ impl Driver for MysqlDriver {
     }
 
     async fn count_rows(&self, table: &str) -> Result<u64, AppError> {
-        let (table_clean, db_name) = if let Some((db, t)) = table.split_once('.') {
-            (t.trim_matches('`'), Some(db.trim_matches('`')))
-        } else {
-            (table.trim_matches('`'), None)
-        };
+        self.count_rows_in(None, table).await
+    }
 
-        let est_row = if let Some(db) = db_name {
-            sqlx::query(
-                "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-            )
-            .bind(db)
-            .bind(table_clean)
-            .fetch_one(&self.pool)
-            .await
-        } else {
-            sqlx::query(
-                "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
-            )
-            .bind(table_clean)
-            .fetch_one(&self.pool)
-            .await
-        };
+    async fn count_rows_in(&self, namespace: Option<&str>, table: &str) -> Result<u64, AppError> {
+        let (db_name, table_clean) = self.resolve_table_in(table, namespace);
+
+        let est_row = sqlx::query(
+            "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = COALESCE(?, DATABASE()) AND TABLE_NAME = ?",
+        )
+        .bind(db_name.as_deref())
+        .bind(table_clean)
+        .fetch_one(&self.pool)
+        .await;
 
         if let Ok(row) = est_row {
             if let Ok(Some(rows)) = row_opt_u64(&row, 0) {
@@ -677,7 +213,7 @@ impl Driver for MysqlDriver {
             }
         }
 
-        let table_quoted = quote_table_ref(table);
+        let table_quoted = self.qualified_table_in(table, namespace);
         let row = sqlx::query(&format!("SELECT COUNT(*) FROM {table_quoted}"))
             .fetch_one(&self.pool)
             .await?;
@@ -704,7 +240,15 @@ impl Driver for MysqlDriver {
     }
 
     async fn list_tables(&self) -> Result<Vec<TableInfo>, AppError> {
-        let rows = sqlx::query("SHOW TABLES").fetch_all(&self.pool).await?;
+        self.list_tables_in(None).await
+    }
+
+    async fn list_tables_in(&self, namespace: Option<&str>) -> Result<Vec<TableInfo>, AppError> {
+        let sql = match self.effective_database(namespace) {
+            Some(db) => format!("SHOW TABLES FROM {}", quote_ident(&db)),
+            None => "SHOW TABLES".to_string(),
+        };
+        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
         rows.into_iter()
             .map(|row| {
                 Ok(TableInfo {
@@ -716,15 +260,17 @@ impl Driver for MysqlDriver {
 
     async fn list_catalog(&self) -> Result<Vec<CatalogEntry>, AppError> {
         // Flat namespace: the Explorer shows MySQL tables of the connected DB only.
+        let effective_db = self.effective_database(None);
         let rows = sqlx::query(
             "SELECT t.table_name, t.table_type, c.column_name \
              FROM information_schema.tables t \
              LEFT JOIN information_schema.columns c \
                ON c.table_schema = t.table_schema AND c.table_name = t.table_name \
-             WHERE t.table_schema = DATABASE() \
+             WHERE t.table_schema = COALESCE(?, DATABASE()) \
              ORDER BY t.table_name, c.ordinal_position \
              LIMIT ?",
         )
+        .bind(effective_db.as_deref())
         .bind(CATALOG_ROW_LIMIT)
         .fetch_all(&self.pool)
         .await?;
@@ -743,41 +289,38 @@ impl Driver for MysqlDriver {
     }
 
     async fn describe_table(&self, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
-        let rows = sqlx::query(
-            "SELECT column_name, column_type, is_nullable, column_key \
-             FROM information_schema.columns \
-             WHERE table_schema = DATABASE() AND table_name = ? \
-             ORDER BY ordinal_position",
-        )
-        .bind(table)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.into_iter()
-            .map(|row| {
-                let name = row_string(&row, 0)?;
-                let data_type = row_string(&row, 1)?;
-                let nullable = row_string(&row, 2)?;
-                let key = row_string(&row, 3)?;
-                Ok(ColumnInfo {
-                    name,
-                    data_type,
-                    nullable: nullable.eq_ignore_ascii_case("YES"),
-                    is_pk: key.eq_ignore_ascii_case("PRI"),
-                })
-            })
-            .collect()
+        self.describe_table_in(None, table).await
+    }
+
+    async fn describe_table_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ColumnInfo>, AppError> {
+        let (db, table_clean) = self.resolve_table_in(table, namespace);
+        let mut conn = self.pool.acquire().await?;
+        describe_table_on_connection_in(&mut conn, db.as_deref(), table_clean).await
     }
 
     async fn describe_schema(&self) -> Result<Vec<TableSchemaInfo>, AppError> {
+        self.describe_schema_in(None).await
+    }
+
+    async fn describe_schema_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<Vec<TableSchemaInfo>, AppError> {
+        let effective_db = self.effective_database(namespace);
         let rows = sqlx::query(
             "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE, c.COLUMN_KEY \
              FROM information_schema.COLUMNS c \
              JOIN information_schema.TABLES t \
                ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME \
-             WHERE c.TABLE_SCHEMA = DATABASE() \
+             WHERE c.TABLE_SCHEMA = COALESCE(?, DATABASE()) \
                AND t.TABLE_TYPE = 'BASE TABLE' \
              ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION",
         )
+        .bind(effective_db.as_deref())
         .fetch_all(&self.pool)
         .await?;
 
@@ -797,11 +340,52 @@ impl Driver for MysqlDriver {
             });
         }
 
+        // `EXPRESSION` (functional key parts) exists only on MySQL 8.0.13+; fall back without it.
+        let idx_rows = match sqlx::query(&mysql_index_query("CONCAT('(', s.EXPRESSION, ')')"))
+            .bind(effective_db.as_deref())
+            .fetch_all(&self.pool)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(_) => {
+                sqlx::query(&mysql_index_query("'(expression)'"))
+                    .bind(effective_db.as_deref())
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+        };
+
+        let mut index_map: std::collections::HashMap<String, Vec<IndexInfo>> =
+            std::collections::HashMap::new();
+        for row in idx_rows {
+            let table_name = row_string(&row, 0)?;
+            let name = row_string(&row, 1)?;
+            let columns = row_string(&row, 2)?;
+            let non_unique = row_i64(&row, 3)?;
+            let index_type = row_string(&row, 4)?.to_ascii_lowercase();
+            index_map.entry(table_name).or_default().push(IndexInfo {
+                name,
+                columns,
+                is_unique: non_unique == 0,
+                index_type,
+                definition: None,
+            });
+        }
+
+        let mut fk_map = self.list_all_foreign_keys_in(namespace).await?;
+
         Ok(map
             .into_iter()
-            .map(|(table_name, columns)| TableSchemaInfo {
-                table_name,
-                columns,
+            .map(|(table_name, columns)| {
+                let indexes = index_map.remove(&table_name).unwrap_or_default();
+                let mut foreign_keys = fk_map.remove(&table_name).unwrap_or_default();
+                foreign_keys.sort_by(|a, b| a.name.cmp(&b.name));
+                TableSchemaInfo {
+                    table_name,
+                    columns,
+                    indexes,
+                    foreign_keys,
+                }
             })
             .collect())
     }
@@ -812,138 +396,66 @@ impl Driver for MysqlDriver {
         column: Option<&str>,
         new_name: &str,
     ) -> Result<RefactorPreview, AppError> {
-        let old_target = column.unwrap_or(table);
-        let search_pattern = format!("%{}%", old_target);
+        self.get_refactor_preview_in(None, table, column, new_name)
+            .await
+    }
 
-        // 1. Tìm views phụ thuộc
-        let view_rows = sqlx::query(
-            "SELECT TABLE_NAME, VIEW_DEFINITION \
-             FROM information_schema.VIEWS \
-             WHERE TABLE_SCHEMA = DATABASE() AND VIEW_DEFINITION LIKE ?",
-        )
-        .bind(&search_pattern)
-        .fetch_all(&self.pool)
-        .await?;
-
-        // 2. Tìm routines (procedures/functions) phụ thuộc
-        let routine_rows = sqlx::query(
-            "SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION \
-             FROM information_schema.ROUTINES \
-             WHERE ROUTINE_SCHEMA = DATABASE() AND (ROUTINE_DEFINITION LIKE ? OR ROUTINE_NAME LIKE ?)",
-        )
-        .bind(&search_pattern)
-        .bind(&search_pattern)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut dependencies = Vec::new();
-        let mut ddl_statements = Vec::new();
-
-        let old_word_boundary = format!(r"\b{}\b", regex::escape(old_target));
-        let re = regex::Regex::new(&old_word_boundary).map_err(|e| AppError::new(e.to_string()))?;
-
-        // View dependencies
-        for row in view_rows {
-            let view_name = row_string(&row, 0)?;
-            let old_def_opt = row_opt_string(&row, 1)?;
-            if let Some(old_def) = old_def_opt {
-                let clean_def = old_def.trim_end_matches(';').trim().to_string();
-                let new_def = re.replace_all(&clean_def, new_name).to_string();
-
-                dependencies.push(DependencyInfo {
-                    object_name: view_name.clone(),
-                    object_type: "View".to_string(),
-                    old_definition: clean_def.clone(),
-                    new_definition: new_def.clone(),
-                });
-
-                ddl_statements.push(format!("DROP VIEW IF EXISTS {};", quote_ident(&view_name)));
-                ddl_statements.push(format!(
-                    "CREATE OR REPLACE VIEW {} AS\n{};",
-                    quote_ident(&view_name),
-                    new_def
-                ));
-            }
+    async fn get_refactor_preview_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        column: Option<&str>,
+        new_name: &str,
+    ) -> Result<RefactorPreview, AppError> {
+        let database = self.schema_script_database(namespace)?;
+        let search = format!("%{}%", column.unwrap_or(table));
+        let views: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema') AND (VIEW_DEFINITION IS NULL OR VIEW_DEFINITION = '' OR REPLACE(VIEW_DEFINITION, '``', '`') LIKE ?)"
+        ).bind(&search).fetch_one(&self.pool).await?;
+        let routines: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema') AND (ROUTINE_DEFINITION IS NULL OR ROUTINE_DEFINITION = '' OR REPLACE(ROUTINE_DEFINITION, '``', '`') LIKE ?)"
+        ).bind(&search).fetch_one(&self.pool).await?;
+        if views.0 > 0 || routines.0 > 0 {
+            return Err(AppError::new("Cannot safely refactor this MySQL object: dependent views or routines may require manual updates."));
         }
-
-        // Routine dependencies
-        for row in routine_rows {
-            let routine_name = row_string(&row, 0)?;
-            let routine_type = row_string(&row, 1)?;
-            let old_def_opt = row_opt_string(&row, 2)?;
-            if let Some(old_def) = old_def_opt {
-                let clean_def = old_def.trim().to_string();
-                let new_def = re.replace_all(&clean_def, new_name).to_string();
-
-                dependencies.push(DependencyInfo {
-                    object_name: routine_name.clone(),
-                    object_type: routine_type.clone(),
-                    old_definition: clean_def.clone(),
-                    new_definition: new_def.clone(),
-                });
-
-                // Chú ý: Routines trong MySQL cần DROP và CREATE lại,
-                // nhưng definition từ information_schema thường không chứa mệnh đề CREATE hoàn chỉnh,
-                // nên ta chỉ log định nghĩa đã sửa đổi để người dùng tham chiếu
-                ddl_statements.push(format!(
-                    "-- Cần cập nhật {} {}:\n-- {}",
-                    routine_type,
-                    quote_ident(&routine_name),
-                    new_def
-                ));
-            }
-        }
-
-        // Câu lệnh đổi tên đối tượng gốc
-        let rename_stmt = if let Some(col) = column {
-            format!(
+        let qualified = format!("{}.{}", quote_ident(&database), quote_ident(table));
+        let generated_ddl = match column {
+            Some(col) => format!(
                 "ALTER TABLE {} RENAME COLUMN {} TO {};",
-                quote_ident(table),
+                qualified,
                 quote_ident(col),
                 quote_ident(new_name)
-            )
-        } else {
-            format!(
-                "RENAME TABLE {} TO {};",
-                quote_ident(table),
-                quote_ident(new_name)
-            )
+            ),
+            None => {
+                let target = format!("{}.{}", quote_ident(&database), quote_ident(new_name));
+                format!("RENAME TABLE {} TO {};", qualified, target)
+            }
         };
-
-        // Gộp DDL preview
-        let mut generated_ddl = String::new();
-        generated_ddl.push_str("START TRANSACTION;\n");
-        // Drop view trước
-        for stmt in ddl_statements.iter().filter(|s| s.starts_with("DROP")) {
-            generated_ddl.push_str(&format!("  {}\n", stmt));
-        }
-        // Đổi tên bảng/cột
-        generated_ddl.push_str(&format!("  {}\n", rename_stmt));
-        // Re-create views
-        for stmt in ddl_statements.iter().filter(|s| s.starts_with("CREATE")) {
-            generated_ddl.push_str(&format!("  {}\n", stmt));
-        }
-        // Comments cho routines
-        for stmt in ddl_statements.iter().filter(|s| s.starts_with("--")) {
-            generated_ddl.push_str(&format!("  {}\n", stmt));
-        }
-        generated_ddl.push_str("COMMIT;");
-
         Ok(RefactorPreview {
-            dependencies,
+            dependencies: Vec::new(),
             generated_ddl,
         })
     }
 
     async fn list_indexes(&self, table: &str) -> Result<Vec<IndexInfo>, AppError> {
+        self.list_indexes_in(None, table).await
+    }
+
+    async fn list_indexes_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<IndexInfo>, AppError> {
+        let (db, table_clean) = self.resolve_table_in(table, namespace);
         let rows = sqlx::query(
             "SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ', '), \
              MIN(NON_UNIQUE) \
              FROM information_schema.STATISTICS \
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
+             WHERE TABLE_SCHEMA = COALESCE(?, DATABASE()) AND TABLE_NAME = ? \
              GROUP BY INDEX_NAME",
         )
-        .bind(table)
+        .bind(db.as_deref())
+        .bind(table_clean)
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
@@ -967,6 +479,15 @@ impl Driver for MysqlDriver {
     }
 
     async fn list_foreign_keys(&self, table: &str) -> Result<Vec<ForeignKeyInfo>, AppError> {
+        self.list_foreign_keys_in(None, table).await
+    }
+
+    async fn list_foreign_keys_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Result<Vec<ForeignKeyInfo>, AppError> {
+        let (db, table_clean) = self.resolve_table_in(table, namespace);
         let rows = sqlx::query(
             "SELECT
                 kcu.CONSTRAINT_NAME,
@@ -980,10 +501,11 @@ impl Driver for MysqlDriver {
                ON rc.CONSTRAINT_SCHEMA = kcu.TABLE_SCHEMA
               AND rc.TABLE_NAME = kcu.TABLE_NAME
               AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-             WHERE kcu.TABLE_SCHEMA = DATABASE() AND kcu.TABLE_NAME = ? AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+             WHERE kcu.TABLE_SCHEMA = COALESCE(?, DATABASE()) AND kcu.TABLE_NAME = ? AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
              GROUP BY kcu.CONSTRAINT_NAME, kcu.REFERENCED_TABLE_NAME, rc.UPDATE_RULE, rc.DELETE_RULE",
         )
-        .bind(table)
+        .bind(db.as_deref())
+        .bind(table_clean)
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
@@ -1003,6 +525,14 @@ impl Driver for MysqlDriver {
     async fn list_all_foreign_keys(
         &self,
     ) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, AppError> {
+        self.list_all_foreign_keys_in(None).await
+    }
+
+    async fn list_all_foreign_keys_in(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, AppError> {
+        let effective_db = self.effective_database(namespace);
         let rows = sqlx::query(
             "SELECT
                 kcu.TABLE_NAME,
@@ -1017,9 +547,10 @@ impl Driver for MysqlDriver {
                ON rc.CONSTRAINT_SCHEMA = kcu.TABLE_SCHEMA
               AND rc.TABLE_NAME = kcu.TABLE_NAME
               AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-             WHERE kcu.TABLE_SCHEMA = DATABASE() AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+             WHERE kcu.TABLE_SCHEMA = COALESCE(?, DATABASE()) AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
              GROUP BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, kcu.REFERENCED_TABLE_NAME, rc.UPDATE_RULE, rc.DELETE_RULE",
         )
+        .bind(effective_db.as_deref())
         .fetch_all(&self.pool)
         .await?;
 
@@ -1048,220 +579,84 @@ impl Driver for MysqlDriver {
         }
     }
 
+    async fn fetch_rows_by_pk(
+        &self,
+        table: &str,
+        pk_column: &str,
+        pk_values: &[Value],
+    ) -> Result<QueryResult, AppError> {
+        self.fetch_rows_by_pk_in(None, table, pk_column, pk_values)
+            .await
+    }
+
+    async fn fetch_rows_by_pk_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        pk_column: &str,
+        pk_values: &[Value],
+    ) -> Result<QueryResult, AppError> {
+        crate::drivers::row_identity::validate_single_primary_key(
+            table,
+            &self.describe_table_in(namespace, table).await?,
+            [pk_column],
+        )?;
+        let sql = crate::drivers::render_select_from(
+            &crate::drivers::sql_render::MysqlRenderer,
+            &self.qualified_table_in(table, namespace),
+            pk_column,
+            pk_values,
+        );
+        self.run_read_only_query_in(namespace, &sql).await
+    }
+
     async fn run_query(&self, sql: &str) -> Result<QueryResult, AppError> {
-        self.run_statements_checked(sql, false).await
+        self.run_query_in(None, sql).await
+    }
+
+    async fn run_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_statements_checked_in(namespace, sql, false).await
     }
 
     async fn run_read_only_query(&self, sql: &str) -> Result<QueryResult, AppError> {
-        self.run_statements_checked(sql, true).await
+        self.run_read_only_query_in(None, sql).await
+    }
+
+    async fn run_read_only_query_in(
+        &self,
+        namespace: Option<&str>,
+        sql: &str,
+    ) -> Result<QueryResult, AppError> {
+        self.run_statements_checked_in(namespace, sql, true).await
     }
 
     async fn insert_row(
         &self,
         input: crate::model::InsertRowInput,
     ) -> Result<QueryResult, AppError> {
-        let table = &input.table;
-        let values = &input.values;
-
-        if values.is_empty() {
-            return Err(AppError::new("insert_row requires at least one value"));
-        }
-
-        let table_quoted = format!("`{}`", table.replace('`', "``"));
-        let columns: Vec<String> = values.keys().cloned().collect();
-        let column_list = columns
-            .iter()
-            .map(|c| format!("`{}`", c.replace('`', "``")))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let placeholders = vec!["?"; columns.len()].join(", ");
-
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            table_quoted, column_list, placeholders
-        );
-
-        let mut query = sqlx::query(&sql);
-        for col in &columns {
-            if let Some(val) = values.get(col) {
-                query = bind_mysql_value(query, val);
-            }
-        }
-
-        let result = query.execute(&self.pool).await?;
-
-        Ok(QueryResult {
-            columns: vec![],
-            rows: vec![],
-            rows_affected: Some(result.rows_affected()),
-            execution_log: None,
-        })
+        self.driver_insert_row(input).await
     }
 
     async fn update_row(
         &self,
         input: crate::model::UpdateRowInput,
     ) -> Result<QueryResult, AppError> {
-        let table = &input.table;
-        let pk_column = &input.pk_column;
-        let pk_value = &input.pk_value;
-        let values = &input.values;
-
-        if values.is_empty() {
-            return Err(AppError::new("update_row requires at least one value"));
-        }
-
-        let table_quoted = format!("`{}`", table.replace('`', "``"));
-        let pk_column_quoted = format!("`{}`", pk_column.replace('`', "``"));
-
-        let set_clauses: Vec<String> = values
-            .keys()
-            .map(|col| format!("`{}` = ?", col.replace('`', "``")))
-            .collect();
-        let set_list = set_clauses.join(", ");
-
-        let sql = format!(
-            "UPDATE {} SET {} WHERE {} = ?",
-            table_quoted, set_list, pk_column_quoted
-        );
-
-        let mut query = sqlx::query(&sql);
-        for col in values.keys() {
-            if let Some(val) = values.get(col) {
-                query = bind_mysql_value(query, val);
-            }
-        }
-        query = bind_mysql_value(query, pk_value);
-
-        let result = query.execute(&self.pool).await?;
-
-        Ok(QueryResult {
-            columns: vec![],
-            rows: vec![],
-            rows_affected: Some(result.rows_affected()),
-            execution_log: None,
-        })
+        self.driver_update_row(input).await
     }
 
     async fn delete_row(
         &self,
         input: crate::model::DeleteRowInput,
     ) -> Result<QueryResult, AppError> {
-        let table = &input.table;
-        let pk_column = &input.pk_column;
-        let pk_value = &input.pk_value;
-
-        let table_quoted = format!("`{}`", table.replace('`', "``"));
-        let pk_column_quoted = format!("`{}`", pk_column.replace('`', "``"));
-        let sql = format!(
-            "DELETE FROM {} WHERE {} = ?",
-            table_quoted, pk_column_quoted
-        );
-
-        let mut query = sqlx::query(&sql);
-        query = bind_mysql_value(query, pk_value);
-
-        let result = query.execute(&self.pool).await?;
-
-        Ok(QueryResult {
-            columns: vec![],
-            rows: vec![],
-            rows_affected: Some(result.rows_affected()),
-            execution_log: None,
-        })
+        self.driver_delete_row(input).await
     }
 
     async fn apply_batch_edits(&self, input: BatchEditInput) -> Result<QueryResult, AppError> {
-        let mut tx = self.pool.begin().await?;
-        let mut total_affected = 0;
-
-        let table_quoted = format!("`{}`", input.table.replace('`', "``"));
-
-        for upd in input.updates {
-            if upd.values.is_empty() {
-                continue;
-            }
-            let pk_column_quoted = format!("`{}`", upd.pk_column.replace('`', "``"));
-            let set_clauses: Vec<String> = upd
-                .values
-                .keys()
-                .map(|col| format!("`{}` = ?", col.replace('`', "``")))
-                .collect();
-            let set_list = set_clauses.join(", ");
-            let expected_cols: Vec<&str> = upd.expected.keys().map(String::as_str).collect();
-            let sql = format!(
-                "UPDATE {} SET {} WHERE {} = ?{}",
-                table_quoted,
-                set_list,
-                pk_column_quoted,
-                expected_predicates(&expected_cols)
-            );
-            let mut query = sqlx::query(&sql);
-            for col in upd.values.keys() {
-                if let Some(val) = upd.values.get(col) {
-                    query = bind_mysql_value(query, val);
-                }
-            }
-            query = bind_mysql_value(query, &upd.pk_value);
-            for val in upd.expected.values() {
-                query = bind_mysql_value(query, val);
-            }
-            let r = query.execute(&mut *tx).await?;
-            if !upd.expected.is_empty() && r.rows_affected() != 1 {
-                // Dropping `tx` rolls the whole batch back.
-                return Err(AppError::new(format!(
-                    "Row {} changed since the preview; no changes were applied.",
-                    upd.pk_value
-                )));
-            }
-            total_affected += r.rows_affected();
-        }
-
-        for ins in input.inserts {
-            if ins.values.is_empty() {
-                continue;
-            }
-            let columns: Vec<String> = ins.values.keys().cloned().collect();
-            let column_list = columns
-                .iter()
-                .map(|c| format!("`{}`", c.replace('`', "``")))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let placeholders = vec!["?"; columns.len()].join(", ");
-            let sql = format!(
-                "INSERT INTO {} ({}) VALUES ({})",
-                table_quoted, column_list, placeholders
-            );
-            let mut query = sqlx::query(&sql);
-            for col in &columns {
-                if let Some(val) = ins.values.get(col) {
-                    query = bind_mysql_value(query, val);
-                }
-            }
-            let r = query.execute(&mut *tx).await?;
-            total_affected += r.rows_affected();
-        }
-
-        for del in input.deletes {
-            let pk_column_quoted = format!("`{}`", del.pk_column.replace('`', "``"));
-            let sql = format!(
-                "DELETE FROM {} WHERE {} = ?",
-                table_quoted, pk_column_quoted
-            );
-            let mut query = sqlx::query(&sql);
-            query = bind_mysql_value(query, &del.pk_value);
-            let r = query.execute(&mut *tx).await?;
-            total_affected += r.rows_affected();
-        }
-
-        tx.commit().await?;
-
-        Ok(QueryResult {
-            columns: vec![],
-            rows: vec![],
-            rows_affected: Some(total_affected),
-            execution_log: None,
-        })
+        self.driver_apply_batch_edits(input).await
     }
 
     async fn bulk_insert(
@@ -1270,88 +665,40 @@ impl Driver for MysqlDriver {
         columns: &[String],
         rows: Vec<Vec<serde_json::Value>>,
     ) -> Result<(), AppError> {
-        if rows.is_empty() || columns.is_empty() {
-            return Ok(());
-        }
+        self.driver_bulk_insert(table, columns, rows).await
+    }
 
-        let table_quoted = format!("`{}`", table.replace('`', "``"));
-        let col_list = columns
-            .iter()
-            .map(|c| format!("`{}`", c.replace('`', "``")))
-            .collect::<Vec<_>>()
-            .join(", ");
-
-        let mut tx = self.pool.begin().await?;
-
-        let params_per_row = columns.len();
-        let max_rows_per_batch = 5000 / params_per_row;
-        let max_rows_per_batch = std::cmp::max(1, max_rows_per_batch);
-
-        for chunk in rows.chunks(max_rows_per_batch) {
-            let mut sql = format!("INSERT INTO {} ({}) VALUES ", table_quoted, col_list);
-            let mut values_parts = Vec::new();
-
-            for _ in chunk {
-                let row_placeholder = vec!["?"; params_per_row];
-                values_parts.push(format!("({})", row_placeholder.join(", ")));
-            }
-            sql.push_str(&values_parts.join(", "));
-
-            let mut query = sqlx::query(&sql);
-            for row in chunk {
-                for val in row {
-                    match val {
-                        serde_json::Value::Null => {
-                            query = query.bind(None::<String>);
-                        }
-                        serde_json::Value::Bool(b) => {
-                            query = query.bind(*b);
-                        }
-                        serde_json::Value::Number(n) => {
-                            if let Some(i) = n.as_i64() {
-                                query = query.bind(i);
-                            } else if let Some(f) = n.as_f64() {
-                                query = query.bind(f);
-                            } else {
-                                query = query.bind(n.to_string());
-                            }
-                        }
-                        serde_json::Value::String(s) => {
-                            query = query.bind(s.clone());
-                        }
-                        serde_json::Value::Array(a) => {
-                            query = query.bind(serde_json::to_string(a).unwrap_or_default());
-                        }
-                        serde_json::Value::Object(o) => {
-                            query = query.bind(serde_json::to_string(o).unwrap_or_default());
-                        }
-                    }
-                }
-            }
-
-            query.execute(&mut *tx).await?;
-        }
-
-        tx.commit().await?;
-        Ok(())
+    async fn bulk_insert_in(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        columns: &[String],
+        rows: Vec<Vec<serde_json::Value>>,
+    ) -> Result<(), AppError> {
+        self.driver_bulk_insert_in(namespace, table, columns, rows)
+            .await
     }
 
     async fn generate_logical_dump(&self) -> Result<String, AppError> {
-        let mut buf = Vec::new();
-        self.write_logical_dump_to_writer(&mut buf).await?;
-        String::from_utf8(buf).map_err(|e| AppError::new(e.to_string()))
+        self.generate_logical_dump_in(None).await
+    }
+
+    async fn generate_logical_dump_in(&self, namespace: Option<&str>) -> Result<String, AppError> {
+        self.driver_generate_logical_dump_in(namespace).await
     }
 
     async fn backup_to_path(&self, output_path: &std::path::Path) -> Result<(), AppError> {
-        let file = tokio::fs::File::create(output_path)
+        self.driver_backup_to_path(output_path).await
+    }
+
+    async fn backup_to_path_cancellable_in(
+        &self,
+        _namespace: Option<&str>,
+        output_path: &std::path::Path,
+        cancellation: &crate::backup_cancellation::BackupCancellation,
+    ) -> Result<(), AppError> {
+        self.driver_backup_to_path_cancellable_in(_namespace, output_path, cancellation)
             .await
-            .map_err(|e| AppError::new(e.to_string()))?;
-        let mut writer = tokio::io::BufWriter::new(file);
-        self.write_logical_dump_to_writer(&mut writer).await?;
-        tokio::io::AsyncWriteExt::flush(&mut writer)
-            .await
-            .map_err(|e| AppError::new(e.to_string()))?;
-        Ok(())
     }
 
     async fn execute_script(
@@ -1360,154 +707,25 @@ impl Driver for MysqlDriver {
         continue_on_error: bool,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<ScriptOutcome, AppError> {
-        let total = statements.len();
-        if total == 0 {
-            return Ok(ScriptOutcome::default());
-        }
-
-        let mut conn = self.pool.acquire().await?;
-        let mut outcome = ScriptOutcome::default();
-
-        if !continue_on_error {
-            let _ = sqlx::query("START TRANSACTION").execute(&mut *conn).await;
-        }
-
-        for (i, stmt) in statements.iter().enumerate() {
-            let trimmed = stmt.trim();
-            if trimmed.is_empty() {
-                on_progress(i + 1);
-                continue;
-            }
-
-            match sqlx::query(trimmed).execute(&mut *conn).await {
-                Ok(_) => {}
-                Err(e) => {
-                    let message = format!("Error at statement {}/{}: {}", i + 1, total, e);
-                    if !continue_on_error {
-                        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                        return Err(AppError::new(format!(
-                            "{message}. All changes were rolled back."
-                        )));
-                    }
-                    outcome = outcome.with_error(message);
-                }
-            }
-            on_progress(i + 1);
-        }
-
-        if !continue_on_error {
-            let _ = sqlx::query("COMMIT").execute(&mut *conn).await;
-        }
-
-        Ok(outcome)
-    }
-}
-
-/// Convert a JSON value to a SQL literal string (for MySQL).
-fn json_to_sql_literal(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Null => "NULL".to_string(),
-        serde_json::Value::Bool(b) => {
-            if *b {
-                "TRUE".to_string()
-            } else {
-                "FALSE".to_string()
-            }
-        }
-        serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::String(s) => format!("'{}'", escape_sql_string(s)),
-        serde_json::Value::Array(arr) => format!(
-            "'{}'",
-            escape_sql_string(&serde_json::to_string(arr).unwrap_or_default())
-        ),
-        serde_json::Value::Object(obj) => format!(
-            "'{}'",
-            escape_sql_string(&serde_json::to_string(obj).unwrap_or_default())
-        ),
-    }
-}
-
-/// Escape backslashes and single quotes in SQL strings.
-fn escape_sql_string(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\'', "''")
-}
-
-fn bind_mysql_value<'q>(
-    query: sqlx::query::Query<'q, sqlx::MySql, sqlx::mysql::MySqlArguments>,
-    val: &'q serde_json::Value,
-) -> sqlx::query::Query<'q, sqlx::MySql, sqlx::mysql::MySqlArguments> {
-    match val {
-        serde_json::Value::Null => query.bind(None::<String>),
-        serde_json::Value::Bool(b) => query.bind(*b),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                query.bind(i)
-            } else if let Some(f) = n.as_f64() {
-                query.bind(f)
-            } else {
-                query.bind(n.to_string())
-            }
-        }
-        serde_json::Value::String(s) => query.bind(s),
-        serde_json::Value::Array(a) => query.bind(serde_json::to_string(a).unwrap_or_default()),
-        serde_json::Value::Object(o) => query.bind(serde_json::to_string(o).unwrap_or_default()),
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    #[test]
-    fn expected_predicates_are_null_safe_and_quoted() {
-        assert_eq!(expected_predicates(&[]), "");
-        assert_eq!(
-            expected_predicates(&["status", "we`ird"]),
-            " AND `status` <=> ? AND `we``ird` <=> ?"
-        );
+        self.driver_execute_script(statements, continue_on_error, on_progress)
+            .await
     }
 
-    use super::*;
-
-    #[test]
-    fn escape_sql_string_escapes_backslashes_and_quotes() {
-        assert_eq!(escape_sql_string(r"a\b'c"), r"a\\b''c");
-        assert_eq!(escape_sql_string(r"trailing\"), r"trailing\\");
-    }
-
-    #[test]
-    fn quote_table_ref_splits_schema_and_table() {
-        assert_eq!(quote_table_ref("users"), "`users`");
-        assert_eq!(quote_table_ref("mydb.users"), "`mydb`.`users`");
-        assert_eq!(quote_table_ref("`my`db`.`us`ers`"), "`my``db`.`us``ers`");
-    }
-
-    #[test]
-    fn classify_mysql_type_recognizes_binary_and_blob_columns() {
-        for ty in [
-            "BINARY",
-            "VARBINARY",
-            "TINYBLOB",
-            "BLOB",
-            "MEDIUMBLOB",
-            "LONGBLOB",
-        ] {
-            assert_eq!(classify_mysql_type(ty), MySqlColumnType::Bytes);
-            assert_eq!(
-                classify_mysql_type(&ty.to_lowercase()),
-                MySqlColumnType::Bytes
-            );
-        }
-    }
-
-    #[test]
-    fn bytes_to_json_value_decodes_utf8_and_hex_fallback() {
-        assert_eq!(
-            bytes_to_json_value(b"users_table".to_vec()),
-            Value::String("users_table".to_string())
-        );
-        assert_eq!(
-            bytes_to_json_value(vec![0xff, 0x00, 0xab]),
-            Value::String("0xff00ab".to_string())
-        );
+    async fn execute_script_in(
+        &self,
+        namespace: Option<&str>,
+        statements: &[String],
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
+    ) -> Result<ScriptOutcome, AppError> {
+        self.driver_execute_script_in(
+            namespace,
+            statements,
+            continue_on_error,
+            on_progress,
+            cancellation,
+        )
+        .await
     }
 }

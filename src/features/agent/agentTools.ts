@@ -30,6 +30,7 @@ import { parseErDiagramOptions } from "../er-diagram/erDiagramRequests";
 import { applyPreviewedChanges, proposeRowChanges } from "./agentChangeSets";
 import { useConnectionStore } from "../connection/connectionStore";
 import type {
+  AgentActionTarget,
   AgentChatResponse,
   AgentMode,
   AgentToolCall,
@@ -65,22 +66,26 @@ export interface AgentToolExecutionOutcome {
 
 /**
  * Determines whether a tool call requires explicit user approval under the active AgentMode.
+ * Production targets never allow `full-auto` to bypass approval on writes or mutations.
  */
 export function doesToolRequireApproval(
   toolName: string,
   mode: AgentMode,
-  args?: Record<string, unknown>
+  args?: Record<string, unknown>,
+  environment?: AgentActionTarget["environment"] | null
 ): boolean {
   if (toolName === "use_skill") {
     return false;
   }
-  if (mode === "ask" || mode === "supervised") {
+  const effectiveMode: AgentMode =
+    environment === "production" && mode === "full-auto" ? "auto-safe" : mode;
+  if (effectiveMode === "ask" || effectiveMode === "supervised") {
     return true;
   }
-  if (mode === "full-auto") {
+  if (effectiveMode === "full-auto") {
     return false;
   }
-  // mode === "auto-safe"
+  // effectiveMode === "auto-safe"
   if (toolName === "execute_write_query" || toolName === "apply_row_changes") {
     return true;
   }
@@ -170,9 +175,20 @@ function resolveTargetError(call: AgentToolCall): string | null {
   if (call.digest !== computeActionDigest(call.name, args, target)) {
     return "This proposal changed after it was shown. Ask the agent to propose it again.";
   }
-  for (const key of ["conn_id", "database"] as const) {
+  for (const key of ["conn_id", "database", "schema", "namespace"] as const) {
     const given = args[key];
-    const bound = key === "conn_id" ? target.connId : target.database;
+    const bound =
+      key === "conn_id"
+        ? target.connId
+        : key === "schema"
+          ? target.dbType === "postgres"
+            ? target.schema
+            : target.schema ?? target.database
+          : key === "namespace"
+            ? target.dbType === "postgres"
+              ? target.schema
+              : target.database
+            : target.database;
     if (bound && typeof given === "string" && given.trim() && given.trim() !== bound) {
       return `Tool arguments point to a different ${key === "conn_id" ? "connection" : "database"} than the one this action was proposed for (${target.connName}).`;
     }
@@ -186,12 +202,39 @@ function resolveTargetError(call: AgentToolCall): string | null {
   return null;
 }
 
+function resolveToolNamespace(call: AgentToolCall): string | undefined {
+  const target = call.target;
+  if (!target) return undefined;
+  const args = call.arguments ?? {};
+  const nsArg =
+    typeof args.namespace === "string" && args.namespace.trim()
+      ? args.namespace.trim()
+      : undefined;
+  if (target.dbType === "postgres") {
+    const schemaArg =
+      typeof args.schema === "string" && args.schema.trim()
+        ? args.schema.trim()
+        : undefined;
+    return nsArg || schemaArg || target.schema?.trim() || undefined;
+  }
+  if (target.dbType === "mongodb" || target.dbType === "redis") {
+    const dbArg =
+      typeof args.database === "string" && args.database.trim()
+        ? args.database.trim()
+        : undefined;
+    return nsArg || dbArg || target.database?.trim() || undefined;
+  }
+  return nsArg;
+}
+
 /**
  * Executes a tool call against the target it was proposed for (`call.target`).
  * The current UI selection and model-supplied ids are never used to pick a connection.
  */
 export async function executeAgentToolCall(
-  call: AgentToolCall
+  call: AgentToolCall,
+  runRead: typeof runReadOnlyQuery = runReadOnlyQuery,
+  runWrite: typeof runQuery = runQuery,
 ): Promise<AgentToolExecutionOutcome> {
   const args = call.arguments ?? {};
   const targetError = resolveTargetError(call);
@@ -206,6 +249,7 @@ export async function executeAgentToolCall(
   const connId = call.target?.connId ?? "";
   const dbType: DbType = call.target?.dbType ?? "postgres";
   const database = call.target?.database ?? undefined;
+  const namespace = resolveToolNamespace(call);
 
   try {
     switch (call.name) {
@@ -215,7 +259,7 @@ export async function executeAgentToolCall(
         }
         const tables = filterAllowedTables(
           currentEgressPolicy(),
-          await listTables(connId),
+          await (namespace ? listTables(connId, namespace) : listTables(connId)),
           (t) => t.name
         );
         const names = tables.map((t) => t.name);
@@ -240,11 +284,17 @@ export async function executeAgentToolCall(
           );
         }
         const [columns, indexes, fks] = await Promise.all([
-          Promise.resolve(describeTable(connId, table)).then((r) => r ?? []),
-          Promise.resolve(listIndexes(connId, table))
+          Promise.resolve(
+            namespace ? describeTable(connId, table, namespace) : describeTable(connId, table)
+          ).then((r) => r ?? []),
+          Promise.resolve(
+            namespace ? listIndexes(connId, table, namespace) : listIndexes(connId, table)
+          )
             .then((r) => r ?? [])
             .catch(() => []),
-          Promise.resolve(listForeignKeys(connId, table))
+          Promise.resolve(
+            namespace ? listForeignKeys(connId, table, namespace) : listForeignKeys(connId, table)
+          )
             .then((r) => r ?? [])
             .catch(() => []),
         ]);
@@ -295,7 +345,9 @@ export async function executeAgentToolCall(
         }
         assertNotBlocked(sql);
         const started = performance.now();
-        const res = await runReadOnlyQuery(connId, sql);
+        const res = await (namespace
+          ? runRead(connId, sql, namespace)
+          : runRead(connId, sql));
         const durationMs = Math.round(performance.now() - started);
         const allRows = res.rows ?? [];
         const uiRows = allRows.slice(0, 50).map((r) => [...r]);
@@ -329,7 +381,9 @@ export async function executeAgentToolCall(
         }
         assertNotBlocked(sql);
         const started = performance.now();
-        const plan = await explainQuery(connId, sql, args.analyze === true);
+        const plan = await (namespace
+          ? explainQuery(connId, sql, args.analyze === true, namespace)
+          : explainQuery(connId, sql, args.analyze === true));
         const durationMs = Math.round(performance.now() - started);
         const rows = plan.rows ?? [];
         // A plan describes the query, not the data: it is shared regardless of the row-sample setting.
@@ -357,14 +411,17 @@ export async function executeAgentToolCall(
         }
         assertNotBlocked(sql);
         const started = performance.now();
-        const res = await runQuery(connId, sql);
+        let res: Awaited<ReturnType<typeof runQuery>>;
+        try {
+          res = await (namespace ? runWrite(connId, sql, namespace) : runWrite(connId, sql));
+        } finally {
+          // A failed or interrupted write may still have changed data.
+          const ws = useWorkspaceStore.getState();
+          ws.openObjects.forEach((obj) => {
+            if (obj.connId === connId) ws.bumpDataVersion(obj.id);
+          });
+        }
         const durationMs = Math.round(performance.now() - started);
-        const ws = useWorkspaceStore.getState();
-        ws.openObjects.forEach((obj) => {
-          if (obj.connId === connId) {
-            ws.bumpDataVersion(obj.id);
-          }
-        });
         const affected = res.rows_affected ?? res.rows?.length ?? 0;
         return {
           status: "completed",
@@ -378,7 +435,7 @@ export async function executeAgentToolCall(
           throw new Error("No active database connection.");
         }
         // `await` so a rejection is caught by this function's try/catch and reported as a tool error.
-        return await proposeRowChanges(connId, args);
+        return await proposeRowChanges(connId, args, namespace);
       }
 
       case "apply_row_changes": {
@@ -400,7 +457,7 @@ export async function executeAgentToolCall(
         const filterArg =
           typeof args.filter === "string" ? args.filter.trim() : "";
 
-        const obj = tableObject({ id: connId, db_type: dbType }, table, database);
+        const obj = tableObject({ id: connId, db_type: dbType }, table, namespace ?? database);
         const ws = useWorkspaceStore.getState();
         ws.openObject(obj);
 
@@ -451,7 +508,7 @@ export async function executeAgentToolCall(
         const obj = consoleObject(
           { id: connId, db_type: dbType },
           title,
-          database
+          namespace ?? database
         );
         const ws = useWorkspaceStore.getState();
         ws.openObject(obj);

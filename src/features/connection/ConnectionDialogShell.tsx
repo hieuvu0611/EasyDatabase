@@ -8,7 +8,8 @@ import { Alert, Button, Modal } from "../../shared/ds";
 import { ENV_COLORS } from "./engineMeta";
 import { useTranslation } from "../../hooks/useTranslation";
 import { parseConnectionUri } from "./uriParser";
-import { AuthSection, ConnectionSection, EngineList, GroupSection, ServerSection } from "./ConnectionFormSections";
+import { sslFromUri, type UriSslResult } from "./uriSsl";
+import { AuthSection, ConnectionSection, EngineList, GroupSection, ServerSection, UriSslNotes } from "./ConnectionFormSections";
 import type { TranslationKey } from "../../lib/i18n/mapping";
 
 interface ConnectionDialogShellProps {
@@ -34,7 +35,7 @@ function makeNew(): ConnectionConfig {
     id: crypto.randomUUID(), name: "", db_type: "postgres",
     host: "localhost", port: DEFAULT_PORTS.postgres,
     database: "", username: "", password: "",
-    connection_string: "mongodb://localhost:27017",
+    connection_string: "",
     advanced: {
       auto_commit: true,
       read_only: false,
@@ -59,11 +60,9 @@ export function ConnectionDialogShell({ onClose, initial }: ConnectionDialogShel
   const { t } = useTranslation();
   const { upsertSavedConnection, addActiveConnection, setActiveConnectionId } = useConnectionStore();
   const customGroups = useSettingsStore((s) => s.settings.custom_groups || []);
-  // Read-only has no toggle in this form; clear any flag saved by older versions (which tied it to Production).
-  const [form, setForm] = useState<ConnectionConfig>(() =>
-    initial ? { ...initial, advanced: initial.advanced && { ...initial.advanced, read_only: false } } : makeNew()
-  );
+  const [form, setForm] = useState<ConnectionConfig>(() => initial ?? makeNew());
   const [uriInput, setUriInput] = useState("");
+  const [uriSsl, setUriSsl] = useState<UriSslResult | null>(null);
   const [test, setTest] = useState<TestState>({ status: "idle" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -73,8 +72,15 @@ export function ConnectionDialogShell({ onClose, initial }: ConnectionDialogShel
   const handleUriChange = (val: string) => {
     setUriInput(val);
     const parsed = parseConnectionUri(val);
-    if (!parsed) return;
+    if (!parsed) {
+      setUriSsl(null);
+      return;
+    }
+    // The URL is the whole definition of the server, SSL included.
+    const sslResult = sslFromUri(parsed);
+    setUriSsl(sslResult);
     patch({
+      ssl: sslResult.ssl,
       db_type: parsed.db_type,
       host: parsed.host,
       port: parsed.port,
@@ -93,6 +99,7 @@ export function ConnectionDialogShell({ onClose, initial }: ConnectionDialogShel
         : { ...f, db_type, port: DEFAULT_PORTS[db_type], connection_string: "" }
     );
     setUriInput("");
+    setUriSsl(null);
     setTest({ status: "idle" });
   };
 
@@ -163,6 +170,7 @@ export function ConnectionDialogShell({ onClose, initial }: ConnectionDialogShel
         <div className="flex-1 min-w-0 flex flex-col gap-5">
           <ConnectionSection form={form} patch={patch} />
           <ServerSection form={form} patch={patch} uriInput={uriInput} onUriChange={handleUriChange} />
+          {uriSsl && <UriSslNotes result={uriSsl} isRedis={form.db_type === "redis"} />}
           <AuthSection form={form} patch={patch} />
           <GroupSection form={form} patch={patch} groups={customGroups} />
           {test.status === "ok" && <Alert tone="success" compact>{t("connTestOk").replace("{ms}", String(test.ms))}</Alert>}

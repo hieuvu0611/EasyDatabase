@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Alert, Button, Checkbox, ConfirmDialog, FormField, Modal } from "../../shared/ds";
 import { open as nativeOpen } from "@tauri-apps/plugin-dialog";
 import { useToast } from "../../shared/ui/Toast";
-import { switchMongoDb } from "./schemaApi";
 import { startDatabaseRestore } from "./backupApi";
 import { useBackupStore } from "../../stores/backupStore";
 import { useTranslation } from "../../hooks/useTranslation";
@@ -78,10 +77,6 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
     }
     setError("");
     try {
-      if ((engine === "mongodb" || engine === "postgres") && dbName) {
-        await switchMongoDb(connId, dbName);
-      }
-
       const restoreId = await startDatabaseRestore(
         connId,
         filePath.trim(),

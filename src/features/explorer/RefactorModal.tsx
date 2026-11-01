@@ -7,6 +7,7 @@ import { useTranslation } from "../../hooks/useTranslation";
 interface RefactorModalProps {
   connId: string;
   table: string;
+  namespace?: string;
   column: string | null; // null if refactoring table
   oldName: string;
   onClose: () => void;
@@ -16,6 +17,7 @@ interface RefactorModalProps {
 export function RefactorModal({
   connId,
   table,
+  namespace,
   column,
   oldName,
   onClose,
@@ -39,7 +41,7 @@ export function RefactorModal({
     }
     setLoading(true);
     try {
-      const preview = await getRefactorPreview(connId, table, column, newName.trim());
+      const preview = await getRefactorPreview(connId, table, column, newName.trim(), namespace);
       setDependencies(preview.dependencies);
       setDdl(preview.generated_ddl);
       setPreviewLoaded(true);
@@ -54,7 +56,7 @@ export function RefactorModal({
     if (!ddl.trim()) return;
     setExecuting(true);
     try {
-      await executeRefactor(connId, ddl);
+      await executeRefactor(connId, ddl, table, column, newName.trim(), namespace);
       toast(
         isColumn
           ? t("toastRefactorSuccessColumn")
@@ -149,7 +151,7 @@ export function RefactorModal({
             </section>
             <section className="flex flex-col gap-2">
               <SectionLabel>{t("refactoringSqlScriptLabel")}</SectionLabel>
-              <Textarea mono rows={8} value={ddl} onChange={(e) => setDdl(e.target.value)} aria-label={t("refactoringSqlScriptLabel")} />
+              <Textarea mono rows={8} value={ddl} readOnly aria-label={t("refactoringSqlScriptLabel")} />
             </section>
           </>
         )}

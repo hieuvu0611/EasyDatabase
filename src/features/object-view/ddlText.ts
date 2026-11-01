@@ -48,9 +48,16 @@ export function buildCreateTableDdl(
   indexes: IndexInfo[] = [],
   foreignKeys: ForeignKeyInfo[] = [],
 ): string {
-  const body = cols
-    .map((c) => `  ${quoteIdent(c.name, engine)} ${c.data_type}${c.is_pk ? " PRIMARY KEY" : ""}${c.nullable ? "" : " NOT NULL"}`)
-    .join(",\n");
+  const pkCols = cols.filter((c) => c.is_pk);
+  const compositePk = pkCols.length > 1;
+  const colLines = cols.map(
+    (c) =>
+      `  ${quoteIdent(c.name, engine)} ${c.data_type}${c.is_pk && !compositePk ? " PRIMARY KEY" : ""}${c.nullable ? "" : " NOT NULL"}`,
+  );
+  if (compositePk) {
+    colLines.push(`  PRIMARY KEY (${pkCols.map((c) => quoteIdent(c.name, engine)).join(", ")})`);
+  }
+  const body = colLines.join(",\n");
   const create = `CREATE TABLE ${quoteIdent(table, engine)} (\n${body}\n);`;
   const fkLines = foreignKeys.map((fk) => {
     const own = fk.columns.split(",").map((c) => quoteIdent(c.trim(), engine)).join(", ");

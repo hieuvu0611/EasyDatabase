@@ -21,7 +21,16 @@ pub async fn preview_row_changes(
         return Err(AppError::new(READ_ONLY_MESSAGE));
     }
     let driver = state.driver(&conn_id)?;
-    let diff = change_set::preview(driver.as_ref(), &input).await?;
+    let effective_namespace = input
+        .namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| driver.current_namespace());
+    let mut normalized_input = input.clone();
+    normalized_input.namespace = effective_namespace.clone();
+    let diff = change_set::preview(driver.as_ref(), &normalized_input).await?;
     let token = uuid::Uuid::new_v4().to_string();
     if !diff.rows.is_empty() {
         state.store_change_set(
@@ -29,6 +38,7 @@ pub async fn preview_row_changes(
             StoredChangeSet {
                 conn_id,
                 table: input.table.clone(),
+                namespace: effective_namespace,
                 pk_column: input.pk_column.clone(),
                 rows: diff.rows.clone(),
                 created: Instant::now(),

@@ -14,6 +14,7 @@ export {
 export interface AgentMarkdownRendererProps {
   content: string;
   connId?: string | null;
+  namespace?: string | null;
   knownTables?: string[];
   onOpenInConsole: (code: string) => void;
   onOpenTable?: (tableName: string) => void;
@@ -25,6 +26,7 @@ const CHIP_CLASS =
 export function AgentMarkdownRenderer({
   content,
   connId,
+  namespace,
   knownTables = [],
   onOpenInConsole,
   onOpenTable,
@@ -233,6 +235,7 @@ export function AgentMarkdownRenderer({
               lang={block.lang}
               content={block.content}
               connId={connId}
+              namespace={namespace}
               onOpenInConsole={onOpenInConsole}
             />
           );

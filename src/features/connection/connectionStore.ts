@@ -1,10 +1,13 @@
 import { create } from "zustand";
 import type { ConnectionConfig, ConnectionMeta } from "../../shared/types";
+import { useCatalogStore } from "../command-palette/catalogStore";
 
 interface ConnectionStore {
   savedConnections: ConnectionConfig[];
   activeConnections: ConnectionMeta[];
   activeConnectionId: string | null;
+  credentialMigrationDeferred: boolean;
+  setCredentialMigrationDeferred: (deferred: boolean) => void;
 
   setSavedConnections: (configs: ConnectionConfig[]) => void;
   upsertSavedConnection: (config: ConnectionConfig) => void;
@@ -19,6 +22,8 @@ export const useConnectionStore = create<ConnectionStore>((set) => ({
   savedConnections: [],
   activeConnections: [],
   activeConnectionId: null,
+  credentialMigrationDeferred: false,
+  setCredentialMigrationDeferred: (deferred) => set({ credentialMigrationDeferred: deferred }),
 
   setSavedConnections: (configs) => set({ savedConnections: configs }),
 
@@ -32,10 +37,12 @@ export const useConnectionStore = create<ConnectionStore>((set) => ({
       };
     }),
 
-  removeSavedConnection: (id) =>
+  removeSavedConnection: (id) => {
+    useCatalogStore.getState().evict(id);
     set((s) => ({
       savedConnections: s.savedConnections.filter((c) => c.id !== id),
-    })),
+    }));
+  },
 
   addActiveConnection: (meta) =>
     set((s) => ({
@@ -44,10 +51,12 @@ export const useConnectionStore = create<ConnectionStore>((set) => ({
         : [...s.activeConnections, meta],
     })),
 
-  removeActiveConnection: (id) =>
+  removeActiveConnection: (id) => {
+    useCatalogStore.getState().evict(id);
     set((s) => ({
       activeConnections: s.activeConnections.filter((c) => c.id !== id),
-    })),
+    }));
+  },
 
   setActiveConnectionId: (id) => set({ activeConnectionId: id }),
 }));

@@ -25,11 +25,51 @@ pub enum StreamChunk {
 
 pub type ChunkSender = mpsc::Sender<StreamChunk>;
 
-/// Engine-specific SQL literal rendering for the SQL export format.
+/// Engine-specific SQL literal and DDL rendering for export and schema sync.
 pub trait SqlRenderer: Send + Sync {
     fn quote_ident(&self, name: &str) -> String;
+    /// Table reference for this dialect. Engines whose namespace is a schema qualify with it;
+    /// the default quotes the bare name and relies on the connection's current namespace.
+    fn qualified_table(&self, _namespace: Option<&str>, table: &str) -> String {
+        self.quote_ident(table)
+    }
     /// Render one JSON cell as a SQL literal. Must be total (never panics).
     fn literal(&self, value: &Value) -> String;
+    /// Render statement to drop a foreign key constraint on `table`.
+    fn drop_foreign_key_sql(&self, table: &str, fk: &str) -> String {
+        format!(
+            "ALTER TABLE {} DROP CONSTRAINT {};\n\n",
+            self.quote_ident(table),
+            self.quote_ident(fk)
+        )
+    }
+    /// Render statement to drop a secondary index on `table`.
+    fn drop_index_sql(&self, _table: &str, index: &str) -> String {
+        format!("DROP INDEX IF EXISTS {};\n\n", self.quote_ident(index))
+    }
+    /// Render `ALTER TABLE` sub-clauses for a modified column.
+    fn alter_column_clauses(
+        &self,
+        col_name: &str,
+        dtype: &str,
+        new_nullable: bool,
+        type_changed: bool,
+        null_changed: bool,
+    ) -> Vec<String> {
+        let mut clauses = Vec::new();
+        let quoted_col = self.quote_ident(col_name);
+        if type_changed {
+            clauses.push(format!("ALTER COLUMN {quoted_col} TYPE {dtype}"));
+        }
+        if null_changed {
+            if new_nullable {
+                clauses.push(format!("ALTER COLUMN {quoted_col} DROP NOT NULL"));
+            } else {
+                clauses.push(format!("ALTER COLUMN {quoted_col} SET NOT NULL"));
+            }
+        }
+        clauses
+    }
 }
 
 /// Error returned when the receiving side hung up (export cancelled or writer failed).

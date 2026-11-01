@@ -2,20 +2,30 @@ use tauri::State;
 
 use crate::compare::data::{compare_table_data, generate_data_dml, DATA_COMPARE_ROW_CAP};
 use crate::compare::schema::{compare_schemas, generate_schema_ddl};
-use crate::drivers::split_sql_statements;
+use crate::drivers::Driver;
 use crate::error::AppError;
 use crate::model::{
     DataSyncOptions, QueryResult, SchemaDiffResult, SchemaSyncOptions, TableDataDiff,
 };
 use crate::state::AppState;
 
-fn ensure_supported_engine(engine: &str) -> Result<(), AppError> {
-    match engine {
-        "postgres" | "mysql" | "mongodb" | "redis" => Ok(()),
-        other => Err(AppError::new(format!(
-            "Compare & Sync is not supported for engine '{other}'"
-        ))),
+fn ensure_supported_driver(driver: &dyn Driver, engine: &str) -> Result<(), AppError> {
+    if driver.supports_compare() {
+        Ok(())
+    } else {
+        Err(AppError::new(format!(
+            "Compare & Sync is not supported for engine '{engine}'"
+        )))
     }
+}
+
+fn ensure_complete_data(source: &QueryResult, target: &QueryResult) -> Result<(), AppError> {
+    if source.rows.len() >= DATA_COMPARE_ROW_CAP || target.rows.len() >= DATA_COMPARE_ROW_CAP {
+        return Err(AppError::new(format!(
+            "Data comparison reached the {DATA_COMPARE_ROW_CAP} row limit; synchronization is unsafe with incomplete results"
+        )));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -35,7 +45,7 @@ pub async fn compare_db_schemas(
             "Cannot compare databases of different engine types",
         ));
     }
-    ensure_supported_engine(&source_meta)?;
+    ensure_supported_driver(source.as_ref(), &source_meta)?;
 
     let source_schema = source.describe_schema().await?;
     let target_schema = target.describe_schema().await?;
@@ -80,34 +90,22 @@ pub async fn compare_db_table_data(
     let target = state.driver(&target_id)?;
     let source_db_type = state.db_type(&source_id)?;
     let target_db_type = state.db_type(&target_id)?;
-    ensure_supported_engine(&source_db_type)?;
-    ensure_supported_engine(&target_db_type)?;
+    ensure_supported_driver(source.as_ref(), &source_db_type)?;
+    ensure_supported_driver(target.as_ref(), &target_db_type)?;
 
     let query_limit = DATA_COMPARE_ROW_CAP;
-    let source_res = source
+    let source_data = source
         .fetch_table_for_compare(&table_name, &effective_pks, query_limit)
-        .await;
-    let target_res = target
+        .await
+        .map_err(|e| AppError::new(format!("Failed to read source table '{table_name}': {e}")))?;
+    let target_data = target
         .fetch_table_for_compare(&table_name, &effective_pks, query_limit)
-        .await;
+        .await
+        .map_err(|e| AppError::new(format!("Failed to read target table '{table_name}': {e}")))?;
 
-    let (source_data, target_data) = match (source_res, target_res) {
-        (Ok(s), Ok(t)) => (s, t),
-        (Ok(s), Err(_)) => (s, QueryResult::default()),
-        (Err(_), Ok(t)) => (QueryResult::default(), t),
-        (Err(e), Err(_)) => return Err(e),
-    };
+    ensure_complete_data(&source_data, &target_data)?;
 
-    let truncated = source_data.rows.len() >= DATA_COMPARE_ROW_CAP
-        || target_data.rows.len() >= DATA_COMPARE_ROW_CAP;
-
-    compare_table_data(
-        &table_name,
-        &effective_pks,
-        source_data,
-        target_data,
-        truncated,
-    )
+    compare_table_data(&table_name, &effective_pks, source_data, target_data, false)
 }
 
 #[tauri::command]
@@ -116,8 +114,30 @@ pub async fn generate_data_sync_script(
     target_engine: String,
     options: Option<DataSyncOptions>,
 ) -> Result<String, AppError> {
+    if diff.truncated {
+        return Err(AppError::new(
+            "Cannot generate a sync script from incomplete comparison results",
+        ));
+    }
     let opts = options.unwrap_or_default();
     Ok(generate_data_dml(&diff, &target_engine, &opts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_results_that_reach_the_comparison_limit_on_either_side() {
+        let empty = QueryResult::default();
+        let capped = QueryResult {
+            rows: vec![vec![]; DATA_COMPARE_ROW_CAP],
+            ..QueryResult::default()
+        };
+        assert!(ensure_complete_data(&empty, &empty).is_ok());
+        assert!(ensure_complete_data(&capped, &empty).is_err());
+        assert!(ensure_complete_data(&empty, &capped).is_err());
+    }
 }
 
 #[tauri::command]
@@ -130,16 +150,7 @@ pub async fn execute_sync_sql(
         return Err(AppError::new("Target database is in read-only mode"));
     }
     let target = state.driver(&target_id)?;
-    let target_engine = state.db_type(&target_id)?;
-    let statements: Vec<String> = if target_engine == "redis" {
-        sql.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("--"))
-            .map(ToString::to_string)
-            .collect()
-    } else {
-        split_sql_statements(&sql)
-    };
+    let statements = target.split_script_statements(&sql);
     if statements.is_empty() {
         return Ok(QueryResult::default());
     }

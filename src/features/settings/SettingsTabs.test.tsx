@@ -48,8 +48,8 @@ describe("settings tabs", () => {
         setSecurity={vi.fn()}
       />
     );
-    expect(screen.getAllByRole("switch")).toHaveLength(1);
-    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getAllByRole("status")).toHaveLength(2);
   });
 
   it("sanitizes invalid or out-of-range integer fields before saving", () => {

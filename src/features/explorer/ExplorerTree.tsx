@@ -3,8 +3,9 @@ import { useConnectionStore } from "../connection/connectionStore";
 import { loadSavedConnections, connectConnection, disconnectConnection, deleteSavedConnection } from "../connection/connectionApi";
 import { MoveGroupModal, CreateGroupModal, RenameGroupModal } from "./GroupModals";
 import { useTranslation } from "../../hooks/useTranslation";
-import { ENGINE_META } from "../connection/engineMeta";
-import { listTables, listDatabases, switchMongoDb, runQuery } from "./schemaApi";
+import { ENGINE_META, hasDatabaseLevel } from "../connection/engineMeta";
+import { listTableListing, listDatabases, clearTable, dropTable } from "./schemaApi";
+import { useCatalogStore } from "../command-palette/catalogStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { tableObject, consoleObject, erObject, compareObject } from "../workspace/workspaceObjects";
 import { useToast } from "../../shared/ui/Toast";
@@ -18,10 +19,10 @@ import { useBackupStore } from "../../stores/backupStore";
 import { Alert, ConfirmDialog, ListRow, MenuButton, SearchField, SectionLabel, Sidebar, PanelHeader, type MenuEntry } from "../../shared/ds";
 import { ExplorerConnectionNode } from "./ExplorerConnectionNode";
 import { ExplorerEmptyState } from "./ExplorerEmptyState";
+import { CredentialMigrationAlert } from "./CredentialMigrationAlert";
 import { useExplorerGroups } from "./useExplorerGroups";
-import { buildClearQuery, buildDropQuery, hasDatabaseLevel } from "./explorerQueries";
 import type { ExplorerActions } from "./explorerTypes";
-import type { ConnectionConfig, TableInfo, DbType } from "../../shared/types";
+import type { ConnectionConfig, TableInfo, TableListing, DbType } from "../../shared/types";
 
 const FILTER_DEBOUNCE_MS = 200;
 const SIDEBAR_STYLE = { width: "100%", minWidth: 0, maxWidth: "none", borderRight: "none", flex: 1, minHeight: 0 } as const;
@@ -53,7 +54,9 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
+  const credentialMigrationDeferred = useConnectionStore((s) => s.credentialMigrationDeferred);
   const [tables, setTables] = useState<Record<string, TableInfo[]>>({});
+  const [truncatedKeys, setTruncatedKeys] = useState<Set<string>>(new Set());
   const [tablesBusy, setTablesBusy] = useState<string | null>(null);
   // Databases per connection (Mongo/Redis/Postgres schemas); their tables live in `tables` under "connId:db".
   const [databases, setDatabases] = useState<Record<string, string[]>>({});
@@ -87,16 +90,25 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
 
   const isActive = (id: string) => activeConnections.some((c) => c.id === id);
 
+  const storeListing = (key: string, listing: TableListing) => {
+    setTables((prev) => ({ ...prev, [key]: listing.tables }));
+    setTruncatedKeys((prev) => {
+      if (prev.has(key) === listing.truncated) return prev;
+      const next = new Set(prev);
+      if (listing.truncated) next.add(key); else next.delete(key);
+      return next;
+    });
+  };
+
   /** Open the export dialog for a namespace's tables, loading them if the node was never expanded. */
   const openExport = async (connId: string, namespace: string | undefined, initialTable?: string) => {
     const key = namespace ? `${connId}:${namespace}` : connId;
     try {
       let list = tables[key];
       if (!list) {
-        if (namespace) await switchMongoDb(connId, namespace);
-        list = await listTables(connId);
-        const loaded = list;
-        setTables((prev) => ({ ...prev, [key]: loaded }));
+        const listing = await (namespace ? listTableListing(connId, namespace) : listTableListing(connId));
+        storeListing(key, listing);
+        list = listing.tables;
       }
       const names = list.map((tbl) => tbl.name);
       const engine = savedConnections.find((c) => c.id === connId)?.db_type;
@@ -107,17 +119,17 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     }
   };
 
-  const runTableStatement = async (
+  const runTableAction = async (
     p: PendingTableAction,
-    buildQuery: (engine: string, table: string, db?: string) => string,
+    exec: (connId: string, table: string, namespace?: string) => Promise<void>,
     okKey: "exToastCleared" | "exToastDropped",
     failKey: "exToastClearFailed" | "exToastDropFailed",
     afterRun: () => void,
   ) => {
     try {
-      if (hasDatabaseLevel(p.engine) && p.db) await switchMongoDb(p.connId, p.db);
+      const ns = hasDatabaseLevel(p.engine) && p.db ? p.db : undefined;
       setBusyId(`${p.connId}:${p.tableName}`);
-      await runQuery(p.connId, buildQuery(p.engine, p.tableName, p.db));
+      await exec(p.connId, p.tableName, ns);
       toast(t(okKey).replace("{name}", p.tableName), "success");
       afterRun();
     } catch (e) {
@@ -128,18 +140,19 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
   };
 
   const refreshAfterRemoval = (p: PendingTableAction) => {
+    useCatalogStore.getState().evict(p.connId);
     if (p.db) refreshDb(p.connId, p.db);
     else void loadTablesForConn(p.connId, true);
   };
 
   const confirmTableAction = (p: PendingTableAction) => {
     if (p.type === "clear") {
-      void runTableStatement(p, buildClearQuery, "exToastCleared", "exToastClearFailed", () => {
+      void runTableAction(p, clearTable, "exToastCleared", "exToastClearFailed", () => {
         useWorkspaceStore.getState().bumpDataVersion(tableObject({ id: p.connId, db_type: p.engine as DbType }, p.tableName, p.db).id);
         if (p.engine === "redis") refreshAfterRemoval(p);
       });
     } else {
-      void runTableStatement(p, buildDropQuery, "exToastDropped", "exToastDropFailed", () => refreshAfterRemoval(p));
+      void runTableAction(p, dropTable, "exToastDropped", "exToastDropFailed", () => refreshAfterRemoval(p));
     }
     setPendingTableAction(null);
   };
@@ -170,8 +183,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     if (!force && tables[id]) return;
     setTablesBusy(id);
     try {
-      const list = await listTables(id);
-      setTables((prev) => ({ ...prev, [id]: list }));
+      storeListing(id, await listTableListing(id));
     } catch (e) {
       setConnError(id, String(e));
     } finally {
@@ -226,9 +238,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     const key = `${connId}:${db}`;
     setDbBusy(key);
     try {
-      await switchMongoDb(connId, db);
-      const list = await listTables(connId);
-      setTables((prev) => ({ ...prev, [key]: list }));
+      storeListing(key, await listTableListing(connId, db));
     } catch (e) {
       setConnError(connId, String(e));
     } finally {
@@ -281,14 +291,8 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     return () => window.removeEventListener("refresh-explorer", listener);
   }, []);
 
-  const openNamespaced = async (connId: string, engine: string, db: string, table: string) => {
-    try {
-      // The driver has a single "current database": point it at this table's database before the grid queries it.
-      await switchMongoDb(connId, db);
-      openObject(tableObject({ id: connId, db_type: engine as DbType }, table, db));
-    } catch (e) {
-      setConnError(connId, String(e));
-    }
+  const openNamespaced = (connId: string, engine: string, db: string, table: string) => {
+    openObject(tableObject({ id: connId, db_type: engine as DbType }, table, db));
   };
 
   const handleDisconnect = async (id: string) => {
@@ -328,9 +332,9 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     refreshConn,
     refreshDb,
     toggleDb: (connId, db) => void toggleDb(connId, db),
-    openConsole: (conn, db) => openObject(consoleObject(conn, `Console: ${db ?? conn.name}`, db)),
-    openEr: (conn, db) => openObject(erObject(conn, `ER Diagram: ${db ?? conn.name}`, db, !db && conn.db_type === "mysql" ? conn.database : undefined)),
-    openCompare: (conn) => openObject(compareObject(conn, `Compare & Sync: ${conn.name}`)),
+    openConsole: (conn, db) => openObject(consoleObject(conn, `${t("consoleTabPrefix")}: ${db ?? conn.name}`, db)),
+    openEr: (conn, db) => openObject(erObject(conn, `${t("erDiagramTabPrefix")}: ${db ?? conn.name}`, db, !db && conn.db_type === "mysql" ? conn.database : undefined)),
+    openCompare: (conn) => openObject(compareObject(conn, `${t("compareSyncTabPrefix")}: ${conn.name}`)),
     openTable: (connId, engine, tableName, db) => {
       if (engine === "redis") void openNamespaced(connId, engine, db || "0", tableName);
       else if (engine === "mongodb" || (engine === "postgres" && db)) void openNamespaced(connId, engine, db || "default", tableName);
@@ -369,7 +373,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
         error: connectionErrors[conn.id],
         isLoadingChildren: tablesBusy === conn.id,
         databases: databases[conn.id],
-        tables, openDbs, dbBusy, activeObjectId,
+        tables, truncatedKeys, openDbs, dbBusy, activeObjectId,
       }}
     />
   );
@@ -388,7 +392,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
   const firstActive = activeConnections[0];
   const openFirstConsole = () => {
     const conn = firstActive && savedConnections.find((c) => c.id === firstActive.id);
-    if (conn) openObject(consoleObject(conn, `Console: ${conn.name}`));
+    if (conn) openObject(consoleObject(conn, `${t("consoleTabPrefix")}: ${conn.name}`));
   };
 
   return (
@@ -411,6 +415,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
       )}
 
       <div role="tree" aria-label={t("exConnectionsTitle")} className="flex-1 overflow-y-auto min-h-0">
+        <CredentialMigrationAlert deferred={credentialMigrationDeferred} />
         {loadError && <Alert tone="destructive" compact title={t("exLoadFailedTitle")} details={loadError} />}
         {!loadError && savedConnections.length === 0 && (
           <ExplorerEmptyState hasActiveConnection={Boolean(firstActive)} onNewConnection={onNewConnection} onOpenConsole={openFirstConsole} onOpenPalette={onOpenPalette} />

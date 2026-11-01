@@ -20,8 +20,15 @@ pub struct AppState {
     pub connections: Arc<Mutex<HashMap<String, ConnectionHandle>>>,
     /// Cancel flags of running export jobs, keyed by job id.
     export_jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    backup_jobs: Arc<Mutex<HashMap<String, Arc<crate::backup_cancellation::BackupCancellation>>>>,
+    transfer_jobs: Arc<Mutex<HashMap<String, Arc<crate::backup_cancellation::BackupCancellation>>>>,
+    restore_jobs:
+        Arc<Mutex<HashMap<String, Arc<crate::restore_cancellation::RestoreCancellation>>>>,
     /// Previewed agent change sets awaiting approval, keyed by single-use token.
     change_sets: Arc<Mutex<HashMap<String, StoredChangeSet>>>,
+    pub(crate) query_cancellations: crate::query_cancellation::QueryCancellations,
+    pub(crate) agent_cancellations: crate::query_cancellation::QueryCancellations,
+    pub(crate) mcp_approvals: Arc<crate::mcp::approval::Approvals>,
 }
 
 impl AppState {
@@ -29,11 +36,17 @@ impl AppState {
         Self {
             connections: Arc::new(Mutex::new(HashMap::new())),
             export_jobs: Arc::new(Mutex::new(HashMap::new())),
+            backup_jobs: Arc::new(Mutex::new(HashMap::new())),
+            transfer_jobs: Arc::new(Mutex::new(HashMap::new())),
+            restore_jobs: Arc::new(Mutex::new(HashMap::new())),
             change_sets: Arc::new(Mutex::new(HashMap::new())),
+            query_cancellations: crate::query_cancellation::QueryCancellations::default(),
+            agent_cancellations: crate::query_cancellation::QueryCancellations::default(),
+            mcp_approvals: Arc::new(crate::mcp::approval::Approvals::default()),
         }
     }
     /// Lock, clone the Arc out, drop the guard — never hold the lock across .await.
-    #[allow(clippy::unwrap_used)]
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn driver(&self, conn_id: &str) -> Result<Arc<dyn Driver>, AppError> {
         let conns = self.connections.lock().expect("mutex poisoned");
         conns
@@ -42,11 +55,25 @@ impl AppState {
             .ok_or_else(|| AppError::new("Connection not found"))
     }
 
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn connection_target(
+        &self,
+        conn_id: &str,
+    ) -> Result<(ConnectionMeta, Arc<dyn Driver>), AppError> {
+        let conns = self.connections.lock().expect("mutex poisoned");
+        let handle = conns
+            .get(conn_id)
+            .ok_or_else(|| AppError::new("Connection not found"))?;
+        Ok((handle.meta.clone(), handle.driver.clone()))
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn is_read_only(&self, conn_id: &str) -> bool {
         let conns = self.connections.lock().expect("mutex poisoned");
         conns.get(conn_id).map(|h| h.read_only).unwrap_or(false)
     }
 
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn db_type(&self, conn_id: &str) -> Result<String, AppError> {
         let conns = self.connections.lock().expect("mutex poisoned");
         conns
@@ -56,6 +83,7 @@ impl AppState {
     }
 
     /// Register a running export and return its cancel flag; `None` if the id is taken.
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn register_export(&self, job_id: &str) -> Option<Arc<AtomicBool>> {
         let mut jobs = self.export_jobs.lock().expect("mutex poisoned");
         if jobs.contains_key(job_id) {
@@ -67,6 +95,7 @@ impl AppState {
     }
 
     /// Request cancellation; `false` when the job is unknown or already finished.
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn cancel_export(&self, job_id: &str) -> bool {
         let jobs = self.export_jobs.lock().expect("mutex poisoned");
         jobs.get(job_id)
@@ -74,9 +103,100 @@ impl AppState {
             .is_some()
     }
 
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn finish_export(&self, job_id: &str) {
         let mut jobs = self.export_jobs.lock().expect("mutex poisoned");
         jobs.remove(job_id);
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn register_backup(
+        &self,
+        job_id: &str,
+    ) -> Arc<crate::backup_cancellation::BackupCancellation> {
+        let cancel = Arc::new(crate::backup_cancellation::BackupCancellation::default());
+        self.backup_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .insert(job_id.to_owned(), cancel.clone());
+        cancel
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn cancel_backup(&self, job_id: &str) -> bool {
+        self.backup_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .get(job_id)
+            .is_some_and(|job| job.cancel())
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn finish_backup(&self, job_id: &str) {
+        self.backup_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .remove(job_id);
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn register_transfer(
+        &self,
+        job_id: &str,
+    ) -> Arc<crate::backup_cancellation::BackupCancellation> {
+        let cancel = Arc::new(crate::backup_cancellation::BackupCancellation::default());
+        self.transfer_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .insert(job_id.to_owned(), cancel.clone());
+        cancel
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn cancel_transfer(&self, job_id: &str) -> bool {
+        self.transfer_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .get(job_id)
+            .is_some_and(|job| job.cancel())
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn finish_transfer(&self, job_id: &str) {
+        self.transfer_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .remove(job_id);
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn register_restore(
+        &self,
+        job_id: &str,
+    ) -> Arc<crate::restore_cancellation::RestoreCancellation> {
+        let cancel = Arc::new(crate::restore_cancellation::RestoreCancellation::default());
+        self.restore_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .insert(job_id.to_owned(), cancel.clone());
+        cancel
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn cancel_restore(&self, job_id: &str) -> bool {
+        self.restore_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .get(job_id)
+            .is_some_and(|job| job.cancel())
+    }
+
+    #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
+    pub(crate) fn finish_restore(&self, job_id: &str) {
+        self.restore_jobs
+            .lock()
+            .expect("mutex poisoned")
+            .remove(job_id);
     }
 
     #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
@@ -105,6 +225,7 @@ mod tests {
         StoredChangeSet {
             conn_id: conn.into(),
             table: "t".into(),
+            namespace: None,
             pk_column: "id".into(),
             rows: Vec::new(),
             created: Instant::now(),
@@ -121,5 +242,22 @@ mod tests {
         );
         assert!(state.take_change_set("tok").is_none());
         assert!(state.take_change_set("never-issued").is_none());
+    }
+
+    #[test]
+    fn transfer_cancellation_is_scoped_and_rejected_after_finalization() {
+        let state = AppState::new();
+        let backup = state.register_backup("backup");
+        let transfer = state.register_transfer("transfer");
+        assert!(!state.cancel_transfer("backup"));
+        assert!(!state.cancel_backup("transfer"));
+        assert!(state.cancel_transfer("transfer"));
+        assert!(transfer.is_cancelled());
+        assert!(!backup.is_cancelled());
+        state.finish_transfer("transfer");
+        assert!(!state.cancel_transfer("transfer"));
+        let completed = state.register_transfer("finishing");
+        assert!(completed.begin_publish());
+        assert!(!state.cancel_transfer("finishing"));
     }
 }

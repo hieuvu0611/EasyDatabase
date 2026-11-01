@@ -1,4 +1,5 @@
-import { sendAgentChatMessage } from "./agentApi";
+import { cancelAgentChatMessage, sendAgentChatMessage } from "./agentApi";
+import { cancelConsoleQuery, runConsoleQuery } from "../sql-console/consoleQueryApi";
 import {
   doesToolRequireApproval,
   executeAgentToolCall,
@@ -6,6 +7,8 @@ import {
 } from "./agentTools";
 import { computeActionDigest } from "./agentActionTarget";
 import { findStaleSnapshot } from "./shareWithAgent";
+import { translations } from "../../lib/i18n/mapping";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { useAgentTraceStore, type TracePolicyDecision } from "./agentTrace";
 import type {
   AgentChatMessage,
@@ -16,8 +19,35 @@ import type {
   AgentToolCall,
 } from "./agentTypes";
 
-/** Runs the user asked to stop; checked between steps (an in-flight model call or write cannot be recalled). */
+/** Runs (by context) the user asked to stop; unsupported tools are allowed to finish. A deleted conversation cannot leave a stale stop for a newer run. */
 const cancelRequests = new WeakSet<AgentRunContext>();
+const modelRequests = new Map<string, { id: string; ready: boolean; cancelling: boolean }>();
+type QueryRequest = { id: string; ready: boolean; cancelling: boolean; stopped: boolean; host?: AgentRunHost };
+const queryRequests = new Map<string, Set<QueryRequest>>();
+
+function stopQueryRequest(threadId: string, request: QueryRequest): void {
+  if (!request.ready || request.cancelling || !request.stopped) return;
+  request.cancelling = true;
+  void cancelConsoleQuery(request.id).catch((error: unknown) => {
+    if (!queryRequests.get(threadId)?.has(request)) return;
+    request.cancelling = false;
+    const language = useSettingsStore.getState().settings.language || "en";
+    request.host?.set(() => ({ error: `${translations[language].agentStopRequestFailed}: ${String(error)}` }));
+  });
+}
+
+function stopModelRequest(host: AgentRunHost, threadId: string): void {
+  const request = modelRequests.get(threadId);
+  if (!request?.ready || request.cancelling) return;
+  request.cancelling = true;
+  void cancelAgentChatMessage(request.id).catch((error: unknown) => {
+    if (modelRequests.get(threadId) !== request) return;
+    request.cancelling = false;
+    const message = error instanceof Error ? error.message : String(error);
+    const language = useSettingsStore.getState().settings.language || "en";
+    host.set(() => ({ error: `${translations[language].agentStopRequestFailed}: ${message}` }));
+  });
+}
 
 /** Model calls allowed per user message / approval round. */
 export const MAX_TOOL_STEPS = 4;
@@ -171,7 +201,7 @@ export async function executeGuarded(
   options: { runId: string; policy: TracePolicyDecision }
 ): ReturnType<typeof executeAgentToolCall> {
   const started = Date.now();
-  const outcome = await runGuarded(call, ctx);
+  const outcome = await runGuarded(call, ctx, options.runId);
   useAgentTraceStore.getState().record({
     at: started,
     runId: options.runId,
@@ -188,7 +218,8 @@ export async function executeGuarded(
 
 async function runGuarded(
   call: AgentToolCall,
-  ctx: AgentRunContext | undefined
+  ctx: AgentRunContext | undefined,
+  runId: string,
 ): ReturnType<typeof executeAgentToolCall> {
   if ((call.name === "execute_write_query" || call.name === "apply_row_changes") && ctx?.sharedContext.length) {
     const stale = findStaleSnapshot(ctx.sharedContext);
@@ -197,7 +228,35 @@ async function runGuarded(
       return { status: "error", resultSummary: msg, llmFeedback: `Write refused: ${msg}`, error: msg };
     }
   }
-  return executeAgentToolCall(call);
+  const runQuery = async (connId: string, sql: string, namespace: string | undefined, readOnly: boolean) => {
+    const request: QueryRequest = { id: crypto.randomUUID(), ready: false, cancelling: false, stopped: ctx ? cancelRequests.has(ctx) : false };
+    const requests = queryRequests.get(runId) ?? new Set<QueryRequest>();
+    requests.add(request);
+    queryRequests.set(runId, requests);
+    try {
+      return await runConsoleQuery(connId, sql, namespace, request.id, readOnly, () => {
+        request.ready = true;
+        stopQueryRequest(runId, request);
+      }, (message) => {
+        request.cancelling = false;
+        const language = useSettingsStore.getState().settings.language || "en";
+        request.host?.set(() => ({ error: `${translations[language].agentStopRequestFailed}: ${message}` }));
+      });
+    } catch (error) {
+      if (!readOnly && request.stopped) {
+        throw new Error(`${String(error)}. The write may have changed data. Check the current data before retrying.`);
+      }
+      throw error;
+    } finally {
+      requests.delete(request);
+      if (requests.size === 0) queryRequests.delete(runId);
+    }
+  };
+  return executeAgentToolCall(
+    call,
+    (connId, sql, namespace) => runQuery(connId, sql, namespace, true),
+    (connId, sql, namespace) => runQuery(connId, sql, namespace, false),
+  );
 }
 
 const callSignature = (calls: ReadonlyArray<{ name: string; arguments: unknown }>): string =>
@@ -237,16 +296,27 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
         return;
       }
       const modelStarted = Date.now();
-      const res = await sendAgentChatMessage({
-        messages: buildHistory(thread),
-        schemaContext: ctx.schemaContext,
-        activeContext: ctx.activeContext,
-        modelId: ctx.modelId,
-        agentSystemPrompt: ctx.agentSystemPrompt,
-        dbType: ctx.dbType,
-        agentMode: ctx.mode,
-        rulesContext: ctx.rulesContext,
-      });
+      const request = { id: crypto.randomUUID(), ready: false, cancelling: false };
+      modelRequests.set(threadId, request);
+      let res;
+      try {
+        res = await sendAgentChatMessage({
+          messages: buildHistory(thread),
+          schemaContext: ctx.schemaContext,
+          activeContext: ctx.activeContext,
+          modelId: ctx.modelId,
+          agentSystemPrompt: ctx.agentSystemPrompt,
+          dbType: ctx.dbType,
+          agentMode: ctx.mode,
+          rulesContext: ctx.rulesContext,
+        }, request.id, () => {
+          if (modelRequests.get(threadId) !== request) return;
+          request.ready = true;
+          if (cancelRequests.has(ctx)) stopModelRequest(host, threadId);
+        });
+      } finally {
+        if (modelRequests.get(threadId) === request) modelRequests.delete(threadId);
+      }
       steps += 1;
       if (!isCurrentRun()) {
         cancelRequests.delete(ctx);
@@ -287,7 +357,7 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
           ...(wc.error
             ? { status: "error" as const, resultSummary: wc.error, error: wc.error, feedback: wc.error }
             : {
-                status: doesToolRequireApproval(wc.name, ctx.mode, args)
+                status: doesToolRequireApproval(wc.name, ctx.mode, args, ctx.target?.environment)
                   ? ("pending_approval" as const)
                   : ("running" as const),
               }),
@@ -333,6 +403,10 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
         });
       }
 
+      if (cancelRequests.has(ctx)) {
+        finishCurrent({ status: "cancelled", stepsUsed: steps });
+        return;
+      }
       if (toolCalls.some((c) => c.status === "pending_approval")) {
         finishCurrent({ status: "awaiting_approval", stepsUsed: steps });
         return;
@@ -340,6 +414,10 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
     }
     finishCurrent({ status: "budget_exhausted", stepsUsed: steps });
   } catch (err) {
+    if (cancelRequests.has(ctx)) {
+      finishCurrent({ status: "cancelled", stepsUsed: steps });
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err ?? "Unknown error");
     finishCurrent({ status: "failed", error: message }, message);
   }
@@ -352,6 +430,7 @@ export async function driveRun(host: AgentRunHost, threadId: string): Promise<vo
  */
 export async function resumeRunIfReady(host: AgentRunHost, threadId: string): Promise<void> {
   let claimed = false;
+  let stopped = false;
   host.set((s) => ({
     threads: s.threads.map((t) => {
       if (t.id !== threadId || t.run?.status !== "awaiting_approval") return t;
@@ -359,8 +438,29 @@ export async function resumeRunIfReady(host: AgentRunHost, threadId: string): Pr
         m.toolCalls?.some((c) => c.status === "pending_approval" || c.status === "running")
       );
       if (unresolved) return t;
+      if (t.run && cancelRequests.has(t.run.context)) {
+        stopped = true;
+        return t;
+      }
       claimed = true;
       return { ...t, run: { ...t.run, status: "running", stepsUsed: 0 } };
+    }),
+  }));
+  if (stopped) finish(host, threadId, { status: "cancelled" });
+  else if (claimed) await driveRun(host, threadId);
+}
+
+/**
+ * Grants a fresh step budget (`MAX_TOOL_STEPS`) to a run that paused at `budget_exhausted`
+ * and resumes the loop without requiring a new user message.
+ */
+export async function continueRun(host: AgentRunHost, threadId: string): Promise<void> {
+  let claimed = false;
+  host.set((s) => ({
+    threads: s.threads.map((t) => {
+      if (t.id !== threadId || t.run?.status !== "budget_exhausted") return t;
+      claimed = true;
+      return { ...t, run: { ...t.run, status: "running", stepsUsed: 0, error: null } };
     }),
   }));
   if (claimed) await driveRun(host, threadId);
@@ -399,17 +499,22 @@ export function normalizeInterruptedRuns(threads: AgentThread[]): AgentThread[] 
 }
 
 /**
- * Stops a run: a run in the middle of a step stops after it finishes (its pending model
- * answer is dropped); a run waiting for approval is closed and its proposals are cancelled.
+ * Stops the model and supported queries; other started tools are allowed to finish.
  */
 export function cancelRun(host: AgentRunHost, threadId: string): void {
   const thread = host.get().threads.find((t) => t.id === threadId);
   if (!thread?.run) return;
-  if (thread.run.status === "running") {
-    cancelRequests.add(thread.run.context);
-    return;
+  if (thread.run.status !== "running" && thread.run.status !== "awaiting_approval") return;
+  for (const request of queryRequests.get(threadId) ?? []) {
+    request.stopped = true;
+    request.host = host;
+    stopQueryRequest(threadId, request);
   }
-  if (thread.run.status !== "awaiting_approval") return;
+  cancelRequests.add(thread.run.context);
+  setRun(host, threadId, { stopRequested: true });
+  if (thread.run.status === "running") {
+    stopModelRequest(host, threadId);
+  }
   patchThread(host, threadId, (t) => ({
     ...t,
     messages: t.messages.map((m) =>
@@ -425,5 +530,5 @@ export function cancelRun(host: AgentRunHost, threadId: string): void {
         : m
     ),
   }));
-  finish(host, threadId, { status: "cancelled" });
+  if (thread.run.status === "awaiting_approval") void resumeRunIfReady(host, threadId);
 }
