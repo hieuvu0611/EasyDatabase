@@ -178,13 +178,33 @@ fn is_simple_collection_ident(collection: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Format a logical dump `insert` statement using Extended JSON v2 (`bson_to_json`) and
-/// escaping non-identifier collection names via `db.getCollection(...)`.
+fn bson_to_dump_json(bson: &mongodb::bson::Bson) -> Value {
+    use mongodb::bson::Bson;
+    match bson {
+        Bson::Int32(n) => serde_json::json!({ "$numberInt": n.to_string() }),
+        Bson::Array(arr) => Value::Array(arr.iter().map(bson_to_dump_json).collect()),
+        Bson::Document(doc) => {
+            let mut map = serde_json::Map::new();
+            for (k, v) in doc {
+                map.insert(k.clone(), bson_to_dump_json(v));
+            }
+            Value::Object(map)
+        }
+        Bson::JavaScriptCodeWithScope(cws) => serde_json::json!({
+            "$code": cws.code.clone(),
+            "$scope": bson_to_dump_json(&Bson::Document(cws.scope.clone())),
+        }),
+        other => bson_to_json(other),
+    }
+}
+
+/// Format a logical dump `insert` statement using Extended JSON v2 (`bson_to_dump_json`, preserving
+/// `Int32` via `$numberInt`) and escaping non-identifier collection names via `db.getCollection(...)`.
 #[must_use]
 pub fn format_mongo_dump_insert(collection: &str, doc: &Document) -> String {
     let mut map = serde_json::Map::new();
     for (k, v) in doc {
-        map.insert(k.clone(), bson_to_json(v));
+        map.insert(k.clone(), bson_to_dump_json(v));
     }
     let json = serde_json::to_string(&Value::Object(map)).unwrap_or_default();
     if is_simple_collection_ident(collection) {

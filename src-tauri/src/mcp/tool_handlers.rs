@@ -469,6 +469,7 @@ pub(super) async fn tool_redis_command(
     let namespace = extract_namespace(&args);
 
     ensure_connection_mcp_allowed(conn_id).await?;
+    ensure_query_not_blacklisted(command).await?;
 
     let is_read = crate::drivers::is_read_only_redis_command(command);
     if is_read {

@@ -174,13 +174,25 @@ async fn check_connection_management_permission() -> Result<(), String> {
 }
 
 fn short_table_name(name: &str) -> String {
-    let lower = name.trim().to_ascii_lowercase();
-    lower
-        .rsplit('.')
-        .next()
-        .unwrap_or(&lower)
-        .trim_matches(|c| c == '"' || c == '`' || c == '\'' || c == '[' || c == ']')
-        .to_string()
+    let trimmed = name.trim();
+    let mut last_dot = None;
+    let mut quote: Option<char> = None;
+    for (idx, ch) in trimmed.char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None => match ch {
+                '"' | '`' | '\'' => quote = Some(ch),
+                '[' => quote = Some(']'),
+                '.' => last_dot = Some(idx),
+                _ => {}
+            },
+        }
+    }
+    let tail = last_dot.map_or(trimmed, |idx| &trimmed[idx + 1..]).trim();
+    tail.trim_matches(|c| matches!(c, '"' | '`' | '\'' | '[' | ']'))
+        .trim()
+        .to_lowercase()
 }
 
 pub(crate) fn is_table_blacklisted(blacklist: &[String], table_name: &str) -> bool {
@@ -204,12 +216,25 @@ pub(crate) fn find_blacklisted_reference(blacklist: &[String], text: &str) -> Op
     if blocked.is_empty() {
         return None;
     }
-    for word in text
-        .to_ascii_lowercase()
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
-    {
+    let lower = text.to_lowercase();
+    for token in lower.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '-'))) {
+        let trimmed = token.trim_matches('-');
+        if !trimmed.is_empty() && blocked.contains(trimmed) {
+            return Some(trimmed.to_string());
+        }
+    }
+    for word in lower.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$'))) {
         if !word.is_empty() && blocked.contains(word) {
             return Some(word.to_string());
+        }
+    }
+    for entry in &blocked {
+        if !entry
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '-'))
+            && lower.contains(entry.as_str())
+        {
+            return Some(entry.clone());
         }
     }
     None
@@ -254,6 +279,9 @@ async fn ensure_args_not_blacklisted(args: &Value) -> Result<(), String> {
     }
     if let Some(pipeline) = args.get("pipeline_json").and_then(Value::as_str) {
         ensure_query_not_blacklisted(pipeline).await?;
+    }
+    if let Some(command) = args.get("command").and_then(Value::as_str) {
+        ensure_query_not_blacklisted(command).await?;
     }
     Ok(())
 }

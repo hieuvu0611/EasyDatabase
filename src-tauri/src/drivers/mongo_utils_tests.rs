@@ -131,10 +131,11 @@ fn parses_insert_many_and_array_insert() {
 
 #[test]
 fn format_mongo_dump_insert_round_trips_extjson_and_escapes_collection() {
-    use mongodb::bson::{doc, oid::ObjectId, DateTime as BsonDateTime};
+    use mongodb::bson::{doc, oid::ObjectId, Bson, DateTime as BsonDateTime};
     let oid = ObjectId::parse_str("507f1f77bcf86cd799439011").unwrap();
     let dt = BsonDateTime::parse_rfc3339_str("2026-07-09T18:00:00Z").unwrap();
-    let doc = doc! { "_id": oid, "created_at": dt, "name": "Alice" };
+    let doc =
+        doc! { "_id": oid, "created_at": dt, "i32_val": 5_i32, "i64_val": 5_i64, "name": "Alice" };
 
     let simple = format_mongo_dump_insert("users", &doc);
     assert!(simple.starts_with("db.users.insert("));
@@ -146,6 +147,8 @@ fn format_mongo_dump_insert_round_trips_extjson_and_escapes_collection() {
             assert_eq!(collection, "users");
             assert_eq!(document.get_object_id("_id").unwrap(), oid);
             assert_eq!(document.get_datetime("created_at").unwrap(), &dt);
+            assert_eq!(document.get("i32_val"), Some(&Bson::Int32(5)));
+            assert_eq!(document.get("i64_val"), Some(&Bson::Int64(5)));
         }
         _ => panic!("expected Insert"),
     }

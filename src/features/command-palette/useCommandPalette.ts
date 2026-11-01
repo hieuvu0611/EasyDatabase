@@ -23,7 +23,7 @@ export function usePaletteHotkey(enabled: boolean): void {
         if (
           !usePaletteStore.getState().open &&
           typeof document !== "undefined" &&
-          document.querySelector('[role="dialog"], [aria-modal="true"]') !== null
+          document.querySelector('[aria-modal="true"]:not([data-testid="settings-page"])') !== null
         ) {
           return;
         }
