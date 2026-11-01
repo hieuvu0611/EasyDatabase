@@ -63,7 +63,7 @@ export function TabBar({ tabs, activeId, onSelect, onClose, onCloseOthers, onClo
             >
               {tab.pinned ? (
                 <span className="ed-tabbar-close" aria-hidden="true">
-                  <Pin size={14} style={{ visibility: "visible", color: "var(--icon-amber)" }} />
+                  <Pin size={16} style={{ visibility: "visible", color: "var(--icon-amber)" }} />
                 </span>
               ) : (
               <button
@@ -73,10 +73,10 @@ export function TabBar({ tabs, activeId, onSelect, onClose, onCloseOthers, onClo
                 onClick={(e) => { e.stopPropagation(); onClose?.(tab.id); }}
               >
                 {tab.dirty ? <span className="ed-tabbar-dirty" aria-label={t("dsDataUnsavedChanges")} /> : null}
-                <Icon name="x" size={14} strokeWidth={2.2} />
+                <Icon name="x" size={18} strokeWidth={2.2} />
               </button>
               )}
-              <Icon name={TAB_ICON[tab.kind] || "table"} size={14} />
+              <Icon name={TAB_ICON[tab.kind] || "table"} size={16} />
               <span className="ed-tabbar-name">{tab.title}</span>
               {tab.subtitle && !compact ? <span className="ed-tabbar-sub">{tab.subtitle}</span> : null}
               <span style={{ flex: 1 }} />
@@ -100,7 +100,7 @@ export function TabBar({ tabs, activeId, onSelect, onClose, onCloseOthers, onClo
           trigger={
             <button type="button" className="ed-btn ed-btn-borderless ed-btn-sm" aria-label={t("dsDataAllTabs")}>
               <span>{tabs.length}</span>
-              <Icon name="chevron-down" size={14} />
+              <Icon name="chevron-down" size={16} />
             </button>
           }
           items={[

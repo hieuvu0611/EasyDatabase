@@ -38,12 +38,12 @@ const COMMON_TYPES = [
 ];
 
 const PRESETS = [
-  { name: "Blue", value: "#3b82f6" },
-  { name: "Emerald", value: "#10b981" },
-  { name: "Purple", value: "#8b5cf6" },
-  { name: "Orange", value: "#f97316" },
-  { name: "Red", value: "#ef4444" },
-  { name: "Slate", value: "#64748b" },
+  { key: "tdColorBlue" as const, value: "#3b82f6" },
+  { key: "tdColorEmerald" as const, value: "#10b981" },
+  { key: "tdColorPurple" as const, value: "#8b5cf6" },
+  { key: "tdColorOrange" as const, value: "#f97316" },
+  { key: "tdColorRed" as const, value: "#ef4444" },
+  { key: "tdColorSlate" as const, value: "#64748b" },
 ];
 
 type EditableColumn = ColumnInfo & { _origName?: string };
@@ -191,7 +191,7 @@ export function TableDesignerDrawer() {
                 <IconButton
                   key={p.value}
                   size="sm"
-                  label={p.name}
+                  label={t(p.key)}
                   pressed={color === p.value}
                   icon={
                     <span

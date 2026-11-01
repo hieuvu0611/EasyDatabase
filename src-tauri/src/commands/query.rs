@@ -30,17 +30,14 @@ pub async fn run_console_query(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<QueryResult, AppError> {
-    if read_only || state.is_read_only(&conn_id) {
-        let engine = state.db_type(&conn_id)?;
-        if !crate::drivers::is_read_only_query(&engine, &sql) {
-            return Err(AppError::new(if read_only {
-                "Statement is not read-only. Use the write tool for INSERT/UPDATE/DELETE/DDL."
-            } else {
-                "Database connection is in Read-Only mode. Modify/Delete operations are blocked."
-            }));
-        }
-    }
     let driver = state.driver(&conn_id)?;
+    if (read_only || state.is_read_only(&conn_id)) && !driver.is_read_only_query(&sql) {
+        return Err(AppError::new(if read_only {
+            "Statement is not read-only. Use the write tool for INSERT/UPDATE/DELETE/DDL."
+        } else {
+            "Database connection is in Read-Only mode. Modify/Delete operations are blocked."
+        }));
+    }
     if !driver.supports_query_cancellation(&sql, read_only) {
         return run_console_without_cancellation(
             driver.as_ref(),
@@ -113,18 +110,13 @@ pub async fn run_query(
     namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QueryResult, AppError> {
-    if state.is_read_only(&conn_id) {
-        let engine = state.db_type(&conn_id)?;
-        if !crate::drivers::is_read_only_query(&engine, &sql) {
-            return Err(AppError::new(
-                "Database connection is in Read-Only mode. Modify/Delete operations are blocked.",
-            ));
-        }
+    let driver = state.driver(&conn_id)?;
+    if state.is_read_only(&conn_id) && !driver.is_read_only_query(&sql) {
+        return Err(AppError::new(
+            "Database connection is in Read-Only mode. Modify/Delete operations are blocked.",
+        ));
     }
-    state
-        .driver(&conn_id)?
-        .run_query_in(namespace.as_deref(), &sql)
-        .await
+    driver.run_query_in(namespace.as_deref(), &sql).await
 }
 
 /// Always enforces read-only classification, regardless of the connection's
@@ -136,14 +128,13 @@ pub async fn run_read_only_query(
     namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QueryResult, AppError> {
-    let engine = state.db_type(&conn_id)?;
-    if !crate::drivers::is_read_only_query(&engine, &sql) {
+    let driver = state.driver(&conn_id)?;
+    if !driver.is_read_only_query(&sql) {
         return Err(AppError::new(
             "Statement is not read-only. Use the write tool for INSERT/UPDATE/DELETE/DDL.",
         ));
     }
-    state
-        .driver(&conn_id)?
+    driver
         .run_read_only_query_in(namespace.as_deref(), &sql)
         .await
 }
@@ -158,10 +149,8 @@ pub async fn explain_query(
     namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QueryResult, AppError> {
-    let engine = state.db_type(&conn_id)?;
     let driver = state.driver(&conn_id)?;
-    let plan =
-        crate::agent_actions::explain::plan_explain(driver.as_ref(), &engine, &sql, analyze)?;
+    let plan = crate::agent_actions::explain::plan_explain(driver.as_ref(), &sql, analyze)?;
     if !plan.allowed_for_agent() {
         return Err(AppError::new(
             "Analyze Plan supports read-only statements only.",

@@ -37,6 +37,7 @@ export function useDocumentData(object: OpenObject) {
   const [appliedSkip, setAppliedSkip] = useState(0);
   const [mongoLimit, setMongoLimit] = useState(0);
   const [appliedLimit, setAppliedLimit] = useState(0);
+  const [isFilterPaused, setIsFilterPaused] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const dataVersion = useWorkspaceStore((s) => s.dataVersions.get(object.id) ?? 0);
   useEffect(() => {
@@ -52,15 +53,17 @@ export function useDocumentData(object: OpenObject) {
   const isMongo = object.engine === "mongodb";
   const primaryKey = columns.find((c) => c.is_pk)?.name ?? "_id";
   // Restart progressive mounting only for a different page/query; a refresh keeps mounted cards.
+  const activeFilter = isFilterPaused ? "" : appliedFilter;
   const renderedCount = useProgressiveCount(
     docs.length,
-    [object.id, page, pageSize, appliedFilter, appliedProject, appliedSort, appliedSkip, appliedLimit].join("\u0000"),
+    [object.id, page, pageSize, activeFilter, appliedProject, appliedSort, appliedSkip, appliedLimit].join("\u0000"),
     CARD_RENDER_CHUNK
   );
 
   // Reset pagination/filters/selections when switching collections
   useEffect(() => {
     setPage(0);
+    setIsFilterPaused(false);
     setMongoFilter("");
     setAppliedFilter("");
     setMongoProject("");
@@ -121,7 +124,7 @@ export function useDocumentData(object: OpenObject) {
         let filterJson = "{}";
         const qualifiedTable = qualifyTable(object.table, object.engine, object.database);
         if (isMongo) {
-          const filterStr = appliedFilter.trim();
+          const filterStr = activeFilter.trim();
           if (filterStr) {
             try {
               const ejsonObj = parseMongoQuery(filterStr);
@@ -165,8 +168,8 @@ export function useDocumentData(object: OpenObject) {
           queryStr += `.limit(${finalLimit}).skip(${finalSkip})`;
         } else {
           queryStr = `SELECT * FROM ${qualifiedTable}`;
-          if (appliedFilter.trim()) {
-            queryStr += ` WHERE ${appliedFilter}`;
+          if (activeFilter.trim()) {
+            queryStr += ` WHERE ${activeFilter}`;
           }
           queryStr += ` LIMIT ${pageSize} OFFSET ${page * pageSize}`;
         }
@@ -187,8 +190,8 @@ export function useDocumentData(object: OpenObject) {
             setRowCount(object.id, total);
           } else {
             let countQuery = `SELECT COUNT(*) as count FROM ${qualifiedTable}`;
-            if (appliedFilter.trim()) {
-              countQuery += ` WHERE ${appliedFilter}`;
+            if (activeFilter.trim()) {
+              countQuery += ` WHERE ${activeFilter}`;
             }
             const countData = await runQuery(object.connId, countQuery, object.database);
             if (isCancelled || seq !== fetchSeqRef.current) return;
@@ -221,7 +224,7 @@ export function useDocumentData(object: OpenObject) {
     isMongo,
     page,
     pageSize,
-    appliedFilter,
+    activeFilter,
     appliedProject,
     appliedSort,
     appliedSkip,
@@ -371,17 +374,23 @@ export function useDocumentData(object: OpenObject) {
     setPage(0);
   };
 
-  const handleApplyFilter = () => {
+  const handleApplyFilter = (nextFilter?: string, nextOrderBy?: string) => {
     setPage(0);
-    setAppliedFilter(mongoFilter);
+    setIsFilterPaused(false);
+    const resolvedFilter = nextFilter !== undefined ? nextFilter : mongoFilter;
+    const resolvedSort = nextOrderBy !== undefined ? nextOrderBy : mongoSort;
+    setMongoFilter(resolvedFilter);
+    setAppliedFilter(resolvedFilter);
     setAppliedProject(mongoProject);
-    setAppliedSort(mongoSort);
+    setMongoSort(resolvedSort);
+    setAppliedSort(resolvedSort);
     setAppliedSkip(mongoSkip);
     setAppliedLimit(mongoLimit);
   };
 
   const handleClearFilter = () => {
     setPage(0);
+    setIsFilterPaused(false);
     setMongoFilter("");
     setAppliedFilter("");
     setMongoProject("");
@@ -407,6 +416,7 @@ export function useDocumentData(object: OpenObject) {
     mongoFilter, setMongoFilter, appliedFilter, setAppliedFilter,
     mongoProject, setMongoProject, mongoSort, setMongoSort,
     mongoSkip, setMongoSkip, mongoLimit, setMongoLimit,
+    isFilterPaused, setIsFilterPaused,
     setPage, setRefreshKey, selectedIds, setSelectedIds, onToggleSelect,
     allPageIds, isAllSelected,
     handleInsert, handleEdit, handleUpdateField, handleDelete, handleBulkDelete,

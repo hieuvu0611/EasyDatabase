@@ -19,6 +19,15 @@ import {
 } from "./filterHistoryStore";
 import { generateSqlFilterFromAi, fixFilterErrorWithAi } from "./aiFilterHelper";
 
+export interface MongoFilterOptions {
+  project: string;
+  onProjectChange: (project: string) => void;
+  skip: number;
+  onSkipChange: (skip: number) => void;
+  limit: number;
+  onLimitChange: (limit: number) => void;
+}
+
 interface GridFilterBarProps {
   connId: string;
   table: string;
@@ -28,6 +37,7 @@ interface GridFilterBarProps {
   orderBy?: string;
   isPaused: boolean;
   filterError?: string | null;
+  mongoOptions?: MongoFilterOptions;
   onApplyFilter: (filter: string, orderBy?: string) => void;
   onOrderByChange?: (orderBy: string) => void;
   onTogglePause: () => void;
@@ -43,6 +53,7 @@ export function GridFilterBar({
   orderBy = "",
   isPaused,
   filterError,
+  mongoOptions,
   onApplyFilter,
   onOrderByChange,
   onTogglePause,
@@ -281,7 +292,7 @@ export function GridFilterBar({
         handleApply(generated);
         setAiPrompt("");
         setShowAiPrompt(false);
-        toast("AI filter applied", "success");
+        toast(t("aiFilterApplied"), "success");
       }
     } catch (e) {
       toast(`${t("aiFilterError")}: ${e}`, "error");
@@ -304,10 +315,10 @@ export function GridFilterBar({
         setText(fixed);
         handleApply(fixed);
         setShowErrorTooltip(false);
-        toast("AI fixed query syntax", "success");
+        toast(t("aiFilterFixed"), "success");
       }
     } catch (e) {
-      toast(`AI fix failed: ${e}`, "error");
+      toast(`${t("aiFilterFixFailed")}: ${e}`, "error");
     } finally {
       setAiFixLoading(false);
     }
@@ -344,6 +355,12 @@ export function GridFilterBar({
     </div>
   );
 
+  const hasExtraOptions = Boolean(
+    orderByText ||
+      (mongoOptions &&
+        (mongoOptions.project.trim() || mongoOptions.skip > 0 || mongoOptions.limit > 0)),
+  );
+
   const trailing = (
     <>
       {isPaused && appliedFilter && <Badge tone="warning">{t("filterPausedBadge")}</Badge>}
@@ -373,7 +390,7 @@ export function GridFilterBar({
       <IconButton
         icon="sort"
         label={t("filterOptionsToggle")}
-        pressed={showOptions || Boolean(orderByText)}
+        pressed={showOptions || hasExtraOptions}
         onClick={() => setShowOptions(!showOptions)}
       />
       {appliedFilter && (
@@ -430,13 +447,37 @@ export function GridFilterBar({
       )}
 
       {showOptions && (
-        <div className="relative flex items-center gap-2">
-          <span className="text-xs font-medium text-muted shrink-0">{t("filterOrderByLabel")}</span>
+        <div className="relative flex flex-wrap items-center gap-2">
+          {mongoOptions && (
+            <>
+              <span className="text-xs font-medium text-muted shrink-0">
+                {t("filterMongoProjectLabel")}
+              </span>
+              <Input
+                size="sm"
+                mono
+                className="flex-1 min-w-[140px]"
+                value={mongoOptions.project}
+                autoComplete="off"
+                onChange={(e) => mongoOptions.onProjectChange(normalizeQuotes(e.target.value))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleApply(undefined, orderByText);
+                  }
+                }}
+                placeholder={t("filterMongoProjectPlaceholder")}
+              />
+            </>
+          )}
+          <span className="text-xs font-medium text-muted shrink-0">
+            {isMongo ? t("filterMongoSortLabel") : t("filterOrderByLabel")}
+          </span>
           <Input
             ref={orderInputRef}
             size="sm"
             mono
-            className="flex-1"
+            className="flex-1 min-w-[140px]"
             value={orderByText}
             autoComplete="off"
             onChange={(e) => {
@@ -481,15 +522,66 @@ export function GridFilterBar({
                 handleApply(undefined, orderByText);
               }
             }}
-            placeholder={t("filterOrderByPlaceholder")}
+            placeholder={
+              isMongo ? t("filterMongoSortPlaceholder") : t("filterOrderByPlaceholder")
+            }
           />
-          {orderByText && (
+          {mongoOptions && (
+            <>
+              <span className="text-xs font-medium text-muted shrink-0">
+                {t("filterMongoSkipLabel")}
+              </span>
+              <Input
+                size="sm"
+                mono
+                type="number"
+                className="w-20"
+                value={mongoOptions.skip > 0 ? String(mongoOptions.skip) : ""}
+                onChange={(e) =>
+                  mongoOptions.onSkipChange(Math.max(0, parseInt(e.target.value, 10) || 0))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleApply(undefined, orderByText);
+                  }
+                }}
+                placeholder="0"
+              />
+              <span className="text-xs font-medium text-muted shrink-0">
+                {t("filterMongoLimitLabel")}
+              </span>
+              <Input
+                size="sm"
+                mono
+                type="number"
+                className="w-20"
+                value={mongoOptions.limit > 0 ? String(mongoOptions.limit) : ""}
+                onChange={(e) =>
+                  mongoOptions.onLimitChange(Math.max(0, parseInt(e.target.value, 10) || 0))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleApply(undefined, orderByText);
+                  }
+                }}
+                placeholder={t("filterMongoLimitPlaceholder")}
+              />
+            </>
+          )}
+          {hasExtraOptions && (
             <Button
               size="sm"
               variant="borderless"
               onClick={() => {
                 setOrderByText("");
                 onOrderByChange?.("");
+                if (mongoOptions) {
+                  mongoOptions.onProjectChange("");
+                  mongoOptions.onSkipChange(0);
+                  mongoOptions.onLimitChange(0);
+                }
                 handleApply(undefined, "");
               }}
             >

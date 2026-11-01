@@ -122,3 +122,9 @@ export const getRefactorPreview = (
 export const executeRefactor = (connId: string, ddl: string, table: string, column: string | null, newName: string, namespace?: string) =>
   invoke<void>("execute_refactor", { connId, ddl, table, column, newName, ...(namespace ? { namespace } : {}) });
 
+export const clearTable = (connId: string, table: string, namespace?: string) =>
+  invoke<void>("clear_table", { connId, table, ...(namespace ? { namespace } : {}) });
+
+export const dropTable = (connId: string, table: string, namespace?: string) =>
+  invoke<void>("drop_table", { connId, table, ...(namespace ? { namespace } : {}) });
+

@@ -1,267 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::drivers::export_stream::SqlRenderer;
-use crate::drivers::sql_render::{MysqlRenderer, PgRenderer};
+pub use crate::drivers::sync_render::generate_schema_ddl;
 use crate::model::{
     ForeignKeyDiff, IndexDiff, IndexInfo, SchemaDiffResult, SchemaSyncOptions, TableDiff,
 };
 
-use super::schema::{normalize_fk_action, quote_redis_arg, sanitize_dtype};
-
-fn decode_redis_tagged(raw: &str, prefix: &str) -> Option<String> {
-    let rest = raw.strip_prefix(prefix)?;
-    serde_json::from_str::<String>(rest)
-        .ok()
-        .or_else(|| Some(rest.to_string()))
-}
-
-fn mongo_index_keys_json(cols_raw: &str) -> String {
-    let mut map = serde_json::Map::new();
-    for part in cols_raw.split(',') {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some((field, dir_raw)) = trimmed.split_once(':') {
-            let field_clean = field.trim().trim_matches('"').trim_matches('\'');
-            let dir_clean = dir_raw.trim();
-            if let Ok(num) = dir_clean.parse::<i32>() {
-                map.insert(field_clean.to_string(), serde_json::json!(num));
-            } else if dir_clean.eq_ignore_ascii_case("asc") {
-                map.insert(field_clean.to_string(), serde_json::json!(1));
-            } else if dir_clean.eq_ignore_ascii_case("desc") {
-                map.insert(field_clean.to_string(), serde_json::json!(-1));
-            } else {
-                map.insert(
-                    field_clean.to_string(),
-                    serde_json::json!(dir_clean.trim_matches('"').trim_matches('\'')),
-                );
-            }
-        } else {
-            let field_clean = trimmed.trim_matches('"').trim_matches('\'');
-            map.insert(field_clean.to_string(), serde_json::json!(1));
-        }
-    }
-    serde_json::Value::Object(map).to_string()
-}
-
-fn format_mongo_create_index(coll_json: &str, idx: &IndexDiff) -> Option<String> {
-    let new_idx = idx.new_index.as_ref()?;
-    let cols = new_idx.columns.trim();
-    if cols.is_empty() {
-        return None;
-    }
-    // Prefer the raw key document the driver captured; fall back to the display text.
-    let keys_json = new_idx
-        .definition
-        .as_deref()
-        .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
-        .filter(serde_json::Value::is_object)
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| mongo_index_keys_json(cols));
-    let opts_json = serde_json::json!({
-        "name": idx.name,
-        "unique": new_idx.is_unique,
-    })
-    .to_string();
-    Some(format!(
-        "db.getCollection({coll_json}).createIndex({keys_json}, {opts_json});\n"
-    ))
-}
-
-fn generate_mongo_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions) -> String {
-    let mut mql = String::new();
-    let selected_set: Option<HashSet<&str>> = options
-        .selected_tables
-        .as_ref()
-        .map(|list| list.iter().map(String::as_str).collect());
-
-    for tbl in &diff.tables {
-        if let Some(ref set) = selected_set {
-            if !set.contains(tbl.name.as_str()) {
-                continue;
-            }
-        }
-        let coll_json =
-            serde_json::to_string(&tbl.name).unwrap_or_else(|_| format!("\"{}\"", tbl.name));
-        match tbl.diff_type.as_str() {
-            "CREATE" => {
-                mql.push_str(&format!("db.createCollection({coll_json});\n"));
-                for idx in &tbl.index_diffs {
-                    if idx.diff_type == "ADD" {
-                        if let Some(stmt) = format_mongo_create_index(&coll_json, idx) {
-                            mql.push_str(&stmt);
-                        }
-                    }
-                }
-            }
-            "DROP" => {
-                if options.include_drops {
-                    mql.push_str(&format!("db.getCollection({coll_json}).drop();\n"));
-                }
-            }
-            "ALTER" => {
-                for col in &tbl.columns {
-                    if col.name == "_id" {
-                        continue;
-                    }
-                    let field_json = serde_json::to_string(&col.name)
-                        .unwrap_or_else(|_| format!("\"{}\"", col.name));
-                    match col.diff_type.as_str() {
-                        "ADD" => {
-                            mql.push_str(&format!(
-                                "db.getCollection({coll_json}).updateMany({{ {field_json}: {{ \"$exists\": false }} }}, {{ \"$set\": {{ {field_json}: null }} }});\n"
-                            ));
-                        }
-                        "DROP" if options.include_drops => {
-                            mql.push_str(&format!(
-                                "db.getCollection({coll_json}).updateMany({{}}, {{ \"$unset\": {{ {field_json}: \"\" }} }});\n"
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
-                for idx in &tbl.index_diffs {
-                    let idx_name_json = serde_json::to_string(&idx.name)
-                        .unwrap_or_else(|_| format!("\"{}\"", idx.name));
-                    match idx.diff_type.as_str() {
-                        "DROP" if options.include_drops => {
-                            mql.push_str(&format!(
-                                "db.getCollection({coll_json}).dropIndex({idx_name_json});\n"
-                            ));
-                        }
-                        "ALTER" if !options.include_drops => {
-                            mql.push_str(&format!(
-                                "// SKIPPED: index {idx_name_json} on {coll_json} differs (Include drops is off)\n"
-                            ));
-                        }
-                        "ALTER" => {
-                            mql.push_str(&format!(
-                                "db.getCollection({coll_json}).dropIndex({idx_name_json});\n"
-                            ));
-                            if let Some(stmt) = format_mongo_create_index(&coll_json, idx) {
-                                mql.push_str(&stmt);
-                            }
-                        }
-                        "ADD" => {
-                            if let Some(stmt) = format_mongo_create_index(&coll_json, idx) {
-                                mql.push_str(&stmt);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    mql
-}
-
-fn generate_redis_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions) -> String {
-    let mut script = String::new();
-    let selected_set: Option<HashSet<&str>> = options
-        .selected_tables
-        .as_ref()
-        .map(|list| list.iter().map(String::as_str).collect());
-
-    for tbl in &diff.tables {
-        if let Some(ref set) = selected_set {
-            if !set.contains(tbl.name.as_str()) {
-                continue;
-            }
-        }
-        let quoted_key = quote_redis_arg(&tbl.name);
-
-        match tbl.diff_type.as_str() {
-            "DROP" => {
-                if options.include_drops {
-                    script.push_str(&format!("DEL {quoted_key}\n"));
-                }
-            }
-            "CREATE" | "ALTER" => {
-                let pk_type_changed = tbl.diff_type == "ALTER"
-                    && tbl
-                        .columns
-                        .iter()
-                        .any(|c| c.is_pk && c.diff_type != "EQUAL");
-                if pk_type_changed && options.include_drops {
-                    script.push_str(&format!("DEL {quoted_key}\n"));
-                }
-
-                for col in &tbl.columns {
-                    match col.diff_type.as_str() {
-                        "ADD" | "ALTER" => {
-                            let Some(ref new_dt) = col.new_data_type else {
-                                continue;
-                            };
-                            if let Some(val) = decode_redis_tagged(new_dt, "string_val:") {
-                                script.push_str(&format!(
-                                    "SET {quoted_key} {}\n",
-                                    quote_redis_arg(&val)
-                                ));
-                            } else if let Some(val) = decode_redis_tagged(new_dt, "hash_field:") {
-                                script.push_str(&format!(
-                                    "HSET {quoted_key} {} {}\n",
-                                    quote_redis_arg(&col.name),
-                                    quote_redis_arg(&val)
-                                ));
-                            } else if new_dt == "set_member" {
-                                script.push_str(&format!(
-                                    "SADD {quoted_key} {}\n",
-                                    quote_redis_arg(&col.name)
-                                ));
-                            } else if let Some(score) = new_dt.strip_prefix("zset_score:") {
-                                script.push_str(&format!(
-                                    "ZADD {quoted_key} {} {}\n",
-                                    score,
-                                    quote_redis_arg(&col.name)
-                                ));
-                            } else if let Some(val) = decode_redis_tagged(new_dt, "list_item:") {
-                                if tbl.diff_type == "CREATE" || col.diff_type == "ADD" {
-                                    script.push_str(&format!(
-                                        "RPUSH {quoted_key} {}\n",
-                                        quote_redis_arg(&val)
-                                    ));
-                                } else {
-                                    script.push_str(&format!(
-                                        "LSET {quoted_key} {} {}\n",
-                                        col.name,
-                                        quote_redis_arg(&val)
-                                    ));
-                                }
-                            }
-                        }
-                        "DROP" if options.include_drops => {
-                            let Some(ref old_dt) = col.old_data_type else {
-                                continue;
-                            };
-                            if old_dt.starts_with("hash_field:") {
-                                script.push_str(&format!(
-                                    "HDEL {quoted_key} {}\n",
-                                    quote_redis_arg(&col.name)
-                                ));
-                            } else if old_dt == "set_member" {
-                                script.push_str(&format!(
-                                    "SREM {quoted_key} {}\n",
-                                    quote_redis_arg(&col.name)
-                                ));
-                            } else if old_dt.starts_with("zset_score:") {
-                                script.push_str(&format!(
-                                    "ZREM {quoted_key} {}\n",
-                                    quote_redis_arg(&col.name)
-                                ));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    script
-}
+use super::schema::{normalize_fk_action, sanitize_dtype};
 
 fn quote_column_csv(renderer: &dyn SqlRenderer, cols_csv: &str) -> String {
     cols_csv
@@ -435,20 +180,12 @@ fn order_drop_tables<'a>(drop_tables: &[&'a TableDiff]) -> Vec<&'a TableDiff> {
 }
 
 #[must_use]
-pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions) -> String {
-    match diff.target_engine.as_str() {
-        "mongodb" => return generate_mongo_schema_ddl(diff, options),
-        "redis" => return generate_redis_schema_ddl(diff, options),
-        _ => {}
-    }
-
+pub(crate) fn generate_sql_schema_ddl(
+    renderer: &dyn SqlRenderer,
+    diff: &SchemaDiffResult,
+    options: &SchemaSyncOptions,
+) -> String {
     let mut sql = String::new();
-    let is_mysql = diff.target_engine == "mysql";
-    let renderer: &dyn SqlRenderer = if is_mysql {
-        &MysqlRenderer
-    } else {
-        &PgRenderer
-    };
     let selected_set: Option<HashSet<&str>> = options
         .selected_tables
         .as_ref()
@@ -463,7 +200,6 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
             continue;
         }
         for fk in &tbl.fk_diffs {
-            // ALTER = drop + re-add, so it is only safe when drops are allowed.
             let should_drop =
                 options.include_drops && matches!(fk.diff_type.as_str(), "ALTER" | "DROP");
             if fk.diff_type == "ALTER" && !options.include_drops {
@@ -474,19 +210,7 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
                 ));
             }
             if should_drop {
-                if is_mysql {
-                    sql.push_str(&format!(
-                        "ALTER TABLE {} DROP FOREIGN KEY {};\n\n",
-                        renderer.quote_ident(&tbl.name),
-                        renderer.quote_ident(&fk.name)
-                    ));
-                } else {
-                    sql.push_str(&format!(
-                        "ALTER TABLE {} DROP CONSTRAINT {};\n\n",
-                        renderer.quote_ident(&tbl.name),
-                        renderer.quote_ident(&fk.name)
-                    ));
-                }
+                sql.push_str(&renderer.drop_foreign_key_sql(&tbl.name, &fk.name));
             }
         }
         for idx in &tbl.index_diffs {
@@ -499,7 +223,6 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
                 ));
                 continue;
             }
-            // ALTER = drop + re-create, so it is only safe when drops are allowed.
             let should_drop =
                 options.include_drops && matches!(idx.diff_type.as_str(), "ALTER" | "DROP");
             if idx.diff_type == "ALTER" && !options.include_drops {
@@ -510,18 +233,7 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
                 ));
             }
             if should_drop {
-                if is_mysql {
-                    sql.push_str(&format!(
-                        "DROP INDEX {} ON {};\n\n",
-                        renderer.quote_ident(&idx.name),
-                        renderer.quote_ident(&tbl.name)
-                    ));
-                } else {
-                    sql.push_str(&format!(
-                        "DROP INDEX IF EXISTS {};\n\n",
-                        renderer.quote_ident(&idx.name)
-                    ));
-                }
+                sql.push_str(&renderer.drop_index_sql(&tbl.name, &idx.name));
             }
         }
     }
@@ -609,43 +321,13 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
                                 _ => true,
                             };
                             let null_changed = col.old_nullable != col.new_nullable;
-
-                            if is_mysql {
-                                if type_changed || null_changed {
-                                    let null_str = if col.new_nullable.unwrap_or(true) {
-                                        "NULL"
-                                    } else {
-                                        "NOT NULL"
-                                    };
-                                    alter_cmds.push(format!(
-                                        "MODIFY COLUMN {} {} {}",
-                                        renderer.quote_ident(&col.name),
-                                        dtype,
-                                        null_str
-                                    ));
-                                }
-                            } else {
-                                if type_changed {
-                                    alter_cmds.push(format!(
-                                        "ALTER COLUMN {} TYPE {}",
-                                        renderer.quote_ident(&col.name),
-                                        dtype
-                                    ));
-                                }
-                                if null_changed {
-                                    if col.new_nullable.unwrap_or(true) {
-                                        alter_cmds.push(format!(
-                                            "ALTER COLUMN {} DROP NOT NULL",
-                                            renderer.quote_ident(&col.name)
-                                        ));
-                                    } else {
-                                        alter_cmds.push(format!(
-                                            "ALTER COLUMN {} SET NOT NULL",
-                                            renderer.quote_ident(&col.name)
-                                        ));
-                                    }
-                                }
-                            }
+                            alter_cmds.extend(renderer.alter_column_clauses(
+                                &col.name,
+                                &dtype,
+                                col.new_nullable.unwrap_or(true),
+                                type_changed,
+                                null_changed,
+                            ));
                         }
                         _ => {}
                     }
@@ -678,7 +360,6 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
         let ordered_drops = order_drop_tables(&pending_drops);
 
         for tbl in ordered_drops {
-            // Warn if any unselected table or remaining table still has an FK referencing `tbl.name`
             for other in &diff.tables {
                 if dropped_names.contains(other.name.as_str()) {
                     continue;
@@ -687,7 +368,6 @@ pub fn generate_schema_ddl(diff: &SchemaDiffResult, options: &SchemaSyncOptions)
                 for fk in &other.fk_diffs {
                     let refs_dropped = match fk.diff_type.as_str() {
                         "DROP" => {
-                            // If `other` is not selected or `include_drops` is false, this FK won't be dropped
                             (!other_selected || !options.include_drops)
                                 && fk.old_fk.as_ref().map(|f| f.referenced_table.as_str())
                                     == Some(tbl.name.as_str())

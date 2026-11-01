@@ -6,14 +6,20 @@ export interface EngineMeta {
   supportsSqlExport: boolean;
   /** Mock data can be generated (the backend can bulk-insert rows into a table/collection). */
   supportsMockData: boolean;
+  /** Connection root lists databases/schemas before tables/collections/keys. */
+  hasDatabaseLevel: boolean;
 }
 
 export const ENGINE_META: Record<DbType, EngineMeta> = {
-  postgres: { label: "PostgreSQL", supportsSqlExport: true, supportsMockData: true },
-  mysql: { label: "MySQL", supportsSqlExport: true, supportsMockData: true },
-  mongodb: { label: "MongoDB", supportsSqlExport: false, supportsMockData: true },
-  redis: { label: "Redis", supportsSqlExport: false, supportsMockData: false },
+  postgres: { label: "PostgreSQL", supportsSqlExport: true, supportsMockData: true, hasDatabaseLevel: true },
+  mysql: { label: "MySQL", supportsSqlExport: true, supportsMockData: true, hasDatabaseLevel: false },
+  mongodb: { label: "MongoDB", supportsSqlExport: false, supportsMockData: true, hasDatabaseLevel: true },
+  redis: { label: "Redis", supportsSqlExport: false, supportsMockData: false, hasDatabaseLevel: true },
 };
+
+/** Engines whose connection root lists databases/schemas before tables. */
+export const hasDatabaseLevel = (engine: string): boolean =>
+  Boolean(ENGINE_META[engine as DbType]?.hasDatabaseLevel);
 
 /** ds `Engine` id for a backend `DbType` (ds uses "mongo", backend "mongodb"). */
 export function toDsEngine(dbType: DbType): "postgres" | "mysql" | "mongo" | "redis" {

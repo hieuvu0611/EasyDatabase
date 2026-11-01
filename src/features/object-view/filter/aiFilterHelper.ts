@@ -1,5 +1,6 @@
 import { fixSqlError, generateFilters } from "../../sql-console/aiApi";
 import type { ColumnInfo } from "../../../shared/types";
+import { ejsonToMongoShell } from "../../../lib/mongoQueryParser";
 import { formatColumnForSql, sanitizeFilter } from "./filterUtils";
 
 interface AiFilterResultItem {
@@ -17,7 +18,7 @@ export async function generateRawFiltersFromAi(
 }
 
 /**
- * Generates an SQL WHERE filter expression from natural language via AI.
+ * Generates an SQL WHERE or MongoDB filter expression from natural language via AI.
  */
 export async function generateSqlFilterFromAi(
   prompt: string,
@@ -27,8 +28,18 @@ export async function generateSqlFilterFromAi(
   const columnsJson = JSON.stringify(
     columns.map((c) => ({ name: c.name, data_type: c.data_type || "text" }))
   );
+  const isMongo = engine === "mongodb";
 
-  const raw = await generateFilters(prompt.trim(), columnsJson, false);
+  const raw = await generateFilters(prompt.trim(), columnsJson, isMongo);
+
+  if (isMongo) {
+    try {
+      const parsed = JSON.parse(raw);
+      return ejsonToMongoShell(parsed);
+    } catch {
+      return raw.trim();
+    }
+  }
 
   try {
     const parsed = JSON.parse(raw);
