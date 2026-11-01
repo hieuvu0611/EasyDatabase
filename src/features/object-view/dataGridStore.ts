@@ -383,10 +383,8 @@ export function DataGridStoreProvider({ children, objectId }: { children: ReactN
 }
 
 export function useDataGridStore<T = DataGridState>(selector?: (state: DataGridState) => T): T {
-  const store = useContext(DataGridStoreContext);
-  if (!store) {
-    return useDataGridStoreGlobal(selector as any);
-  }
+  // Outside a provider fall back to the global store; one unconditional hook call keeps hook order stable.
+  const store = useContext(DataGridStoreContext) ?? useDataGridStoreGlobal;
   return useStore(store, selector ? selector : (s => s as any));
 }
 useDataGridStore.getState = useDataGridStoreGlobal.getState;

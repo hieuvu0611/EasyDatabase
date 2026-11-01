@@ -278,39 +278,6 @@ pub struct MockGenerationOptions {
     pub columns: Vec<MockColumnConfig>,
 }
 
-fn quote_table(db_type: &str, table: &str, namespace: Option<&str>) -> String {
-    match db_type {
-        "postgres" => {
-            if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
-                format!(
-                    "\"{}\".\"{}\"",
-                    ns.replace('"', "\"\""),
-                    table.trim_matches('"').replace('"', "\"\"")
-                )
-            } else if table.contains('.') {
-                let parts: Vec<&str> = table.split('.').collect();
-                parts
-                    .iter()
-                    .map(|p| format!("\"{}\"", p.replace('"', "\"\"")))
-                    .collect::<Vec<_>>()
-                    .join(".")
-            } else {
-                format!("\"{}\"", table.replace('"', "\"\""))
-            }
-        }
-        "mysql" => format!("`{}`", table.replace('`', "``")),
-        _ => table.to_string(),
-    }
-}
-
-fn quote_column(db_type: &str, col: &str) -> String {
-    match db_type {
-        "postgres" => format!("\"{}\"", col.replace('"', "\"\"")),
-        "mysql" => format!("`{}`", col.replace('`', "``")),
-        _ => col.to_string(),
-    }
-}
-
 // Generate single mock value based on generator type
 #[allow(clippy::too_many_arguments)]
 fn generate_value(
@@ -836,7 +803,8 @@ fn generate_mock_data_internal(
         }
 
         let driver = state.driver(&conn_id)?;
-        let db_type = state.db_type(&conn_id)?;
+        // Parent-key and max-PK lookups are SQL; engines without a renderer skip them.
+        let renderer = driver.sql_renderer();
         let ns = namespace.as_deref();
 
         // 1. Describe table
@@ -852,13 +820,16 @@ fn generate_mock_data_internal(
             let child_cols: Vec<String> = fk.columns.split(',').map(|s| s.trim().to_string()).collect();
             let parent_cols: Vec<String> = fk.referenced_columns.split(',').map(|s| s.trim().to_string()).collect();
 
+            let Some(renderer) = renderer.as_deref() else {
+                continue;
+            };
             if child_cols.is_empty() || parent_cols.is_empty() {
                 continue;
             }
 
             // Query parent values
-            let parent_cols_quoted: Vec<String> = parent_cols.iter().map(|c| quote_column(&db_type, c)).collect();
-            let parent_table_quoted = quote_table(&db_type, &fk.referenced_table, ns);
+            let parent_cols_quoted: Vec<String> = parent_cols.iter().map(|c| renderer.quote_ident(c)).collect();
+            let parent_table_quoted = renderer.qualified_table(ns, &fk.referenced_table);
             let select_sql = format!(
                 "SELECT DISTINCT {} FROM {} LIMIT 100",
                 parent_cols_quoted.join(", "),
@@ -926,9 +897,12 @@ fn generate_mock_data_internal(
         // Determine starting index for auto-increment keys
         let mut pkey_counters = HashMap::new();
         for col in &db_columns {
+            let Some(renderer) = renderer.as_deref() else {
+                break;
+            };
             if col.is_pk && (col.data_type.to_lowercase().contains("int") || col.data_type.to_lowercase().contains("serial")) {
-                let col_quoted = quote_column(&db_type, &col.name);
-                let table_quoted = quote_table(&db_type, &table, ns);
+                let col_quoted = renderer.quote_ident(&col.name);
+                let table_quoted = renderer.qualified_table(ns, &table);
                 let max_sql = format!(
                     "SELECT {} FROM {} ORDER BY {} DESC LIMIT 1",
                     col_quoted, table_quoted, col_quoted

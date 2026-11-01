@@ -28,6 +28,11 @@ pub type ChunkSender = mpsc::Sender<StreamChunk>;
 /// Engine-specific SQL literal rendering for the SQL export format.
 pub trait SqlRenderer: Send + Sync {
     fn quote_ident(&self, name: &str) -> String;
+    /// Table reference for this dialect. Engines whose namespace is a schema qualify with it;
+    /// the default quotes the bare name and relies on the connection's current namespace.
+    fn qualified_table(&self, _namespace: Option<&str>, table: &str) -> String {
+        self.quote_ident(table)
+    }
     /// Render one JSON cell as a SQL literal. Must be total (never panics).
     fn literal(&self, value: &Value) -> String;
 }

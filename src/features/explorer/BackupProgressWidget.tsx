@@ -15,7 +15,6 @@ const fileNameOf = (path?: string) => (path ? path.split(/[/\\]/).pop() || path 
 export function BackupProgressWidget() {
   const { t } = useTranslation();
   const jobs = useBackupStore((s) => s.jobs);
-  const runningJobs = jobs.filter((j) => j.status === "running");
 
   const [showManager, setShowManager] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -28,6 +27,7 @@ export function BackupProgressWidget() {
       return;
     }
 
+    const runningJobs = jobs.filter((j) => j.status === "running");
     // Prefer currently running job, otherwise the latest job
     const active = runningJobs[0] || jobs[0];
     setLatestJob(active);
@@ -43,7 +43,7 @@ export function BackupProgressWidget() {
         return () => clearTimeout(timer);
       }
     }
-  }, [jobs, runningJobs.length]);
+  }, [jobs]);
 
   if (!visible || !latestJob) return null;
 

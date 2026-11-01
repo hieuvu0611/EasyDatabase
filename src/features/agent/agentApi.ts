@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { describeSchema, listTables } from "../explorer/schemaApi";
+import { createSavedQuery } from "../saved-queries/savedQueriesApi";
 import { createEgressPolicy, currentEgressPolicy, findBlockedReference, isTableAllowed } from "../../lib/egressPolicy";
 import type {
   AgentChatRequest,
@@ -71,7 +72,7 @@ export async function saveAgentSqlSnippet(
   name: string,
   sql: string
 ): Promise<SavedQuery> {
-  const saved = await invoke<SavedQuery>("create_saved_query", { name, sql });
+  const saved = await createSavedQuery(name, sql);
   useSavedQueriesStore.getState().addQuery(saved);
   return saved;
 }

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import * as settingsApi from "../features/settings/settingsApi";
 import type { Settings } from "../stores/settingsStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useToast } from "../shared/ui/Toast";
@@ -25,7 +25,7 @@ export function changeAppZoom(action: "in" | "out" | "reset" | number): number {
   const next: Settings = { ...current, ui_zoom: nextZoom };
   store.setSettings(next);
   applyFontSettings(next);
-  void invoke<Settings>("save_settings", { settings: next }).catch(() => {
+  void settingsApi.saveSettings(next).catch(() => {
     // Keep in-memory zoom active even if backend persistence is unavailable in preview/tests
   });
   return nextZoom;
@@ -75,7 +75,7 @@ export function useSettings() {
 
   const loadSettings = async () => {
     try {
-      const s = await invoke<Settings>("load_settings");
+      const s = await settingsApi.loadSettings();
       store.setSettings(migrateFontFamilies(s));
       store.setLoaded();
     } catch (e) {
@@ -87,13 +87,13 @@ export function useSettings() {
   };
 
   const saveSettings = async (s: Settings) => {
-    const saved = await invoke<Settings>("save_settings", { settings: s });
+    const saved = await settingsApi.saveSettings(s);
     store.setSettings(saved);
     return saved;
   };
 
   const checkOllama = async (): Promise<boolean> => {
-    return invoke<boolean>("check_ollama");
+    return settingsApi.checkOllama();
   };
 
   return { loadSettings, saveSettings, checkOllama, settings: store.settings };

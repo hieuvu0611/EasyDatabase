@@ -20,7 +20,7 @@ export function IndexesShell({ object }: { object: OpenObject }) {
   useEffect(() => {
     setIdx(null);
     setError("");
-    ensureMongoDb(object)
+    ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database })
       .then(() => listIndexes(object.connId, object.table, object.database))
       .then(setIdx)
       .catch((e) => setError(String(e)));

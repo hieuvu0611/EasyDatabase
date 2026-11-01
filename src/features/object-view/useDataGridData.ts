@@ -163,7 +163,7 @@ export function useDataGridData(object: OpenObject) {
 
     const fetchMeta = async () => {
       try {
-        await ensureMongoDb(object);
+        await ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database });
         const [cols, fks, total] = await Promise.all([
           describeTable(object.connId, object.table, object.database),
           isMongo
@@ -210,7 +210,7 @@ export function useDataGridData(object: OpenObject) {
     };
 
     fetchMeta();
-  }, [isMongo, object.connId, object.table, object.engine, object.database, metadataKey]);
+  }, [isMongo, object.connId, object.table, object.engine, object.database, object.id, metadataKey, setRowCount]);
 
   // Row data — refetched when the page, page size, filter, or sorting changes.
   useEffect(() => {
@@ -235,7 +235,7 @@ export function useDataGridData(object: OpenObject) {
 
     const fetchPage = async () => {
       try {
-        await ensureMongoDb(object);
+        await ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database });
         if (isCancelled || seq !== fetchSeqRef.current) return;
 
         let query = "";
@@ -311,7 +311,7 @@ export function useDataGridData(object: OpenObject) {
     return () => {
       isCancelled = true;
     };
-  }, [object.connId, object.table, object.engine, object.database, page, pageSize, sortColumn, sortDirection, appliedFilter, customOrderBy, isFilterPaused, dataKey, setRowsOffset]);
+  }, [object.connId, object.table, object.engine, object.database, object.id, page, pageSize, sortColumn, sortDirection, appliedFilter, customOrderBy, isFilterPaused, dataKey, setRowsOffset]);
 
   const handleSortToggle = useCallback((column: string) => {
     setPage(0);

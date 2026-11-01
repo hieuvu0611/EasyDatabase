@@ -1,5 +1,10 @@
 import { useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import {
+  createSavedQuery,
+  deleteSavedQuery,
+  listSavedQueries,
+  updateSavedQuery,
+} from "../features/saved-queries/savedQueriesApi";
 import type { SavedQuery } from "../stores/savedQueriesStore";
 import { useSavedQueriesStore } from "../stores/savedQueriesStore";
 
@@ -12,7 +17,7 @@ export function useSavedQueries() {
 
   const load = useCallback(async () => {
     try {
-      const queriesList = await invoke<SavedQuery[]>("list_saved_queries");
+      const queriesList = await listSavedQueries();
       setQueries(queriesList);
     } catch (e) {
       console.error("Failed to load saved queries:", e);
@@ -20,18 +25,18 @@ export function useSavedQueries() {
   }, [setQueries]);
 
   const save = useCallback(async (name: string, sql: string): Promise<SavedQuery> => {
-    const q = await invoke<SavedQuery>("create_saved_query", { name, sql });
+    const q = await createSavedQuery(name, sql);
     addQuery(q);
     return q;
   }, [addQuery]);
 
   const remove = useCallback(async (id: string) => {
-    await invoke("delete_saved_query", { id });
+    await deleteSavedQuery(id);
     removeQuery(id);
   }, [removeQuery]);
 
   const update = useCallback(async (id: string, name: string, sql: string): Promise<SavedQuery> => {
-    const q = await invoke<SavedQuery>("update_saved_query", { id, name, sql });
+    const q = await updateSavedQuery(id, name, sql);
     updateQuery(q);
     return q;
   }, [updateQuery]);

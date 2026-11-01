@@ -32,10 +32,14 @@ export function AppShell() {
 
   useEffect(() => {
     loadSettings();
+    // Load once on mount: `loadSettings` is a new function every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     applyFontSettings(settings);
+    // applyFontSettings reads exactly these fields; other settings must not re-apply fonts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     settings.system_font_size,
     settings.table_font_size,

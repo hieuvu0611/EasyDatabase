@@ -93,6 +93,8 @@ export function MockDataModal({ connId, table, database, onClose, onSuccess }: P
       .finally(() => {
         setLoading(false);
       });
+    // `t` changes with the language; re-running would reset the user's generator settings.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connId, table, database]);
 
   const detectGeneratorType = (col: ColumnInfo): string => {
