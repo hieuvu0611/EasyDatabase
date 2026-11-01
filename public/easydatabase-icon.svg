@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="EasyDatabase ED icon">
-  <rect width="512" height="512" rx="112" fill="#192746"/>
-  <path d="M104 136h146v48h-96v48h78v48h-78v48h96v48H104V136Z" fill="#F5F8FF"/>
-  <path d="M154 232h78v48h-78z" fill="#69D6CC"/>
-  <path fill="#F5F8FF" fill-rule="evenodd" d="M274 136h55c77 0 124 45 124 120s-47 120-124 120h-55V136Zm50 48v144h5c47 0 72-25 72-72s-25-72-72-72h-5Z"/>
-</svg>

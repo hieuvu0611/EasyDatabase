@@ -36,7 +36,7 @@ export function Toolbar({
             onClick={onToggleExplorer}
           />
         ) : null}
-        <img src="/easydatabase-icon.svg" alt="" width={21} height={21} className="shrink-0" />
+        <img src="/easydatabase-logo.svg" alt="" width={21} height={21} className="shrink-0" />
         <span className="ed-t-headline ed-toolbar-brand-text">EasyDatabase</span>
       </DsToolbar.Group>
       <DsToolbar.Grow>
