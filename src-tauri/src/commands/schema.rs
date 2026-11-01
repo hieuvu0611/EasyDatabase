@@ -308,3 +308,39 @@ pub async fn execute_schema_script(
         .execute_schema_script_in(namespace.as_deref(), &sql)
         .await
 }
+
+#[tauri::command]
+pub async fn clear_table(
+    conn_id: String,
+    table: String,
+    namespace: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    if state.is_read_only(&conn_id) {
+        return Err(AppError::new(
+            "Database connection is in Read-Only mode. Clearing table data is blocked.",
+        ));
+    }
+    state
+        .driver(&conn_id)?
+        .clear_table_in(namespace.as_deref(), &table)
+        .await
+}
+
+#[tauri::command]
+pub async fn drop_table(
+    conn_id: String,
+    table: String,
+    namespace: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    if state.is_read_only(&conn_id) {
+        return Err(AppError::new(
+            "Database connection is in Read-Only mode. Dropping tables is blocked.",
+        ));
+    }
+    state
+        .driver(&conn_id)?
+        .drop_table_in(namespace.as_deref(), &table)
+        .await
+}

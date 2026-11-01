@@ -3,8 +3,8 @@ import { useConnectionStore } from "../connection/connectionStore";
 import { loadSavedConnections, connectConnection, disconnectConnection, deleteSavedConnection } from "../connection/connectionApi";
 import { MoveGroupModal, CreateGroupModal, RenameGroupModal } from "./GroupModals";
 import { useTranslation } from "../../hooks/useTranslation";
-import { ENGINE_META } from "../connection/engineMeta";
-import { listTableListing, listDatabases, runQuery } from "./schemaApi";
+import { ENGINE_META, hasDatabaseLevel } from "../connection/engineMeta";
+import { listTableListing, listDatabases, clearTable, dropTable } from "./schemaApi";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { tableObject, consoleObject, erObject, compareObject } from "../workspace/workspaceObjects";
 import { useToast } from "../../shared/ui/Toast";
@@ -20,7 +20,6 @@ import { ExplorerConnectionNode } from "./ExplorerConnectionNode";
 import { ExplorerEmptyState } from "./ExplorerEmptyState";
 import { CredentialMigrationAlert } from "./CredentialMigrationAlert";
 import { useExplorerGroups } from "./useExplorerGroups";
-import { buildClearQuery, buildDropQuery, hasDatabaseLevel } from "./explorerQueries";
 import type { ExplorerActions } from "./explorerTypes";
 import type { ConnectionConfig, TableInfo, TableListing, DbType } from "../../shared/types";
 
@@ -119,9 +118,9 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     }
   };
 
-  const runTableStatement = async (
+  const runTableAction = async (
     p: PendingTableAction,
-    buildQuery: (engine: string, table: string, db?: string) => string,
+    exec: (connId: string, table: string, namespace?: string) => Promise<void>,
     okKey: "exToastCleared" | "exToastDropped",
     failKey: "exToastClearFailed" | "exToastDropFailed",
     afterRun: () => void,
@@ -129,9 +128,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     try {
       const ns = hasDatabaseLevel(p.engine) && p.db ? p.db : undefined;
       setBusyId(`${p.connId}:${p.tableName}`);
-      await (ns
-        ? runQuery(p.connId, buildQuery(p.engine, p.tableName, p.db), ns)
-        : runQuery(p.connId, buildQuery(p.engine, p.tableName, p.db)));
+      await exec(p.connId, p.tableName, ns);
       toast(t(okKey).replace("{name}", p.tableName), "success");
       afterRun();
     } catch (e) {
@@ -148,12 +145,12 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
 
   const confirmTableAction = (p: PendingTableAction) => {
     if (p.type === "clear") {
-      void runTableStatement(p, buildClearQuery, "exToastCleared", "exToastClearFailed", () => {
+      void runTableAction(p, clearTable, "exToastCleared", "exToastClearFailed", () => {
         useWorkspaceStore.getState().bumpDataVersion(tableObject({ id: p.connId, db_type: p.engine as DbType }, p.tableName, p.db).id);
         if (p.engine === "redis") refreshAfterRemoval(p);
       });
     } else {
-      void runTableStatement(p, buildDropQuery, "exToastDropped", "exToastDropFailed", () => refreshAfterRemoval(p));
+      void runTableAction(p, dropTable, "exToastDropped", "exToastDropFailed", () => refreshAfterRemoval(p));
     }
     setPendingTableAction(null);
   };
@@ -333,9 +330,9 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
     refreshConn,
     refreshDb,
     toggleDb: (connId, db) => void toggleDb(connId, db),
-    openConsole: (conn, db) => openObject(consoleObject(conn, `Console: ${db ?? conn.name}`, db)),
-    openEr: (conn, db) => openObject(erObject(conn, `ER Diagram: ${db ?? conn.name}`, db, !db && conn.db_type === "mysql" ? conn.database : undefined)),
-    openCompare: (conn) => openObject(compareObject(conn, `Compare & Sync: ${conn.name}`)),
+    openConsole: (conn, db) => openObject(consoleObject(conn, `${t("consoleTabPrefix")}: ${db ?? conn.name}`, db)),
+    openEr: (conn, db) => openObject(erObject(conn, `${t("erDiagramTabPrefix")}: ${db ?? conn.name}`, db, !db && conn.db_type === "mysql" ? conn.database : undefined)),
+    openCompare: (conn) => openObject(compareObject(conn, `${t("compareSyncTabPrefix")}: ${conn.name}`)),
     openTable: (connId, engine, tableName, db) => {
       if (engine === "redis") void openNamespaced(connId, engine, db || "0", tableName);
       else if (engine === "mongodb" || (engine === "postgres" && db)) void openNamespaced(connId, engine, db || "default", tableName);
@@ -393,7 +390,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
   const firstActive = activeConnections[0];
   const openFirstConsole = () => {
     const conn = firstActive && savedConnections.find((c) => c.id === firstActive.id);
-    if (conn) openObject(consoleObject(conn, `Console: ${conn.name}`));
+    if (conn) openObject(consoleObject(conn, `${t("consoleTabPrefix")}: ${conn.name}`));
   };
 
   return (

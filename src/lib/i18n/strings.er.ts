@@ -14,6 +14,12 @@ export const erEn = {
   feUpToDateTitle: "Up to date",
   feCopyFailed: "Could not copy to the clipboard.",
   feConfirmTitle: "Apply migration to database",
+  tdColorBlue: "Blue",
+  tdColorEmerald: "Emerald",
+  tdColorPurple: "Purple",
+  tdColorOrange: "Orange",
+  tdColorRed: "Red",
+  tdColorSlate: "Slate",
 } as const;
 
 export const erVi = {
@@ -31,4 +37,10 @@ export const erVi = {
   feUpToDateTitle: "Đã đồng bộ",
   feCopyFailed: "Không thể sao chép vào clipboard.",
   feConfirmTitle: "Áp dụng migration vào cơ sở dữ liệu",
+  tdColorBlue: "Xanh dương",
+  tdColorEmerald: "Xanh ngọc",
+  tdColorPurple: "Tím",
+  tdColorOrange: "Cam",
+  tdColorRed: "Đỏ",
+  tdColorSlate: "Xám đá",
 } as const;

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert, Button, Checkbox, EmptyState, Pagination, Spinner } from "../../shared/ds";
 import type { OpenObject } from "../../stores/workspaceStore";
-import { FilterBar } from "../../components/FilterBar";
+import { GridFilterBar } from "./filter/GridFilterBar";
 import { useTranslation } from "../../hooks/useTranslation";
 import { useDocumentData } from "./useDocumentData";
 import { DocumentCard } from "./DocumentCard";
@@ -82,7 +82,30 @@ export function DocumentView({ object }: { object: OpenObject }) {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <ObjectViewToolbar object={object} onRefresh={() => d.setRefreshKey((k) => k + 1)} isRefreshing={d.loading}>
-        {isMongo ? null : (
+        {isMongo ? (
+          <GridFilterBar
+            connId={object.connId}
+            table={object.table}
+            engine={object.engine}
+            columns={d.columns}
+            appliedFilter={d.appliedFilter}
+            orderBy={d.mongoSort}
+            isPaused={d.isFilterPaused}
+            filterError={d.error}
+            mongoOptions={{
+              project: d.mongoProject,
+              onProjectChange: d.setMongoProject,
+              skip: d.mongoSkip,
+              onSkipChange: d.setMongoSkip,
+              limit: d.mongoLimit,
+              onLimitChange: d.setMongoLimit,
+            }}
+            onApplyFilter={(filter, orderBy) => d.handleApplyFilter(filter, orderBy)}
+            onOrderByChange={d.setMongoSort}
+            onTogglePause={() => d.setIsFilterPaused((prev) => !prev)}
+            onClearFilter={d.handleClearFilter}
+          />
+        ) : (
           <DocumentFilterField initialFilter={d.appliedFilter} onApply={(f) => { d.setAppliedFilter(f); d.setPage(0); }} />
         )}
         {result && result.rows.length > 0 ? (
@@ -98,35 +121,6 @@ export function DocumentView({ object }: { object: OpenObject }) {
           </Button>
         ) : null}
       </ObjectViewToolbar>
-      {isMongo ? (
-        <FilterBar
-          columns={d.columns.map((c) => c.name)}
-          columnMeta={d.columns.map((c) => ({ name: c.name, data_type: c.data_type }))}
-          tableName={object.table}
-          filters={[]}
-          onChange={() => {}}
-          onApply={d.handleApplyFilter}
-          onClear={d.handleClearFilter}
-          isMongo={true}
-          mongoFilter={d.mongoFilter}
-          onMongoFilterChange={d.setMongoFilter}
-          mongoProject={d.mongoProject}
-          onMongoProjectChange={d.setMongoProject}
-          mongoSort={d.mongoSort}
-          onMongoSortChange={d.setMongoSort}
-          mongoSkip={d.mongoSkip}
-          onMongoSkipChange={d.setMongoSkip}
-          mongoLimit={d.mongoLimit}
-          onMongoLimitChange={d.setMongoLimit}
-          hasActiveFilter={
-            (d.mongoFilter.trim() !== "" && d.mongoFilter.trim() !== "{}") ||
-            d.mongoProject.trim() !== "" ||
-            d.mongoSort.trim() !== "" ||
-            d.mongoSkip > 0 ||
-            d.mongoLimit > 0
-          }
-        />
-      ) : null}
 
       <div className="flex-1 overflow-auto p-3 min-h-0">{renderBody()}</div>
 

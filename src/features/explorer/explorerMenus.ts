@@ -2,7 +2,7 @@ import type { MenuEntry } from "../../shared/ds";
 import type { TranslationKey } from "../../lib/i18n/mapping";
 import type { ConnectionConfig } from "../../shared/types";
 import type { ExplorerActions } from "./explorerTypes";
-import { hasDatabaseLevel } from "./explorerQueries";
+import { hasDatabaseLevel } from "../connection/engineMeta";
 
 type T = (key: TranslationKey) => string;
 

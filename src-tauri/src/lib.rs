@@ -87,6 +87,8 @@ pub fn run() {
             commands::schema::get_refactor_preview,
             commands::schema::execute_refactor,
             commands::schema::execute_schema_script,
+            commands::schema::clear_table,
+            commands::schema::drop_table,
             commands::compare_sync::compare_db_schemas,
             commands::compare_sync::generate_schema_sync_script,
             commands::compare_sync::compare_db_table_data,

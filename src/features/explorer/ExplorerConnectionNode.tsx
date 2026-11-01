@@ -1,8 +1,7 @@
 import { useMemo } from "react";
 import { Alert, EngineBadge, EnvironmentBadge, ListRow, MenuButton, Spinner } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
-import { toDsEngine } from "../connection/engineMeta";
-import { hasDatabaseLevel } from "./explorerQueries";
+import { toDsEngine, hasDatabaseLevel } from "../connection/engineMeta";
 import { buildConnectionMenu, buildDatabaseMenu } from "./explorerMenus";
 import { ExplorerTableRow } from "./ExplorerTableRow";
 import type { ExplorerActions, ExplorerNodeState } from "./explorerTypes";

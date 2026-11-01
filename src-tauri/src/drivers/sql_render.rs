@@ -54,6 +54,43 @@ impl SqlRenderer for MysqlRenderer {
             format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
         })
     }
+
+    fn drop_foreign_key_sql(&self, table: &str, fk: &str) -> String {
+        format!(
+            "ALTER TABLE {} DROP FOREIGN KEY {};\n\n",
+            self.quote_ident(table),
+            self.quote_ident(fk)
+        )
+    }
+
+    fn drop_index_sql(&self, table: &str, index: &str) -> String {
+        format!(
+            "DROP INDEX {} ON {};\n\n",
+            self.quote_ident(index),
+            self.quote_ident(table)
+        )
+    }
+
+    fn alter_column_clauses(
+        &self,
+        col_name: &str,
+        dtype: &str,
+        new_nullable: bool,
+        type_changed: bool,
+        null_changed: bool,
+    ) -> Vec<String> {
+        if type_changed || null_changed {
+            let null_str = if new_nullable { "NULL" } else { "NOT NULL" };
+            vec![format!(
+                "MODIFY COLUMN {} {} {}",
+                self.quote_ident(col_name),
+                dtype,
+                null_str
+            )]
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(test)]
