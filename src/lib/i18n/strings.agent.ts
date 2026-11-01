@@ -80,6 +80,7 @@ export const agentEn = {
   aiNativeToolsDesc: "Send tool definitions through the provider API. Automatic only for the official OpenAI and Anthropic endpoints; turn on for other OpenAI-compatible servers that support tools.",
   agentToolModeText: "This model has no native tool calling, so the agent runs in limited mode and may mis-format tool calls.",
   agentRunBudgetExhausted: "The agent stopped after {n} steps without finishing. Send a message to let it continue.",
+  agentContinueBtn: "Continue",
   agentSnippetSaveFailed: "Could not save the snippet",
 } as const;
 
@@ -153,6 +154,7 @@ export const agentVi = {
   aiNativeToolsDesc: "Gửi định nghĩa công cụ qua API của nhà cung cấp. Tự động chỉ với endpoint chính thức của OpenAI và Anthropic; bật cho máy chủ tương thích OpenAI khác nếu có hỗ trợ tools.",
   agentToolModeText: "Model này không hỗ trợ gọi công cụ native nên agent chạy ở chế độ hạn chế và có thể gọi công cụ sai định dạng.",
   agentRunBudgetExhausted: "Agent đã dừng sau {n} bước mà chưa xong. Hãy gửi tin nhắn để agent làm tiếp.",
+  agentContinueBtn: "Tiếp tục",
   agentToolCancelBtn: "Hủy",
   agentStopBtn: "Dừng",
   agentAwaitingApprovalStatus: "Đang chờ bạn duyệt",

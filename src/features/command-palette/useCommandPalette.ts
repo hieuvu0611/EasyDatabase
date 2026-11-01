@@ -20,6 +20,13 @@ export function usePaletteHotkey(enabled: boolean): void {
     if (!enabled) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        if (
+          !usePaletteStore.getState().open &&
+          typeof document !== "undefined" &&
+          document.querySelector('[role="dialog"], [aria-modal="true"]') !== null
+        ) {
+          return;
+        }
         e.preventDefault();
         toggle();
       }

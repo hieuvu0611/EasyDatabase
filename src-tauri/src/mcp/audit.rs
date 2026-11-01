@@ -73,19 +73,47 @@ pub async fn read_recent(limit: usize) -> Result<Vec<AuditEntry>, AppError> {
     if !path.exists() {
         return Ok(vec![]);
     }
-    tokio::task::spawn_blocking(move || {
-        let content = fs::read_to_string(&path).map_err(|e| AppError::new(e.to_string()))?;
-        let all: Vec<AuditEntry> = content
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
-        let start = all.len().saturating_sub(limit);
-        // Reverse the slice so newest (last-written) entries come first
-        Ok(all[start..].iter().rev().cloned().collect())
-    })
-    .await
-    .map_err(|e| AppError::new(e.to_string()))?
+    tokio::task::spawn_blocking(move || read_recent_from_path(&path, limit))
+        .await
+        .map_err(|e| AppError::new(e.to_string()))?
+}
+
+fn read_recent_from_path(
+    path: &std::path::Path,
+    limit: usize,
+) -> Result<Vec<AuditEntry>, AppError> {
+    if limit == 0 || !path.exists() {
+        return Ok(vec![]);
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).map_err(|e| AppError::new(e.to_string()))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| AppError::new(e.to_string()))?
+        .len();
+    let window = ((limit as u64).saturating_mul(512)).max(256 * 1024);
+    let mut buf = Vec::new();
+    let drop_first_partial = if file_len > window {
+        file.seek(SeekFrom::End(-(window as i64)))
+            .map_err(|e| AppError::new(e.to_string()))?;
+        true
+    } else {
+        false
+    };
+    file.read_to_end(&mut buf)
+        .map_err(|e| AppError::new(e.to_string()))?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines = text.lines();
+    if drop_first_partial {
+        let _ = lines.next();
+    }
+    let all: Vec<AuditEntry> = lines
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let start = all.len().saturating_sub(limit);
+    // Reverse the slice so newest (last-written) entries come first
+    Ok(all[start..].iter().rev().cloned().collect())
 }
 
 /// Return all entries as a RFC 4180-compliant CSV string.
@@ -148,6 +176,9 @@ mod tests {
             );
         }
         assert!(append_to_path(&dir, &entry).is_err());
+        let recent = read_recent_from_path(&path, 1).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].sql, entry.sql);
         fs::remove_dir_all(dir).unwrap();
     }
 }

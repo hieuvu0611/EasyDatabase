@@ -45,7 +45,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
     threads, activeThreadId, selectedModelId, agentMode, sending, error,
     createThread, selectThread, deleteThread, clearActiveThread, setSelectedModelId, setAgentMode,
     attachedRuleIds, toggleAttachedRule, clearError, approveToolCall, rejectToolCall,
-    cancelRun: cancelRunAction,
+    cancelRun: cancelRunAction, continueRun: continueRunAction,
   } = useAgentStore();
 
   const [input, setInput] = useState("");
@@ -262,7 +262,18 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
         )}
         {!sending && activeThread?.run?.status === "budget_exhausted" && (
           <div data-testid="agent-run-budget-alert">
-            <Alert tone="warning">
+            <Alert
+              tone="warning"
+              actions={
+                <Button
+                  size="sm"
+                  data-testid="agent-continue-btn"
+                  onClick={() => activeThread && void continueRunAction(activeThread.id)}
+                >
+                  {t("agentContinueBtn")}
+                </Button>
+              }
+            >
               {t("agentRunBudgetExhausted").replace("{n}", String(MAX_TOOL_STEPS))}
             </Alert>
           </div>

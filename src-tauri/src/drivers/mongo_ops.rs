@@ -633,10 +633,14 @@ impl MongoDriver {
                     current_coll = Some(coll);
                 }
 
-                match parse_json_doc(&json_str) {
-                    Ok(doc) => {
-                        pending_docs.push(doc);
-                        pending_indices.push(i);
+                match parse_json_docs_array(&json_str) {
+                    Ok(docs) => {
+                        if docs.is_empty() {
+                            on_progress(i + 1);
+                        } else {
+                            pending_docs.extend(docs);
+                            pending_indices.push(i);
+                        }
                     }
                     Err(e) => {
                         let msg = format!("Error at statement {}/{}: {}", i + 1, total, e);

@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { buildActionTarget } from "./agentActionTarget";
 import { useAgentTraceStore } from "./agentTrace";
-import { cancelRun, driveRun, executeGuarded, normalizeInterruptedRuns, resumeRunIfReady } from "./agentRun";
+import { cancelRun, continueRun, driveRun, executeGuarded, normalizeInterruptedRuns, resumeRunIfReady } from "./agentRun";
 import type { AgentContextSnapshot } from "./agentContextStore";
 import type {
   AgentChatMessage,
@@ -74,6 +74,8 @@ interface AgentStoreState {
   ) => Promise<void>;
   /** Stop the run of a thread (see `cancelRun`). */
   cancelRun: (threadId: string) => void;
+  /** Resume a `budget_exhausted` run with a fresh step budget. */
+  continueRun: (threadId: string) => Promise<void>;
 }
 
 const SUPERSEDED_MESSAGE = "Superseded by a new user message; not executed.";
@@ -235,6 +237,13 @@ export const useAgentStore = create<AgentStoreState>()(
           targetThreadId = fresh.id;
         }
 
+        const target = buildActionTarget({ connId, dbType, database, schema });
+        const requestedMode = agentMode ?? get().agentMode;
+        const effectiveMode: AgentMode =
+          target?.environment === "production" && requestedMode === "full-auto"
+            ? "auto-safe"
+            : requestedMode;
+
         const run: AgentRunState = {
           status: "running",
           stepsUsed: 0,
@@ -245,8 +254,8 @@ export const useAgentStore = create<AgentStoreState>()(
             agentSystemPrompt: agentSystemPrompt ?? null,
             rulesContext: rulesContext ?? null,
             dbType: dbType ?? null,
-            mode: agentMode ?? get().agentMode,
-            target: buildActionTarget({ connId, dbType, database, schema }),
+            mode: effectiveMode,
+            target,
             sharedContext: (sharedContext ?? []).map((c) => ({
               title: c.title,
               objectId: c.objectId,
@@ -332,6 +341,7 @@ export const useAgentStore = create<AgentStoreState>()(
       },
 
       cancelRun: (threadId) => cancelRun({ get, set }, threadId),
+      continueRun: (threadId) => continueRun({ get, set }, threadId),
 
       rejectToolCall: async (threadId, messageId, toolCallId) => {
         // Only a call still waiting for approval can be rejected.

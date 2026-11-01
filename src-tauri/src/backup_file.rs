@@ -1,11 +1,34 @@
 //! Stage a backup beside its destination before publishing it.
 
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::backup_cancellation::BackupCancellation;
 use crate::drivers::Driver;
 use crate::error::AppError;
+
+pub(crate) fn validate_user_output_path(raw: &str) -> Result<PathBuf, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(AppError::new("Output path cannot be empty"));
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err(AppError::new("Output path must be an absolute path"));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(AppError::new(
+            "Output path must not contain '..' traversal segments",
+        ));
+    }
+    if path.file_name().is_none() {
+        return Err(AppError::new("Output path must include a file name"));
+    }
+    if path.is_dir() {
+        return Err(AppError::new("Output path points to an existing directory"));
+    }
+    Ok(path)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BackupOutcome {
@@ -387,5 +410,21 @@ mod tests {
             0
         );
         tokio::fs::remove_file(destination).await.unwrap();
+    }
+
+    #[test]
+    fn validate_user_output_path_rejects_relative_traversal_and_directories() {
+        assert!(validate_user_output_path("").is_err());
+        assert!(validate_user_output_path("relative/backup.sql").is_err());
+        assert!(validate_user_output_path("/tmp/../etc/passwd").is_err());
+        let dir = std::env::temp_dir().join(format!("ed-path-check-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(validate_user_output_path(&dir.to_string_lossy()).is_err());
+        let valid_file = dir.join("export.sql");
+        assert_eq!(
+            validate_user_output_path(&valid_file.to_string_lossy()).unwrap(),
+            valid_file
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

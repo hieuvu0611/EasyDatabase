@@ -173,6 +173,91 @@ async fn check_connection_management_permission() -> Result<(), String> {
     Ok(())
 }
 
+fn short_table_name(name: &str) -> String {
+    let lower = name.trim().to_ascii_lowercase();
+    lower
+        .rsplit('.')
+        .next()
+        .unwrap_or(&lower)
+        .trim_matches(|c| c == '"' || c == '`' || c == '\'' || c == '[' || c == ']')
+        .to_string()
+}
+
+pub(crate) fn is_table_blacklisted(blacklist: &[String], table_name: &str) -> bool {
+    let target = short_table_name(table_name);
+    !target.is_empty()
+        && blacklist
+            .iter()
+            .map(|b| short_table_name(b))
+            .any(|b| !b.is_empty() && b == target)
+}
+
+pub(crate) fn find_blacklisted_reference(blacklist: &[String], text: &str) -> Option<String> {
+    if blacklist.is_empty() {
+        return None;
+    }
+    let blocked: std::collections::HashSet<String> = blacklist
+        .iter()
+        .map(|b| short_table_name(b))
+        .filter(|b| !b.is_empty())
+        .collect();
+    if blocked.is_empty() {
+        return None;
+    }
+    for word in text
+        .to_ascii_lowercase()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+    {
+        if !word.is_empty() && blocked.contains(word) {
+            return Some(word.to_string());
+        }
+    }
+    None
+}
+
+pub(super) async fn load_table_blacklist() -> Vec<String> {
+    crate::commands::settings::load_settings_internal()
+        .await
+        .map(|s| s.ai.context_blacklist_tables)
+        .unwrap_or_default()
+}
+
+pub(super) async fn ensure_table_not_blacklisted(table: &str) -> Result<(), String> {
+    let blacklist = load_table_blacklist().await;
+    if is_table_blacklisted(&blacklist, table) {
+        return Err(format!(
+            "Access denied: Table '{table}' is hidden by EasyDatabase AI privacy settings (context_blacklist_tables)."
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn ensure_query_not_blacklisted(query: &str) -> Result<(), String> {
+    let blacklist = load_table_blacklist().await;
+    if let Some(table) = find_blacklisted_reference(&blacklist, query) {
+        return Err(format!(
+            "Access denied: Query references table '{table}' which is hidden by EasyDatabase AI privacy settings (context_blacklist_tables)."
+        ));
+    }
+    Ok(())
+}
+
+async fn ensure_args_not_blacklisted(args: &Value) -> Result<(), String> {
+    if let Some(table) = args.get("table").and_then(Value::as_str) {
+        ensure_table_not_blacklisted(table).await?;
+    }
+    if let Some(collection) = args.get("collection").and_then(Value::as_str) {
+        ensure_table_not_blacklisted(collection).await?;
+    }
+    if let Some(sql) = args.get("sql").and_then(Value::as_str) {
+        ensure_query_not_blacklisted(sql).await?;
+    }
+    if let Some(pipeline) = args.get("pipeline_json").and_then(Value::as_str) {
+        ensure_query_not_blacklisted(pipeline).await?;
+    }
+    Ok(())
+}
+
 // ── Tool dispatcher ───────────────────────────────────────────────────────────
 
 pub async fn call_tool(name: &str, mut args: Value, state: &AppState) -> Result<Value, String> {
@@ -192,6 +277,12 @@ pub async fn call_tool(name: &str, mut args: Value, state: &AppState) -> Result<
         .as_str()
         .ok_or("Missing conn_id")?
         .to_owned();
+    if let Err(error) = ensure_args_not_blacklisted(&args).await {
+        audit::append(&request_id, name, "denied")
+            .await
+            .map_err(|e| format!("MCP operation was denied; audit failed: {e}"))?;
+        return Ok(tool_error(&error));
+    }
     let permission = check_write_permission(state, &conn_id).await;
     let target = state.connection_target(&conn_id).map_err(|e| e.0);
     let decision = match (permission, target) {
@@ -541,11 +632,15 @@ async fn tool_list_tables(args: Value, state: &AppState) -> Result<String, Strin
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
+    let blacklist = load_table_blacklist().await;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let listing = driver
+    let mut listing = driver
         .list_table_listing_in(namespace.as_deref())
         .await
         .map_err(|e| e.0)?;
+    listing
+        .tables
+        .retain(|t| !is_table_blacklisted(&blacklist, &t.name));
     Ok(table_listing_json(&listing))
 }
 
@@ -570,6 +665,7 @@ async fn tool_describe_table(args: Value, state: &AppState) -> Result<String, St
     let table = args["table"].as_str().ok_or("Missing table")?;
     let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
+    ensure_table_not_blacklisted(table).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
 
     let columns = driver
@@ -595,11 +691,13 @@ async fn tool_describe_schema(args: Value, state: &AppState) -> Result<String, S
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
+    let blacklist = load_table_blacklist().await;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let schema = driver
+    let mut schema = driver
         .describe_schema_in(namespace.as_deref())
         .await
         .map_err(|e| e.0)?;
+    schema.retain(|t| !is_table_blacklisted(&blacklist, &t.table_name));
     Ok(serde_json::to_string_pretty(&schema).unwrap_or_default())
 }
 
@@ -608,6 +706,7 @@ async fn tool_list_indexes(args: Value, state: &AppState) -> Result<String, Stri
     let table = args["table"].as_str().ok_or("Missing table")?;
     let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
+    ensure_table_not_blacklisted(table).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
     let indexes = driver
         .list_indexes_in(namespace.as_deref(), table)
@@ -621,11 +720,14 @@ async fn tool_list_foreign_keys(args: Value, state: &AppState) -> Result<String,
     let table = args["table"].as_str().ok_or("Missing table")?;
     let namespace = extract_namespace(&args);
     check_schema_permission(conn_id).await?;
+    ensure_table_not_blacklisted(table).await?;
+    let blacklist = load_table_blacklist().await;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
-    let fks = driver
+    let mut fks = driver
         .list_foreign_keys_in(namespace.as_deref(), table)
         .await
         .map_err(|e| e.0)?;
+    fks.retain(|fk| !is_table_blacklisted(&blacklist, &fk.referenced_table));
     Ok(serde_json::to_string_pretty(&fks).unwrap_or_default())
 }
 
@@ -634,6 +736,7 @@ async fn tool_count_rows(args: Value, state: &AppState) -> Result<String, String
     let table = args["table"].as_str().ok_or("Missing table")?;
     let namespace = extract_namespace(&args);
     check_query_permission(conn_id).await?;
+    ensure_table_not_blacklisted(table).await?;
     let driver = state.driver(conn_id).map_err(|e| e.0)?;
     let count = driver
         .count_rows_in(namespace.as_deref(), table)

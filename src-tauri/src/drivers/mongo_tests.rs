@@ -20,6 +20,14 @@ fn test_parse_mongo_insert_statement() {
     assert_eq!(coll3, "audit.logs");
     assert_eq!(json_str3, "{ \"id\": 2 }");
 
+    let stmt4 =
+        "db.getCollection(\"audit.logs\").insertMany([{\"id\": 3}, {\"id\": 4}], {\"ordered\": false});";
+    let (coll4, json_str4) = parse_mongo_insert_statement(stmt4).unwrap();
+    assert_eq!(coll4, "audit.logs");
+    assert_eq!(json_str4, "[{\"id\": 3}, {\"id\": 4}]");
+    let parsed_docs = parse_json_docs_array(&json_str4).unwrap();
+    assert_eq!(parsed_docs.len(), 2);
+
     let non_insert = "db.users.find({})";
     assert!(parse_mongo_insert_statement(non_insert).is_none());
 }

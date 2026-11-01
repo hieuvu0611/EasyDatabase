@@ -69,8 +69,7 @@ impl MongoDriver {
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?
                 {
-                    let json = serde_json::to_string(&doc).unwrap_or_default();
-                    chunk_buf.push_str(&format!("db.{}.insert({});\n", coll, json));
+                    chunk_buf.push_str(&format_mongo_dump_insert(&coll, &doc));
                     docs_in_chunk += 1;
 
                     if docs_in_chunk >= 200 {
@@ -189,6 +188,23 @@ impl MongoDriver {
                     "inserted_id",
                     json!(res.inserted_id.to_string()),
                     Some(1),
+                ))
+            }
+            MqlOp::InsertMany {
+                collection,
+                documents,
+            } => {
+                let coll: mongodb::Collection<Document> =
+                    self.client.database(db).collection(&collection);
+                let res = coll
+                    .insert_many(documents)
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                let count = res.inserted_ids.len() as u64;
+                Ok(QueryResult::single(
+                    "inserted_count",
+                    json!(count),
+                    Some(count),
                 ))
             }
             MqlOp::UpdateOne {
