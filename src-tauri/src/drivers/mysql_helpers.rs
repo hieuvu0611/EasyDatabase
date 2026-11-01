@@ -407,10 +407,10 @@ mod tests {
 
     #[tokio::test]
     async fn mysql_driver_resolves_per_operation_namespace_and_active_database() {
-        let driver = MysqlDriver {
-            pool: sqlx::MySqlPool::connect_lazy("mysql://u@localhost/initial_db")
+        let driver = MysqlDriver::new(
+            sqlx::MySqlPool::connect_lazy("mysql://u@localhost/initial_db")
                 .expect("lazy mysql pool"),
-        };
+        );
         assert_eq!(driver.current_namespace().as_deref(), Some("initial_db"));
         assert!(driver.supports_mcp_write_approval());
         assert_eq!(
@@ -444,5 +444,14 @@ mod tests {
             driver.qualified_table_in("users", Some("pinned_db")),
             "`pinned_db`.`users`"
         );
+        drop(driver);
+
+        // Verify active database state is per-driver instance and never leaks after drop.
+        for _ in 0..64 {
+            let fresh = MysqlDriver::new(
+                sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db_b").expect("lazy mysql pool"),
+            );
+            assert_eq!(fresh.current_namespace().as_deref(), Some("db_b"));
+        }
     }
 }

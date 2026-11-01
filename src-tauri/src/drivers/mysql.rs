@@ -29,6 +29,17 @@ mod mysql_write;
 
 pub struct MysqlDriver {
     pub pool: sqlx::MySqlPool,
+    pub active_database: std::sync::RwLock<Option<String>>,
+}
+
+impl MysqlDriver {
+    #[must_use]
+    pub fn new(pool: sqlx::MySqlPool) -> Self {
+        Self {
+            pool,
+            active_database: std::sync::RwLock::new(None),
+        }
+    }
 }
 
 #[async_trait]

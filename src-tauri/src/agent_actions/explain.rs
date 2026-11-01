@@ -64,10 +64,10 @@ mod tests {
     }
 
     fn my() -> MysqlDriver {
-        MysqlDriver {
-            pool: sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db")
+        MysqlDriver::new(
+            sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db")
                 .unwrap_or_else(|e| panic!("lazy pool: {e}")),
-        }
+        )
     }
 
     #[tokio::test]

@@ -208,7 +208,7 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn Driver>, AppEr
                 }
             }
 
-            Ok(Arc::new(mysql::MysqlDriver { pool }))
+            Ok(Arc::new(mysql::MysqlDriver::new(pool)))
         }
         "mongodb" => {
             if config.connection_string.is_empty() {

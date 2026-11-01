@@ -1,9 +1,5 @@
 use super::*;
 
-static POOL_DATABASES: std::sync::LazyLock<
-    std::sync::RwLock<std::collections::HashMap<usize, String>>,
-> = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
-
 pub(crate) async fn select_schema_on_connection(
     conn: &mut sqlx::MySqlConnection,
     database: &str,
@@ -14,13 +10,14 @@ pub(crate) async fn select_schema_on_connection(
 }
 
 impl MysqlDriver {
-    fn pool_key(&self) -> usize {
-        std::sync::Arc::as_ptr(&self.pool.connect_options()) as usize
-    }
-
     pub(crate) fn set_active_database(&self, db: &str) {
-        if let Ok(mut map) = POOL_DATABASES.write() {
-            map.insert(self.pool_key(), db.trim().to_string());
+        if let Ok(mut guard) = self.active_database.write() {
+            let trimmed = db.trim();
+            *guard = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
         }
     }
 
@@ -29,9 +26,9 @@ impl MysqlDriver {
         if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
             return Some(ns.to_string());
         }
-        if let Ok(map) = POOL_DATABASES.read() {
-            if let Some(db) = map.get(&self.pool_key()).filter(|s| !s.is_empty()) {
-                return Some(db.clone());
+        if let Ok(guard) = self.active_database.read() {
+            if let Some(db) = guard.as_deref().filter(|s| !s.is_empty()) {
+                return Some(db.to_string());
             }
         }
         self.pool

@@ -124,7 +124,7 @@ async fn import_live_mysql() {
     .execute(&pool)
     .await
     .unwrap();
-    let driver: Arc<dyn Driver> = Arc::new(MysqlDriver { pool: pool.clone() });
+    let driver: Arc<dyn Driver> = Arc::new(MysqlDriver::new(pool.clone()));
     let columns = driver
         .describe_table_in(Some(&database), "items")
         .await

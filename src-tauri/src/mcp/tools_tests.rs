@@ -154,16 +154,16 @@ async fn all_write_capable_tools_are_subject_to_approval() {
 
 #[tokio::test]
 async fn mysql_writes_require_bound_database_and_pin_namespace() {
-    let unbound = crate::drivers::mysql::MysqlDriver {
-        pool: sqlx::MySqlPool::connect_lazy("mysql://u@localhost").unwrap(),
-    };
+    let unbound = crate::drivers::mysql::MysqlDriver::new(
+        sqlx::MySqlPool::connect_lazy("mysql://u@localhost").unwrap(),
+    );
     assert!(validate_approval_target(&unbound)
         .unwrap_err()
         .contains("cannot be bound safely"));
 
-    let bound = crate::drivers::mysql::MysqlDriver {
-        pool: sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db").unwrap(),
-    };
+    let bound = crate::drivers::mysql::MysqlDriver::new(
+        sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db").unwrap(),
+    );
     assert!(validate_approval_target(&bound).is_ok());
     assert_eq!(bound.current_namespace().as_deref(), Some("db"));
 }
@@ -238,6 +238,23 @@ fn tool_definitions_exposes_all_31_tools() {
     assert!(names.contains(&"list_checkpoints"));
     assert!(names.contains(&"list_saved_queries"));
     assert!(names.contains(&"compare_schemas"));
+
+    for tool_name in ["update_row", "delete_row"] {
+        let tool = arr
+            .iter()
+            .find(|t| t["name"].as_str() == Some(tool_name))
+            .expect("mutation tool schema");
+        let props = tool["inputSchema"]["properties"]
+            .as_object()
+            .expect("properties object");
+        assert!(props.contains_key("pk_columns"), "{tool_name} pk_columns");
+        assert!(props.contains_key("pk_values"), "{tool_name} pk_values");
+        let required = tool["inputSchema"]["required"]
+            .as_array()
+            .expect("required array");
+        assert!(!required.iter().any(|v| v.as_str() == Some("pk_column")));
+        assert!(!required.iter().any(|v| v.as_str() == Some("pk_value")));
+    }
 }
 
 #[tokio::test]
