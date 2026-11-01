@@ -1,21 +1,28 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useDataGridStore } from "./dataGridStore";
 import { useToast } from "../../shared/ui/Toast";
 import { useTranslation } from "../../hooks/useTranslation";
-import { cellByName, rowToObject, uniqueColumnKeys } from "../../shared/resultSet";
-import type { QueryResult, Row } from "../../shared/types";
+import { rowToObject, uniqueColumnKeys } from "../../shared/resultSet";
+import type { ColumnInfo, QueryResult, Row } from "../../shared/types";
+import { extractRowDeletionKey, getPrimaryKeyColumns } from "./rowIdentity";
 
 interface Params {
   result: QueryResult;
   allRows: Row[];
   primaryKey: string | null;
+  columns?: Iterable<ColumnInfo>;
   columnIndex: ReadonlyMap<string, number>;
 }
 
 /** Add / delete / copy row actions shared by the toolbar and the row context menu. */
-export function useGridRowActions({ result, allRows, primaryKey, columnIndex }: Params) {
+export function useGridRowActions({ result, allRows, primaryKey, columns, columnIndex }: Params) {
   const { toast } = useToast();
   const { t } = useTranslation();
+  const primaryKeys = useMemo(
+    () => getPrimaryKeyColumns(columns ?? [], primaryKey),
+    [columns, primaryKey],
+  );
+  const hasPk = primaryKeys.length > 0;
   const addStagedRow = useDataGridStore((s) => s.addStagedRow);
   const removeStagedRow = useDataGridStore((s) => s.removeStagedRow);
   const toggleStagedDeletion = useDataGridStore((s) => s.toggleStagedDeletion);
@@ -30,7 +37,7 @@ export function useGridRowActions({ result, allRows, primaryKey, columnIndex }: 
   const hasTarget = selectedRowIndices.size > 0 || selectedCell !== null;
   // A saved row can only be deleted through its primary key; staged inserts need none.
   const canDelete =
-    selectedRowIndices.size > 0 || (selectedCell !== null && (!!primaryKey || selectedCell.rowIndex >= rowsOffset));
+    selectedRowIndices.size > 0 || (selectedCell !== null && (hasPk || selectedCell.rowIndex >= rowsOffset));
   const deleteDisabledReason = canDelete
     ? undefined
     : selectedCell !== null
@@ -49,11 +56,11 @@ export function useGridRowActions({ result, allRows, primaryKey, columnIndex }: 
         }
         const row = result.rows[rowIndex];
         if (!row) return;
-        if (!primaryKey) {
+        if (!hasPk) {
           skippedNoPk = true;
           return;
         }
-        const pk = cellByName(row, columnIndex, primaryKey);
+        const pk = extractRowDeletionKey(row, columnIndex, primaryKeys);
         if (pk !== undefined) pkDeletions.push(pk);
       });
       stagedIndices.sort((a, b) => b - a).forEach((idx) => removeStagedRow(idx));
@@ -70,14 +77,14 @@ export function useGridRowActions({ result, allRows, primaryKey, columnIndex }: 
     }
     const row = result.rows[rowIndex];
     if (!row) return;
-    if (!primaryKey) {
+    if (!hasPk) {
       toast(t("gridDeleteNoPkToast"), "error");
       return;
     }
-    const pk = cellByName(row, columnIndex, primaryKey);
+    const pk = extractRowDeletionKey(row, columnIndex, primaryKeys);
     if (pk !== undefined) toggleStagedDeletion(pk);
   }, [
-    selectedRowIndices, selectedCell, rowsOffset, result.rows, primaryKey, columnIndex,
+    selectedRowIndices, selectedCell, rowsOffset, result.rows, hasPk, primaryKeys, columnIndex,
     removeStagedRow, addMultipleStagedDeletions, toggleStagedDeletion, clearRowSelection, toast, t,
   ]);
 

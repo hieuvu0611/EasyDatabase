@@ -17,7 +17,7 @@ async fn mysql_restore_honors_configured_query_timeout() {
     let pool = crate::db::connect_mysql(&url, 1, 5, Some(100))
         .await
         .unwrap();
-    let driver = MysqlDriver { pool };
+    let driver = MysqlDriver::new(pool);
     let error = driver
         .execute_script_in(
             None,
@@ -45,7 +45,7 @@ async fn mysql_restore_uses_requested_database_and_keeps_session_state() {
         .connect(&url)
         .await
         .unwrap();
-    let driver = MysqlDriver { pool: pool.clone() };
+    let driver = MysqlDriver::new(pool.clone());
     let database = format!("restore`{}", uuid::Uuid::new_v4().simple());
     let quoted = super::mysql::quote_ident(&database);
     sqlx::query(&format!("CREATE DATABASE {quoted}"))
@@ -82,7 +82,7 @@ async fn mysql_restore_uses_requested_database_and_keeps_session_state() {
 async fn mysql_restore_cancel_stops_after_completed_statement() {
     let url = std::env::var("RESTORE_TEST_MYSQL_URL").unwrap();
     let pool = sqlx::MySqlPool::connect(&url).await.unwrap();
-    let driver = MysqlDriver { pool: pool.clone() };
+    let driver = MysqlDriver::new(pool.clone());
     let name = format!("restore_cancel_{}", uuid::Uuid::new_v4().simple());
     let statements = vec![
         format!("CREATE TABLE `{name}` (id INT)"),

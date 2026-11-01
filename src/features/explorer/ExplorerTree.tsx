@@ -5,6 +5,7 @@ import { MoveGroupModal, CreateGroupModal, RenameGroupModal } from "./GroupModal
 import { useTranslation } from "../../hooks/useTranslation";
 import { ENGINE_META, hasDatabaseLevel } from "../connection/engineMeta";
 import { listTableListing, listDatabases, clearTable, dropTable } from "./schemaApi";
+import { useCatalogStore } from "../command-palette/catalogStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { tableObject, consoleObject, erObject, compareObject } from "../workspace/workspaceObjects";
 import { useToast } from "../../shared/ui/Toast";
@@ -139,6 +140,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
   };
 
   const refreshAfterRemoval = (p: PendingTableAction) => {
+    useCatalogStore.getState().evict(p.connId);
     if (p.db) refreshDb(p.connId, p.db);
     else void loadTablesForConn(p.connId, true);
   };

@@ -213,14 +213,16 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id":   { "type": "string", "description": "Connection ID" },
-                    "table":     { "type": "string", "description": "Target table name" },
-                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MongoDB)" },
-                    "pk_column": { "type": "string", "description": "Primary key column name" },
-                    "pk_value":  { "description": "Primary key value of the row to update" },
-                    "values":    { "type": "object", "description": "Key-value object of columns to update" }
+                    "conn_id":    { "type": "string", "description": "Connection ID" },
+                    "table":      { "type": "string", "description": "Target table name" },
+                    "namespace":  { "type": "string", "description": "Optional schema (PostgreSQL) or database (MySQL/MongoDB)" },
+                    "pk_column":  { "type": "string", "description": "Primary key column name (for single-column primary keys)" },
+                    "pk_value":   { "description": "Primary key value of the row to update (for single-column primary keys)" },
+                    "pk_columns": { "type": "array", "items": { "type": "string" }, "description": "Composite primary key column names in order (optional alternative to pk_column)" },
+                    "pk_values":  { "type": "array", "description": "Composite primary key values matching pk_columns (optional alternative to pk_value)" },
+                    "values":     { "type": "object", "description": "Key-value object of columns to update" }
                 },
-                "required": ["conn_id", "table", "pk_column", "pk_value", "values"]
+                "required": ["conn_id", "table", "values"]
             }
         },
         {
@@ -230,13 +232,15 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "conn_id":   { "type": "string", "description": "Connection ID" },
-                    "table":     { "type": "string", "description": "Target table name" },
-                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MongoDB)" },
-                    "pk_column": { "type": "string", "description": "Primary key column name" },
-                    "pk_value":  { "description": "Primary key value of the row to delete" }
+                    "conn_id":    { "type": "string", "description": "Connection ID" },
+                    "table":      { "type": "string", "description": "Target table name" },
+                    "namespace":  { "type": "string", "description": "Optional schema (PostgreSQL) or database (MySQL/MongoDB)" },
+                    "pk_column":  { "type": "string", "description": "Primary key column name (for single-column primary keys)" },
+                    "pk_value":   { "description": "Primary key value of the row to delete (for single-column primary keys)" },
+                    "pk_columns": { "type": "array", "items": { "type": "string" }, "description": "Composite primary key column names in order (optional alternative to pk_column)" },
+                    "pk_values":  { "type": "array", "description": "Composite primary key values matching pk_columns (optional alternative to pk_value)" }
                 },
-                "required": ["conn_id", "table", "pk_column", "pk_value"]
+                "required": ["conn_id", "table"]
             }
         },
         {
@@ -248,10 +252,10 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "conn_id":   { "type": "string", "description": "Connection ID" },
                     "table":     { "type": "string", "description": "Target table name" },
-                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MongoDB)" },
+                    "namespace": { "type": "string", "description": "Optional schema (PostgreSQL) or database (MySQL/MongoDB)" },
                     "inserts":   { "type": "array", "description": "Array of { table, values } objects" },
-                    "updates":   { "type": "array", "description": "Array of { table, pk_column, pk_value, values } objects" },
-                    "deletes":   { "type": "array", "description": "Array of { table, pk_column, pk_value } objects" }
+                    "updates":   { "type": "array", "description": "Array of { table, pk_column?, pk_value?, pk_columns?, pk_values?, values } objects" },
+                    "deletes":   { "type": "array", "description": "Array of { table, pk_column?, pk_value?, pk_columns?, pk_values? } objects" }
                 },
                 "required": ["conn_id", "table"]
             }

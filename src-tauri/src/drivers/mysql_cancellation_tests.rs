@@ -12,7 +12,7 @@ async fn stop_waits_for_active_statement_and_prevents_the_next_one() {
         .connect(&uri)
         .await
         .unwrap();
-    let driver = Arc::new(MysqlDriver { pool: pool.clone() });
+    let driver = Arc::new(MysqlDriver::new(pool.clone()));
     let table = format!("ed_cancel_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(&format!("CREATE TABLE `{table}` (id INT)"))
         .execute(&pool)
@@ -82,7 +82,7 @@ async fn stop_during_the_last_statement_reports_its_actual_success() {
         .connect(&uri)
         .await
         .unwrap();
-    let driver = Arc::new(MysqlDriver { pool: pool.clone() });
+    let driver = Arc::new(MysqlDriver::new(pool.clone()));
     let (sender, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
         driver
@@ -121,7 +121,7 @@ async fn stop_while_waiting_for_pool_never_runs_the_query() {
         .await
         .unwrap();
     let held = pool.acquire().await.unwrap();
-    let driver = MysqlDriver { pool };
+    let driver = MysqlDriver::new(pool);
     let (sender, receiver) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
         driver

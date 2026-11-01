@@ -559,6 +559,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
 
   const { cmBasicSetup, cmExtensions } = useConsoleEditorExtensions({
     isMongoConnection,
+    isMysqlConnection,
     schemaCache,
     editorWordWrap: settings.editor.word_wrap,
     editorAutoCloseBrackets: settings.editor.auto_close_brackets,

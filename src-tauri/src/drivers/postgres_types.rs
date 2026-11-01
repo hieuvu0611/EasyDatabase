@@ -123,7 +123,6 @@ pub(super) fn build_batch_update_sql(
     upd: &crate::model::UpdateRowInput,
     col_types: &HashMap<String, String>,
 ) -> String {
-    let pk_column_quoted = format!("\"{}\"", upd.pk_column.replace('"', "\"\""));
     let mut set_clauses = Vec::new();
     let mut param_index = 1;
     for col in upd.values.keys() {
@@ -142,15 +141,19 @@ pub(super) fn build_batch_update_sql(
     }
     let set_list = set_clauses.join(", ");
 
-    let pk_type = col_types
-        .get(&upd.pk_column)
-        .map(|s| s.as_str())
-        .unwrap_or("");
-    let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
-        format!("${}::uuid", param_index)
-    } else {
-        format!("${}", param_index)
-    };
+    let pk_pairs = upd.pk_pairs().unwrap_or_default();
+    let mut where_clauses = Vec::with_capacity(pk_pairs.len());
+    for (pk_col, _) in pk_pairs {
+        let pk_column_quoted = format!("\"{}\"", pk_col.replace('"', "\"\""));
+        let pk_type = col_types.get(pk_col).map(|s| s.as_str()).unwrap_or("");
+        let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
+            format!("${}::uuid", param_index)
+        } else {
+            format!("${}", param_index)
+        };
+        where_clauses.push(format!("{pk_column_quoted} = {pk_placeholder}"));
+        param_index += 1;
+    }
 
     let expected_cols: Vec<(&str, Option<&str>)> = upd
         .expected
@@ -158,12 +161,11 @@ pub(super) fn build_batch_update_sql(
         .map(|col| (col.as_str(), col_types.get(col).map(String::as_str)))
         .collect();
     format!(
-        "UPDATE {} SET {} WHERE {} = {}{}",
+        "UPDATE {} SET {} WHERE {}{}",
         table_quoted,
         set_list,
-        pk_column_quoted,
-        pk_placeholder,
-        expected_predicates(&expected_cols, param_index + 1)
+        where_clauses.join(" AND "),
+        expected_predicates(&expected_cols, param_index)
     )
 }
 

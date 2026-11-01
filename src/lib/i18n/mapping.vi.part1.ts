@@ -8,7 +8,7 @@ export const viPart1 = {
     mcpReject: "Từ chối",
     mcpApprovalLoadError: "Không thể tải yêu cầu xác nhận MCP",
     mcpApprovalResolveError: "Không thể xử lý yêu cầu xác nhận MCP",
-    mcpWriteApprovalNotice: "Yêu cầu ghi MCP cần được xác nhận trong cửa sổ chính. Chưa thể ghi MySQL cho đến khi database đích được ràng buộc an toàn. Mục nhật ký mới ghi thao tác và kết quả, không lưu SQL hoặc giá trị tham số; mục cũ có thể chứa SQL. Mọi tiến trình cục bộ đều có thể kết nối và yêu cầu đọc theo quyền đã cấp.",
+    mcpWriteApprovalNotice: "Yêu cầu ghi MCP cần được xác nhận trong cửa sổ chính và tự động gắn không gian tên đích trước khi thực thi. Nhật ký hệ thống chỉ ghi tên thao tác và kết quả, không lưu câu lệnh hay giá trị tham số; các bản ghi cũ được ẩn tự động. Mọi tiến trình cục bộ đều có thể kết nối và yêu cầu đọc theo quyền đã cấp.",
     // Settings Shell
     settingsTitle: "Cài đặt & Quản lý",
     generalSettingsTab: "Cài đặt chung",

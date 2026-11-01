@@ -19,6 +19,7 @@ interface DataGridCellProps {
   rowIndex: number;
   value: unknown;
   isPrimaryKey?: boolean;
+  canEdit?: boolean;
   isForeignKey?: boolean;
   foreignKeyOptions?: { value: string; label: string }[];
   dataType?: string;
@@ -37,6 +38,7 @@ export const DataGridCell = memo(function DataGridCell({
   rowIndex,
   value,
   isPrimaryKey = false,
+  canEdit = true,
   isForeignKey = false,
   foreignKeyOptions = [],
   dataType = "text",
@@ -255,12 +257,12 @@ export const DataGridCell = memo(function DataGridCell({
 
   const handleDoubleClick = useCallback(() => {
     clearBlurTimeout();
-    if (!isPrimaryKey) {
+    if (!isPrimaryKey && canEdit) {
       startEditing(rowIndex, column);
     } else {
       setShowExpandModal(true);
     }
-  }, [isPrimaryKey, rowIndex, column, startEditing, clearBlurTimeout]);
+  }, [isPrimaryKey, canEdit, rowIndex, column, startEditing, clearBlurTimeout]);
 
   const handleBlur = useCallback(() => {
     clearBlurTimeout();
@@ -434,7 +436,13 @@ export const DataGridCell = memo(function DataGridCell({
         onDoubleClick={handleDoubleClick}
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
-        title={isPrimaryKey ? t("cellPkReadonlyHint") : t("cellDoubleClickEdit")}
+        title={
+          isPrimaryKey
+            ? t("cellPkReadonlyHint")
+            : !canEdit
+            ? t("gridUpdateNoPk")
+            : t("cellDoubleClickEdit")
+        }
       >
         {renderDisplayValue()}
       </div>
@@ -444,7 +452,7 @@ export const DataGridCell = memo(function DataGridCell({
           value={currentValue}
           objectId={objectId}
           onClose={() => setShowExpandModal(false)}
-          onSave={isPrimaryKey ? undefined : commitValue}
+          onSave={isPrimaryKey || !canEdit ? undefined : commitValue}
         />
       )}
     </>

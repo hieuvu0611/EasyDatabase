@@ -25,14 +25,25 @@ impl SqlRenderer for PgRenderer {
     }
 
     fn qualified_table(&self, namespace: Option<&str>, table: &str) -> String {
+        let trimmed = table.trim();
         if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
-            return format!(
-                "{}.{}",
-                self.quote_ident(ns),
-                self.quote_ident(table.trim_matches('"'))
-            );
+            let quoted_prefix = format!("{}.", self.quote_ident(ns));
+            let rest = trimmed.strip_prefix(&quoted_prefix).unwrap_or(trimmed);
+            let clean = rest
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(rest)
+                .replace("\"\"", "\"");
+            return format!("{}.{}", self.quote_ident(ns), self.quote_ident(&clean));
         }
-        table
+        if let Some(inner) = trimmed
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .filter(|s| !s.contains("\".\""))
+        {
+            return self.quote_ident(&inner.replace("\"\"", "\""));
+        }
+        trimmed
             .split('.')
             .map(|part| self.quote_ident(part))
             .collect::<Vec<_>>()
@@ -128,9 +139,18 @@ mod tests {
             "\"sales\".\"orders\""
         );
         assert_eq!(
+            r.qualified_table(Some("sales"), "events.v2"),
+            "\"sales\".\"events.v2\""
+        );
+        assert_eq!(
+            r.qualified_table(Some("sales"), "\"sales\".\"events.v2\""),
+            "\"sales\".\"events.v2\""
+        );
+        assert_eq!(
             r.qualified_table(Some(" "), "public.orders"),
             "\"public\".\"orders\""
         );
+        assert_eq!(r.qualified_table(None, "\"events.v2\""), "\"events.v2\"");
         assert_eq!(r.qualified_table(None, "we\"ird"), "\"we\"\"ird\"");
     }
 

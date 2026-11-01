@@ -109,7 +109,7 @@ async fn mariadb_schema_script_live() {
         .connect(&url)
         .await
         .unwrap();
-    let driver = super::mysql::MysqlDriver { pool: pool.clone() };
+    let driver = super::mysql::MysqlDriver::new(pool.clone());
     driver
         .execute_schema_script_in(None, "CREATE TABLE review09_mariadb (id int); ALTER TABLE review09_mariadb ADD COLUMN name text;")
         .await
@@ -133,7 +133,7 @@ async fn mysql_schema_safety_live() {
         .connect(&url)
         .await
         .unwrap();
-    let driver = super::mysql::MysqlDriver { pool: pool.clone() };
+    let driver = super::mysql::MysqlDriver::new(pool.clone());
     driver
         .execute_schema_script_in(Some("review09"), "CREATE TABLE `a``b` (`old``name` int);")
         .await

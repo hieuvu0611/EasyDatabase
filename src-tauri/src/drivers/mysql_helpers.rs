@@ -1,12 +1,5 @@
 use super::*;
 
-pub(crate) async fn describe_table_on_connection(
-    conn: &mut sqlx::MySqlConnection,
-    table: &str,
-) -> Result<Vec<ColumnInfo>, AppError> {
-    describe_table_on_connection_in(conn, None, table).await
-}
-
 pub(crate) async fn describe_table_on_connection_in(
     conn: &mut sqlx::MySqlConnection,
     namespace: Option<&str>,
@@ -128,7 +121,7 @@ pub(crate) fn mysql_index_query(expr_sql: &str) -> String {
          FROM information_schema.STATISTICS s \
          JOIN information_schema.TABLES t \
            ON s.TABLE_SCHEMA = t.TABLE_SCHEMA AND s.TABLE_NAME = t.TABLE_NAME \
-         WHERE s.TABLE_SCHEMA = DATABASE() \
+         WHERE s.TABLE_SCHEMA = COALESCE(?, DATABASE()) \
            AND t.TABLE_TYPE = 'BASE TABLE' \
            AND s.INDEX_NAME <> 'PRIMARY' \
          GROUP BY s.TABLE_NAME, s.INDEX_NAME \
@@ -311,18 +304,6 @@ pub(crate) fn quote_ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
-pub(crate) fn quote_table_ref(table: &str) -> String {
-    if let Some((db, t)) = table.split_once('.') {
-        format!(
-            "{}.{}",
-            quote_ident(db.trim_matches('`')),
-            quote_ident(t.trim_matches('`'))
-        )
-    } else {
-        quote_ident(table.trim_matches('`'))
-    }
-}
-
 /// Convert a JSON value to a SQL literal string (for MySQL).
 pub(crate) fn json_to_sql_literal(value: &serde_json::Value) -> String {
     match value {
@@ -395,13 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn quote_table_ref_splits_schema_and_table() {
-        assert_eq!(quote_table_ref("users"), "`users`");
-        assert_eq!(quote_table_ref("mydb.users"), "`mydb`.`users`");
-        assert_eq!(quote_table_ref("`my`db`.`us`ers`"), "`my``db`.`us``ers`");
-    }
-
-    #[test]
     fn classify_mysql_type_recognizes_binary_and_blob_columns() {
         for ty in [
             "BINARY",
@@ -429,5 +403,55 @@ mod tests {
             bytes_to_json_value(vec![0xff, 0x00, 0xab]),
             Value::String("0xff00ab".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn mysql_driver_resolves_per_operation_namespace_and_active_database() {
+        let driver = MysqlDriver::new(
+            sqlx::MySqlPool::connect_lazy("mysql://u@localhost/initial_db")
+                .expect("lazy mysql pool"),
+        );
+        assert_eq!(driver.current_namespace().as_deref(), Some("initial_db"));
+        assert!(driver.supports_mcp_write_approval());
+        assert_eq!(
+            driver.qualified_table_in("users", None),
+            "`initial_db`.`users`"
+        );
+        assert_eq!(
+            driver.qualified_table_in("users", Some("sales")),
+            "`sales`.`users`"
+        );
+        assert_eq!(
+            driver.qualified_table_in("events.v2", Some("sales")),
+            "`sales`.`events.v2`"
+        );
+        assert_eq!(
+            driver.qualified_table_in("`sales`.`events.v2`", Some("sales")),
+            "`sales`.`events.v2`"
+        );
+        assert_eq!(
+            driver.qualified_table_in("audit.users", None),
+            "`audit`.`users`"
+        );
+
+        driver.set_active_database("switched_db");
+        assert_eq!(driver.current_namespace().as_deref(), Some("switched_db"));
+        assert_eq!(
+            driver.qualified_table_in("users", None),
+            "`switched_db`.`users`"
+        );
+        assert_eq!(
+            driver.qualified_table_in("users", Some("pinned_db")),
+            "`pinned_db`.`users`"
+        );
+        drop(driver);
+
+        // Verify active database state is per-driver instance and never leaks after drop.
+        for _ in 0..64 {
+            let fresh = MysqlDriver::new(
+                sqlx::MySqlPool::connect_lazy("mysql://u@localhost/db_b").expect("lazy mysql pool"),
+            );
+            assert_eq!(fresh.current_namespace().as_deref(), Some("db_b"));
+        }
     }
 }

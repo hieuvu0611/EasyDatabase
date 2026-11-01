@@ -284,13 +284,19 @@ pub struct InsertRowInput {
 }
 
 /// Input for updating a row
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, Default)]
 pub struct UpdateRowInput {
     pub table: String,
     #[serde(default)]
     pub namespace: Option<String>,
+    #[serde(default)]
     pub pk_column: String,
+    #[serde(default)]
     pub pk_value: serde_json::Value,
+    #[serde(default)]
+    pub pk_columns: Vec<String>,
+    #[serde(default)]
+    pub pk_values: Vec<serde_json::Value>,
     pub values: serde_json::Map<String, serde_json::Value>,
     /// Values the changed columns must still hold; when non-empty the update only matches the
     /// row if they do (NULL-safe), so a concurrent change is detected instead of overwritten.
@@ -299,13 +305,76 @@ pub struct UpdateRowInput {
 }
 
 /// Input for deleting a row
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, Default)]
 pub struct DeleteRowInput {
     pub table: String,
     #[serde(default)]
     pub namespace: Option<String>,
+    #[serde(default)]
     pub pk_column: String,
+    #[serde(default)]
     pub pk_value: serde_json::Value,
+    #[serde(default)]
+    pub pk_columns: Vec<String>,
+    #[serde(default)]
+    pub pk_values: Vec<serde_json::Value>,
+}
+
+fn resolve_pk_pairs<'a>(
+    pk_column: &'a str,
+    pk_value: &'a serde_json::Value,
+    pk_columns: &'a [String],
+    pk_values: &'a [serde_json::Value],
+) -> Result<Vec<(&'a str, &'a serde_json::Value)>, crate::error::AppError> {
+    if !pk_columns.is_empty() || !pk_values.is_empty() {
+        if pk_columns.is_empty() || pk_columns.len() != pk_values.len() {
+            return Err(crate::error::AppError::new(
+                "Primary key columns and values must be non-empty and have the same length.",
+            ));
+        }
+        return Ok(pk_columns
+            .iter()
+            .map(String::as_str)
+            .zip(pk_values.iter())
+            .collect());
+    }
+    if pk_column.trim().is_empty() {
+        return Err(crate::error::AppError::new(
+            "Primary key column cannot be empty.",
+        ));
+    }
+    Ok(vec![(pk_column, pk_value)])
+}
+
+impl UpdateRowInput {
+    pub fn pk_pairs(&self) -> Result<Vec<(&str, &serde_json::Value)>, crate::error::AppError> {
+        resolve_pk_pairs(
+            &self.pk_column,
+            &self.pk_value,
+            &self.pk_columns,
+            &self.pk_values,
+        )
+    }
+
+    #[must_use]
+    pub fn pk_display(&self) -> String {
+        if !self.pk_values.is_empty() {
+            serde_json::Value::Array(self.pk_values.clone()).to_string()
+        } else {
+            self.pk_value.to_string()
+        }
+    }
+}
+
+impl DeleteRowInput {
+    pub fn pk_pairs(&self) -> Result<Vec<(&str, &serde_json::Value)>, crate::error::AppError> {
+        resolve_pk_pairs(
+            &self.pk_column,
+            &self.pk_value,
+            &self.pk_columns,
+            &self.pk_values,
+        )
+    }
 }
 
 /// Result for execute operations (INSERT/UPDATE/DELETE/DDL)

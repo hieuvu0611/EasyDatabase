@@ -78,6 +78,16 @@ pub async fn read_recent(limit: usize) -> Result<Vec<AuditEntry>, AppError> {
         .map_err(|e| AppError::new(e.to_string()))?
 }
 
+fn sanitize_entry(mut entry: AuditEntry) -> AuditEntry {
+    if !entry.sql.starts_with("MCP ") {
+        entry.conn_id.clear();
+        entry.sql = "[redacted legacy entry]".to_string();
+    } else if !entry.conn_id.is_empty() {
+        entry.conn_id.clear();
+    }
+    entry
+}
+
 fn read_recent_from_path(
     path: &std::path::Path,
     limit: usize,
@@ -117,7 +127,8 @@ fn read_recent_from_path(
         }
         let all: Vec<AuditEntry> = lines
             .filter(|l| !l.trim().is_empty())
-            .filter_map(|l| serde_json::from_str(l).ok())
+            .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
+            .map(sanitize_entry)
             .collect();
         if all.len() >= limit || window >= file_len {
             let start = all.len().saturating_sub(limit);
@@ -130,14 +141,18 @@ fn read_recent_from_path(
 
 /// Return all entries as a RFC 4180-compliant CSV string.
 pub fn export_csv() -> Result<String, AppError> {
-    let path = audit_path()?;
+    export_csv_from_path(&audit_path()?)
+}
+
+fn export_csv_from_path(path: &std::path::Path) -> Result<String, AppError> {
     if !path.exists() {
         return Ok("timestamp,conn_id,sql\n".into());
     }
-    let content = fs::read_to_string(&path).map_err(|e| AppError::new(e.to_string()))?;
+    let content = fs::read_to_string(path).map_err(|e| AppError::new(e.to_string()))?;
     let mut out = "\"timestamp\",\"conn_id\",\"sql\"\n".to_string();
     for line in content.lines().filter(|l| !l.trim().is_empty()) {
-        if let Ok(e) = serde_json::from_str::<AuditEntry>(line) {
+        if let Ok(raw) = serde_json::from_str::<AuditEntry>(line) {
+            let e = sanitize_entry(raw);
             out.push_str(&csv_field(&e.timestamp));
             out.push(',');
             out.push_str(&csv_field(&e.conn_id));
@@ -204,16 +219,46 @@ mod tests {
         for i in 0..8 {
             let entry = AuditEntry {
                 timestamp: format!("2026-11-01T00:00:0{i}Z"),
-                conn_id: format!("conn-{i}"),
-                sql: format!("entry-{i} {padding}"),
+                conn_id: String::new(),
+                sql: format!("MCP run_query succeeded [id-{i}-{padding}]"),
             };
             append_to_path(&path, &entry).unwrap();
         }
         assert!(fs::metadata(&path).unwrap().len() > 128 * 1024);
         let recent = read_recent_from_path(&path, 5).unwrap();
         assert_eq!(recent.len(), 5);
-        assert_eq!(recent[0].conn_id, "conn-7");
-        assert_eq!(recent[4].conn_id, "conn-3");
+        assert_eq!(recent[0].timestamp, "2026-11-01T00:00:07Z");
+        assert_eq!(recent[4].timestamp, "2026-11-01T00:00:03Z");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_sql_entries_are_redacted_on_read_and_csv_export() {
+        let dir = std::env::temp_dir().join(format!(
+            "easydatabase-audit-redact-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("audit.jsonl");
+        let legacy = AuditEntry {
+            timestamp: "2026-10-01T00:00:00Z".into(),
+            conn_id: "prod-db".into(),
+            sql: "SELECT * FROM users WHERE secret = 'top-secret'".into(),
+        };
+        let modern = audit_entry("req-1", "update_row", "succeeded");
+        append_to_path(&path, &legacy).unwrap();
+        append_to_path(&path, &modern).unwrap();
+
+        let recent = read_recent_from_path(&path, 10).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].sql, modern.sql);
+        assert_eq!(recent[1].conn_id, "");
+        assert_eq!(recent[1].sql, "[redacted legacy entry]");
+
+        let csv = export_csv_from_path(&path).unwrap();
+        assert!(!csv.contains("top-secret"));
+        assert!(!csv.contains("prod-db"));
+        assert!(csv.contains("[redacted legacy entry]"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

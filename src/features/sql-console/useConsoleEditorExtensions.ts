@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, type MutableRefObject } from "react";
-import { sql, PostgreSQL } from "@codemirror/lang-sql";
+import { sql, PostgreSQL, MySQL } from "@codemirror/lang-sql";
 import { EditorView, keymap } from "@codemirror/view";
 import { bracketMatching } from "@codemirror/language";
 import { autocompletion } from "@codemirror/autocomplete";
@@ -88,6 +88,7 @@ export function useConsoleSchemaAndDbs(
 
 interface UseConsoleEditorExtensionsParams {
   isMongoConnection: boolean;
+  isMysqlConnection?: boolean;
   schemaCache: SchemaCache;
   editorWordWrap: boolean;
   editorAutoCloseBrackets: boolean;
@@ -103,6 +104,7 @@ interface UseConsoleEditorExtensionsParams {
 
 export function useConsoleEditorExtensions({
   isMongoConnection,
+  isMysqlConnection = false,
   schemaCache,
   editorWordWrap,
   editorAutoCloseBrackets,
@@ -178,6 +180,8 @@ export function useConsoleEditorExtensions({
     [activeTabIdRef, setHasQueryText, setTabs, suppressDocListenerRef, tabSyncTimerRef, tabsRef, viewRef],
   );
 
+  const sqlDialect = isMysqlConnection ? MySQL : PostgreSQL;
+
   const cmExtensions = useMemo(
     () => [
       docChangeExtension,
@@ -186,7 +190,7 @@ export function useConsoleEditorExtensions({
       isMongoConnection
         ? mqlLanguage
         : sql({
-            dialect: PostgreSQL,
+            dialect: sqlDialect,
             tables: schemaCache.tables.map((t) => ({
               label: t.name,
               columns:
@@ -199,7 +203,7 @@ export function useConsoleEditorExtensions({
         ? [autocompletion({ override: [mongoCompletionSource] })]
         : [
             autocompletion(),
-            PostgreSQL.language.data.of({ autocomplete: sqlCompletionSource }),
+            sqlDialect.language.data.of({ autocomplete: sqlCompletionSource }),
             linter(sqlLinter, { delay: 800 }),
           ]),
       keymap.of([
@@ -227,6 +231,7 @@ export function useConsoleEditorExtensions({
       mongoCompletionSource,
       schemaCache,
       sqlCompletionSource,
+      sqlDialect,
     ],
   );
 

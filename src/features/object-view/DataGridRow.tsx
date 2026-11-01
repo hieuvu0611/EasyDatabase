@@ -72,6 +72,8 @@ export const DataGridRow = memo(function DataGridRow({
 }: DataGridRowProps) {
   const { t } = useTranslation();
   const { pinnedCols, windowCols, columnsByName, columnIndex, primaryKey, stickyLeftOffsets, lastPinnedCol, columnColors, fkMap, fkOptions } = layout;
+  const hasTablePrimaryKey =
+    Boolean(primaryKey) || Array.from(columnsByName.values()).some((col) => col.is_pk);
 
   let rowClass = "border-b border-border/60 hover:bg-hover";
   if (isDeleted) {
@@ -113,7 +115,8 @@ export const DataGridRow = memo(function DataGridRow({
             column={c}
             rowIndex={i}
             value={cellByName(row, columnIndex, c)}
-            isPrimaryKey={c === primaryKey}
+            isPrimaryKey={!isNewRow && Boolean(columnsByName.get(c)?.is_pk || c === primaryKey)}
+            canEdit={isNewRow || hasTablePrimaryKey}
             isForeignKey={isForeignKey}
             foreignKeyOptions={isForeignKey ? fkOptions.get(c) ?? EMPTY_FK_OPTIONS : EMPTY_FK_OPTIONS}
             dataType={columnsByName.get(c)?.data_type ?? "text"}

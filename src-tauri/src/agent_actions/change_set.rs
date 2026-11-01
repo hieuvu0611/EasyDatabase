@@ -272,6 +272,7 @@ pub(crate) async fn apply(
             pk_value: diff.pk_value.clone(),
             values: diff.after.clone(),
             expected: diff.before.clone(),
+            ..Default::default()
         })
         .collect();
     let result = driver

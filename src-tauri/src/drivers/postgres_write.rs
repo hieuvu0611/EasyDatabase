@@ -67,15 +67,14 @@ impl PostgresDriver {
         &self,
         input: crate::model::UpdateRowInput,
     ) -> Result<QueryResult, AppError> {
+        let pk_pairs = input.pk_pairs()?;
         let (schema, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
-        crate::drivers::row_identity::validate_single_primary_key(
+        crate::drivers::row_identity::validate_primary_key_rows(
             &input.table,
             &columns,
-            [&input.pk_column],
+            [pk_pairs.iter().map(|(col, _)| *col)],
         )?;
-        let pk_column = &input.pk_column;
-        let pk_value = &input.pk_value;
         let values = &input.values;
 
         if values.is_empty() {
@@ -87,7 +86,6 @@ impl PostgresDriver {
             schema.replace('"', "\"\""),
             table_clean.replace('"', "\"\"")
         );
-        let pk_column_quoted = format!("\"{}\"", pk_column.replace('"', "\"\""));
 
         let col_types: HashMap<String, String> = columns
             .into_iter()
@@ -111,16 +109,24 @@ impl PostgresDriver {
         }
         let set_list = set_clauses.join(", ");
 
-        let pk_type = col_types.get(pk_column).map(|s| s.as_str()).unwrap_or("");
-        let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
-            format!("${}::uuid", param_index)
-        } else {
-            format!("${}", param_index)
-        };
+        let mut where_clauses = Vec::with_capacity(pk_pairs.len());
+        for (pk_col, _) in &pk_pairs {
+            let pk_column_quoted = format!("\"{}\"", pk_col.replace('"', "\"\""));
+            let pk_type = col_types.get(*pk_col).map(|s| s.as_str()).unwrap_or("");
+            let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
+                format!("${}::uuid", param_index)
+            } else {
+                format!("${}", param_index)
+            };
+            where_clauses.push(format!("{pk_column_quoted} = {pk_placeholder}"));
+            param_index += 1;
+        }
 
         let sql = format!(
-            "UPDATE {} SET {} WHERE {} = {}",
-            table_quoted, set_list, pk_column_quoted, pk_placeholder
+            "UPDATE {} SET {} WHERE {}",
+            table_quoted,
+            set_list,
+            where_clauses.join(" AND ")
         );
 
         let mut query = sqlx::query(&sql);
@@ -130,8 +136,10 @@ impl PostgresDriver {
                 query = bind_postgres_value_typed(query, val, col_type);
             }
         }
-        let pk_type_opt = col_types.get(pk_column).map(|s| s.as_str());
-        query = bind_postgres_value_typed(query, pk_value, pk_type_opt);
+        for (pk_col, pk_val) in &pk_pairs {
+            let pk_type_opt = col_types.get(*pk_col).map(|s| s.as_str());
+            query = bind_postgres_value_typed(query, pk_val, pk_type_opt);
+        }
 
         let result = query.execute(&self.pool).await?;
 
@@ -148,41 +156,47 @@ impl PostgresDriver {
         &self,
         input: crate::model::DeleteRowInput,
     ) -> Result<QueryResult, AppError> {
+        let pk_pairs = input.pk_pairs()?;
         let (schema, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
-        crate::drivers::row_identity::validate_single_primary_key(
+        crate::drivers::row_identity::validate_primary_key_rows(
             &input.table,
             &columns,
-            [&input.pk_column],
+            [pk_pairs.iter().map(|(col, _)| *col)],
         )?;
-        let pk_column = &input.pk_column;
-        let pk_value = &input.pk_value;
 
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),
             table_clean.replace('"', "\"\"")
         );
-        let pk_column_quoted = format!("\"{}\"", pk_column.replace('"', "\"\""));
 
         let col_types: HashMap<String, String> = columns
             .into_iter()
             .map(|col| (col.name, col.data_type.to_lowercase()))
             .collect();
-        let pk_type = col_types.get(pk_column).map(|s| s.as_str()).unwrap_or("");
-        let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
-            "$1::uuid"
-        } else {
-            "$1"
-        };
+        let mut where_clauses = Vec::with_capacity(pk_pairs.len());
+        for (idx, (pk_col, _)) in pk_pairs.iter().enumerate() {
+            let pk_column_quoted = format!("\"{}\"", pk_col.replace('"', "\"\""));
+            let pk_type = col_types.get(*pk_col).map(|s| s.as_str()).unwrap_or("");
+            let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
+                format!("${}::uuid", idx + 1)
+            } else {
+                format!("${}", idx + 1)
+            };
+            where_clauses.push(format!("{pk_column_quoted} = {pk_placeholder}"));
+        }
         let sql = format!(
-            "DELETE FROM {} WHERE {} = {}",
-            table_quoted, pk_column_quoted, pk_placeholder
+            "DELETE FROM {} WHERE {}",
+            table_quoted,
+            where_clauses.join(" AND ")
         );
 
-        let pk_type_opt = col_types.get(pk_column).map(|s| s.as_str());
         let mut query = sqlx::query(&sql);
-        query = bind_postgres_value_typed(query, pk_value, pk_type_opt);
+        for (pk_col, pk_val) in &pk_pairs {
+            let pk_type_opt = col_types.get(*pk_col).map(|s| s.as_str());
+            query = bind_postgres_value_typed(query, pk_val, pk_type_opt);
+        }
 
         let result = query.execute(&self.pool).await?;
 
@@ -203,14 +217,27 @@ impl PostgresDriver {
             self.resolve_batch_table(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
         if !input.updates.is_empty() || !input.deletes.is_empty() {
-            crate::drivers::row_identity::validate_single_primary_key(
+            let mut key_rows = Vec::with_capacity(input.updates.len() + input.deletes.len());
+            for upd in &input.updates {
+                key_rows.push(
+                    upd.pk_pairs()?
+                        .into_iter()
+                        .map(|(col, _)| col)
+                        .collect::<Vec<_>>(),
+                );
+            }
+            for del in &input.deletes {
+                key_rows.push(
+                    del.pk_pairs()?
+                        .into_iter()
+                        .map(|(col, _)| col)
+                        .collect::<Vec<_>>(),
+                );
+            }
+            crate::drivers::row_identity::validate_primary_key_rows(
                 &input.table,
                 &columns,
-                input
-                    .updates
-                    .iter()
-                    .map(|row| &row.pk_column)
-                    .chain(input.deletes.iter().map(|row| &row.pk_column)),
+                key_rows,
             )?;
         }
         let col_types: HashMap<String, String> = columns
@@ -230,6 +257,7 @@ impl PostgresDriver {
             if upd.values.is_empty() {
                 continue;
             }
+            let pk_pairs = upd.pk_pairs()?;
             let sql = build_batch_update_sql(&table_quoted, &upd, &col_types);
 
             let mut query = sqlx::query(&sql);
@@ -239,8 +267,10 @@ impl PostgresDriver {
                     query = bind_postgres_value_typed(query, val, col_type);
                 }
             }
-            let pk_type_opt = col_types.get(&upd.pk_column).map(|s| s.as_str());
-            query = bind_postgres_value_typed(query, &upd.pk_value, pk_type_opt);
+            for (pk_col, pk_val) in &pk_pairs {
+                let pk_type_opt = col_types.get(*pk_col).map(|s| s.as_str());
+                query = bind_postgres_value_typed(query, pk_val, pk_type_opt);
+            }
             for (col, val) in &upd.expected {
                 let col_type = col_types.get(col).map(|s| s.as_str());
                 query = bind_postgres_value_typed(query, val, col_type);
@@ -251,7 +281,7 @@ impl PostgresDriver {
                 // Dropping `tx` rolls the whole batch back.
                 return Err(AppError::new(format!(
                     "Row {} changed since the preview; no changes were applied.",
-                    upd.pk_value
+                    upd.pk_display()
                 )));
             }
             total_affected += r.rows_affected();
@@ -297,24 +327,29 @@ impl PostgresDriver {
         }
 
         for del in input.deletes {
-            let pk_column_quoted = format!("\"{}\"", del.pk_column.replace('"', "\"\""));
-            let pk_type = col_types
-                .get(&del.pk_column)
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
-                "$1::uuid"
-            } else {
-                "$1"
-            };
+            let pk_pairs = del.pk_pairs()?;
+            let mut where_clauses = Vec::with_capacity(pk_pairs.len());
+            for (idx, (pk_col, _)) in pk_pairs.iter().enumerate() {
+                let pk_column_quoted = format!("\"{}\"", pk_col.replace('"', "\"\""));
+                let pk_type = col_types.get(*pk_col).map(|s| s.as_str()).unwrap_or("");
+                let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
+                    format!("${}::uuid", idx + 1)
+                } else {
+                    format!("${}", idx + 1)
+                };
+                where_clauses.push(format!("{pk_column_quoted} = {pk_placeholder}"));
+            }
             let sql = format!(
-                "DELETE FROM {} WHERE {} = {}",
-                table_quoted, pk_column_quoted, pk_placeholder
+                "DELETE FROM {} WHERE {}",
+                table_quoted,
+                where_clauses.join(" AND ")
             );
 
-            let pk_type_opt = col_types.get(&del.pk_column).map(|s| s.as_str());
             let mut query = sqlx::query(&sql);
-            query = bind_postgres_value_typed(query, &del.pk_value, pk_type_opt);
+            for (pk_col, pk_val) in &pk_pairs {
+                let pk_type_opt = col_types.get(*pk_col).map(|s| s.as_str());
+                query = bind_postgres_value_typed(query, pk_val, pk_type_opt);
+            }
 
             let r = query.execute(&mut *tx).await?;
             total_affected += r.rows_affected();
