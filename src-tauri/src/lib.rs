@@ -134,6 +134,7 @@ pub fn run() {
             commands::audit::get_audit_log,
             commands::audit::export_audit_log,
             mcp::approval::list_mcp_approvals,
+            mcp::access_commands::get_mcp_connection_read_only,
             mcp::approval::resolve_mcp_approval,
             commands::backup_import::import_csv_data,
             commands::backup_import::import_json_data,

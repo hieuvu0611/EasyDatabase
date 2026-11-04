@@ -14,6 +14,47 @@ fn unrelated_settings_load_without_reading_ai_keychain() {
 }
 
 #[test]
+fn legacy_mcp_access_is_derived_without_rewriting_the_file() {
+    use crate::mcp::access::{AccessMode, Capability};
+    let dir = std::env::temp_dir().join(format!("ed-settings-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    let original = r#"{"mcp_read_only":false,"mcp_allow_mutation":true,"mcp_allow_raw_execute":true,"mcp_allow_connection_management":false}"#;
+    fs::write(&path, original).unwrap();
+    let settings = load_settings_unresolved_from(&path).unwrap();
+    assert!(settings.mcp_access_migration_notice);
+    let access = settings.mcp_access.unwrap();
+    assert_eq!(
+        access.resolve(Capability::InsertData, None, None).0,
+        AccessMode::Manual
+    );
+    assert_eq!(
+        access.resolve(Capability::RawWrite, None, None).0,
+        AccessMode::Manual
+    );
+    assert_eq!(
+        access.resolve(Capability::Connect, None, None).0,
+        AccessMode::Disabled
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn invalid_mcp_access_configuration_is_not_silently_reset() {
+    let dir = std::env::temp_dir().join(format!("ed-settings-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    fs::write(
+        &path,
+        r#"{"mcp_access":{"version":2,"global":{},"groups":{},"connections":{}}}"#,
+    )
+    .unwrap();
+    assert!(load_settings_unresolved_from(&path).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn selected_ai_key_does_not_read_unrelated_credentials() {
     let mut settings: Settings = serde_json::from_value(serde_json::json!({
         "mcp_read_only": true,

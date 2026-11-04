@@ -18,6 +18,12 @@ pub struct AuditEntry {
 }
 
 fn audit_path() -> Result<PathBuf, AppError> {
+    #[cfg(test)]
+    if let Some(dir) = std::env::var_os("TOOLSQL_TEST_CONFIG_DIR") {
+        let dir = PathBuf::from(dir);
+        fs::create_dir_all(&dir).map_err(|e| AppError::new(e.to_string()))?;
+        return Ok(dir.join("audit.jsonl"));
+    }
     let dir = dirs::config_dir()
         .ok_or_else(|| AppError::new("Cannot determine config directory"))?
         .join("easydatabase");

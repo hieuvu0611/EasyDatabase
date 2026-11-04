@@ -73,6 +73,14 @@ impl AppState {
         conns.get(conn_id).map(|h| h.read_only).unwrap_or(false)
     }
 
+    pub(crate) fn connection_read_only(&self, conn_id: &str) -> Result<Option<bool>, AppError> {
+        let connections = self
+            .connections
+            .lock()
+            .map_err(|_| AppError::new("Connections mutex poisoned"))?;
+        Ok(connections.get(conn_id).map(|handle| handle.read_only))
+    }
+
     #[allow(clippy::expect_used)] // mutex poisoning means a panic already happened
     pub fn db_type(&self, conn_id: &str) -> Result<String, AppError> {
         let conns = self.connections.lock().expect("mutex poisoned");
@@ -80,6 +88,27 @@ impl AppState {
             .get(conn_id)
             .map(|h| h.meta.db_type.clone())
             .ok_or_else(|| AppError::new("Connection not found"))
+    }
+
+    pub(crate) fn disconnect_if_driver(
+        &self,
+        conn_id: &str,
+        expected: &Arc<dyn Driver>,
+    ) -> Result<(), AppError> {
+        let mut connections = self
+            .connections
+            .lock()
+            .map_err(|_| AppError::new("Connections mutex poisoned"))?;
+        let current = connections
+            .get(conn_id)
+            .ok_or_else(|| AppError::new("Connection not found"))?;
+        if !Arc::ptr_eq(&current.driver, expected) {
+            return Err(AppError::new(
+                "Connection changed while awaiting MCP authorization",
+            ));
+        }
+        connections.remove(conn_id);
+        Ok(())
     }
 
     /// Register a running export and return its cancel flag; `None` if the id is taken.
@@ -217,6 +246,7 @@ impl AppState {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use std::time::Instant;
@@ -259,5 +289,47 @@ mod tests {
         let completed = state.register_transfer("finishing");
         assert!(completed.begin_publish());
         assert!(!state.cancel_transfer("finishing"));
+    }
+
+    #[tokio::test]
+    async fn mcp_connection_status_and_disconnect_are_bound_to_the_current_driver() {
+        use crate::drivers::postgres::PostgresDriver;
+        use std::{collections::HashMap, sync::RwLock};
+        let state = AppState::new();
+        let driver = || -> Arc<dyn Driver> {
+            Arc::new(PostgresDriver {
+                pool: sqlx::PgPool::connect_lazy("postgres://u@localhost/db").unwrap(),
+                schema: RwLock::new("public".into()),
+                type_cache: RwLock::new(HashMap::new()),
+            })
+        };
+        let original = driver();
+        let replacement = driver();
+        assert_eq!(state.connection_read_only("c").unwrap(), None);
+        state.connections.lock().unwrap().insert(
+            "c".into(),
+            ConnectionHandle {
+                meta: ConnectionMeta {
+                    id: "c".into(),
+                    name: "test".into(),
+                    db_type: "postgres".into(),
+                },
+                driver: original.clone(),
+                read_only: true,
+                ssh_tunnel: None,
+            },
+        );
+        assert_eq!(state.connection_read_only("c").unwrap(), Some(true));
+        state
+            .connections
+            .lock()
+            .unwrap()
+            .get_mut("c")
+            .unwrap()
+            .driver = replacement.clone();
+        assert!(state.disconnect_if_driver("c", &original).is_err());
+        assert_eq!(state.connection_read_only("c").unwrap(), Some(true));
+        state.disconnect_if_driver("c", &replacement).unwrap();
+        assert_eq!(state.connection_read_only("c").unwrap(), None);
     }
 }

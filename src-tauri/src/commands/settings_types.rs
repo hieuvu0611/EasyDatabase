@@ -354,6 +354,10 @@ pub struct Settings {
     pub mcp_allow_raw_execute: bool,
     #[serde(default = "default_true")]
     pub mcp_allow_connection_management: bool,
+    #[serde(default)]
+    pub(crate) mcp_access: Option<crate::mcp::access::AccessSettings>,
+    #[serde(default)]
+    pub mcp_access_migration_notice: bool,
 }
 
 pub(super) fn default_backend() -> String {
@@ -448,6 +452,8 @@ impl Default for Settings {
             mcp_allow_mutation: true,
             mcp_allow_raw_execute: false,
             mcp_allow_connection_management: true,
+            mcp_access: Some(crate::mcp::access::AccessSettings::new_install()),
+            mcp_access_migration_notice: false,
         }
     }
 }

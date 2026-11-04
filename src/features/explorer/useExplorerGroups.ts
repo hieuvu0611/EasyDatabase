@@ -6,6 +6,7 @@ import { saveSettings } from "./schemaApi";
 import { useTranslation } from "../../hooks/useTranslation";
 import { useToast } from "../../shared/ui/Toast";
 import type { ConnectionConfig } from "../../shared/types";
+import { finishMcpGroupDeletion, finishMcpGroupRename, stageMcpGroupDeletion, stageMcpGroupRename } from "./mcpGroupPermissions";
 
 export interface ConnectionGroup { name: string; connections: ConnectionConfig[] }
 
@@ -30,18 +31,17 @@ export function useExplorerGroups(savedConnections: ConnectionConfig[], filtered
     });
   }, []);
 
+  const persistSettings = useCallback(async (updated: Settings) => {
+    const saved = await saveSettings(updated);
+    useSettingsStore.getState().setSettings(saved);
+  }, []);
+
   const persistCustomGroups = useCallback(async (nextGroups: string[]) => {
     const { settings: current, loaded } = useSettingsStore.getState();
-    if (!loaded) return;
+    if (!loaded) throw new Error(t("mcpSettingsNotLoaded"));
     const updated: Settings = { ...current, custom_groups: nextGroups };
-    useSettingsStore.getState().setSettings(updated);
-    try {
-      const saved = await saveSettings(updated);
-      useSettingsStore.getState().setSettings(saved);
-    } catch (e) {
-      console.error("Failed to save custom groups", e);
-    }
-  }, []);
+    await persistSettings(updated);
+  }, [persistSettings, t]);
 
   // Auto-sync any groups from savedConnections into custom_groups so they are never lost
   useEffect(() => {
@@ -49,7 +49,8 @@ export function useExplorerGroups(savedConnections: ConnectionConfig[], filtered
     const currentCustom = useSettingsStore.getState().settings.custom_groups || [];
     const fromConns = savedConnections.map((c) => c.group?.trim()).filter((g): g is string => Boolean(g));
     const missing = fromConns.filter((g) => !currentCustom.includes(g));
-    if (missing.length > 0) void persistCustomGroups(Array.from(new Set([...currentCustom, ...missing])));
+    if (missing.length > 0) void persistCustomGroups(Array.from(new Set([...currentCustom, ...missing])))
+      .catch((error) => console.error("Failed to save custom groups", error));
   }, [settingsLoaded, savedConnections, persistCustomGroups]);
 
   const grouped = useMemo(() => {
@@ -104,7 +105,13 @@ export function useExplorerGroups(savedConnections: ConnectionConfig[], filtered
     const cleanGroup = groupName.trim();
     if (!cleanGroup) return;
     try {
-      const currentCustom = useSettingsStore.getState().settings.custom_groups || [];
+      const current = useSettingsStore.getState().settings;
+      const currentCustom = current.custom_groups || [];
+      const orphan = (Object.keys(current.mcp_access.groups).some((group) => group.toLowerCase() === cleanGroup.toLowerCase()) ||
+        current.mcp_allowed_groups.some((group) => group.toLowerCase() === cleanGroup.toLowerCase())) &&
+        !currentCustom.some((group) => group.toLowerCase() === cleanGroup.toLowerCase()) &&
+        !savedConnections.some((connection) => connection.group?.toLowerCase() === cleanGroup.toLowerCase());
+      if (orphan) throw new Error(t("mcpGroupOrphanConflict"));
       await persistCustomGroups(Array.from(new Set([...currentCustom, cleanGroup])));
       await withUpdatedConnections((c) => selectedConnIds.includes(c.id), cleanGroup);
       toast(t("groupCreated"), "success");
@@ -118,11 +125,21 @@ export function useExplorerGroups(savedConnections: ConnectionConfig[], filtered
     const cleanName = newName.trim();
     if (!cleanName || oldName === cleanName) { setRenameGroupTarget(null); return; }
     try {
-      const currentCustom = useSettingsStore.getState().settings.custom_groups || [];
-      const nextGroups = currentCustom.map((g) => (g === oldName ? cleanName : g));
-      if (!nextGroups.includes(cleanName)) nextGroups.push(cleanName);
-      await persistCustomGroups(nextGroups);
+      const current = useSettingsStore.getState().settings;
+      if (oldName.toLowerCase() !== cleanName.toLowerCase() &&
+          (current.custom_groups.some((group) => group.toLowerCase() === cleanName.toLowerCase()) ||
+           Object.keys(current.mcp_access.groups).some((group) => group.toLowerCase() === cleanName.toLowerCase()) ||
+           current.mcp_allowed_groups.some((group) => group.toLowerCase() === cleanName.toLowerCase()) ||
+           savedConnections.some((connection) => connection.group?.toLowerCase() === cleanName.toLowerCase()))) {
+        throw new Error(t("mcpGroupConflict"));
+      }
+      const staged = stageMcpGroupRename(current, oldName, cleanName);
+      await persistSettings(staged);
       await withUpdatedConnections((c) => c.group === oldName, cleanName);
+      const latest = useSettingsStore.getState().settings;
+      const nextGroups = latest.custom_groups.map((g) => (g === oldName ? cleanName : g));
+      if (!nextGroups.includes(cleanName)) nextGroups.push(cleanName);
+      await persistSettings({ ...finishMcpGroupRename(latest, oldName, cleanName), custom_groups: nextGroups });
       toast(t("groupRenamed"), "success");
       setRenameGroupTarget(null);
     } catch (e) {
@@ -133,9 +150,11 @@ export function useExplorerGroups(savedConnections: ConnectionConfig[], filtered
   const deleteGroup = async (groupName: string) => {
     setDeleteGroupTarget(null);
     try {
-      const currentCustom = useSettingsStore.getState().settings.custom_groups || [];
-      await persistCustomGroups(currentCustom.filter((g) => g !== groupName));
+      const current = useSettingsStore.getState().settings;
+      await persistSettings(stageMcpGroupDeletion(current, groupName, savedConnections));
       await withUpdatedConnections((c) => c.group === groupName, undefined);
+      const latest = useSettingsStore.getState().settings;
+      await persistSettings({ ...finishMcpGroupDeletion(latest, groupName), custom_groups: latest.custom_groups.filter((g) => g !== groupName) });
       toast(t("groupDeleted"), "success");
     } catch (e) {
       failed("exToastDeleteGroupFailed", e);

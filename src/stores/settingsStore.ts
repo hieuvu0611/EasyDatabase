@@ -94,6 +94,20 @@ export interface BackupConfig {
   s3: S3Config | null;
 }
 
+export type McpAccessMode = "disabled" | "manual" | "auto";
+export type McpCapability =
+  | "list_connections" | "connect" | "create_connection" | "disconnect"
+  | "read_schema" | "read_data" | "insert_data" | "update_data" | "delete_data"
+  | "batch_edit" | "raw_write" | "switch_database" | "create_checkpoint"
+  | "list_checkpoints" | "list_saved_queries";
+export type McpPermissions = Partial<Record<McpCapability, McpAccessMode>>;
+export interface McpAccessSettings {
+  version: 1;
+  global: McpPermissions;
+  groups: Record<string, McpPermissions>;
+  connections: Record<string, McpPermissions>;
+}
+
 export interface Settings {
   system_font_size: number;
   table_font_size?: number;
@@ -122,6 +136,8 @@ export interface Settings {
   mcp_allow_mutation: boolean;
   mcp_allow_raw_execute: boolean;
   mcp_allow_connection_management: boolean;
+  mcp_access: McpAccessSettings;
+  mcp_access_migration_notice: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -179,6 +195,13 @@ export const DEFAULT_SETTINGS: Settings = {
   mcp_allow_mutation: true,
   mcp_allow_raw_execute: false,
   mcp_allow_connection_management: true,
+  mcp_access: {
+    version: 1,
+    global: { list_connections: "auto", read_schema: "auto", read_data: "auto", list_checkpoints: "auto", list_saved_queries: "auto" },
+    groups: {},
+    connections: {},
+  },
+  mcp_access_migration_notice: false,
 };
 
 /** Well-known OpenAI-compatible provider presets */

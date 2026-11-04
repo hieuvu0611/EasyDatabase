@@ -50,6 +50,21 @@ impl Drop for PendingGuard<'_> {
 }
 
 impl Approvals {
+    #[cfg(test)]
+    #[allow(clippy::expect_used)]
+    pub(crate) fn test_pending_ids(&self) -> Vec<String> {
+        self.list()
+            .expect("approval list")
+            .into_iter()
+            .map(|request| request.id)
+            .collect()
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::expect_used)]
+    pub(crate) fn test_resolve(&self, id: &str, approved: bool) {
+        self.resolve(id, approved).expect("resolve approval");
+    }
     pub async fn request(
         &self,
         tool: &str,

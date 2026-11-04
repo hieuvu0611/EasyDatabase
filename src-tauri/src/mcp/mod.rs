@@ -11,6 +11,9 @@
 //! 2. Raw TCP line-based JSON-RPC (Netcat, direct sockets):
 //!    - Line-delimited JSON-RPC 2.0 requests
 
+pub(crate) mod access;
+pub(crate) mod access_commands;
+mod access_runtime;
 pub(crate) mod approval;
 pub mod audit;
 pub(crate) mod tools;

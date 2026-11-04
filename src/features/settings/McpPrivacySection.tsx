@@ -15,6 +15,7 @@ import {
 } from "../../shared/ds";
 import { SettingsGroup, SettingsPage } from "./SettingsSection";
 import { McpAccessControl } from "./McpAccessControl";
+import { McpPermissions } from "./McpPermissions";
 
 interface McpPrivacySectionProps {
   draft: Settings;
@@ -105,51 +106,7 @@ export function McpPrivacySection({ draft, setDraft, set, setAi }: McpPrivacySec
       </Card>
 
       <SettingsGroup title={t("mcpCapabilitiesSection")}>
-        <p className="ed-t-body" style={{ margin: 0, color: "var(--text-secondary)" }}>
-          {t("mcpCapabilitiesDesc")}
-        </p>
-        <Card title={t("mcpReadPermissions")}>
-          <div className="flex flex-col gap-3">
-            <Switch
-              label={t("mcpAllowQueryLabel")}
-              description={t("mcpAllowQueryDesc")}
-              checked={draft.mcp_allow_query}
-              onChange={(v) => set("mcp_allow_query", v)}
-            />
-            <Switch
-              label={t("mcpAllowSchemaLabel")}
-              description={t("mcpAllowSchemaDesc")}
-              checked={draft.mcp_allow_schema}
-              onChange={(v) => set("mcp_allow_schema", v)}
-            />
-          </div>
-        </Card>
-        <Card title={t("mcpWritePermissions")}>
-          <div className="flex flex-col gap-3">
-            <Alert tone="info" compact>{t("mcpWriteApprovalNotice")}</Alert>
-            <Switch
-              label={t("mcpAllowMutationLabel")}
-              description={t("mcpAllowMutationDesc")}
-              disabled={readOnly}
-              checked={!readOnly && draft.mcp_allow_mutation}
-              onChange={(v) => set("mcp_allow_mutation", v)}
-            />
-            <Switch
-              label={t("mcpAllowRawExecuteLabel")}
-              description={t("mcpAllowRawExecuteDesc")}
-              disabled={readOnly}
-              checked={!readOnly && draft.mcp_allow_raw_execute}
-              onChange={(v) => set("mcp_allow_raw_execute", v)}
-            />
-            <Switch
-              label={t("mcpAllowConnMgmtLabel")}
-              description={t("mcpAllowConnMgmtDesc")}
-              disabled={readOnly}
-              checked={!readOnly && draft.mcp_allow_connection_management}
-              onChange={(v) => set("mcp_allow_connection_management", v)}
-            />
-          </div>
-        </Card>
+        <McpPermissions draft={draft} setDraft={setDraft} />
       </SettingsGroup>
 
       <SettingsGroup title={t("mcpConfigSnippetLabel")}>

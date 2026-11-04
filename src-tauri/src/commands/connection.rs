@@ -435,6 +435,68 @@ pub async fn load_saved_connections() -> Result<Vec<ConnectionConfig>, AppError>
     Ok(result.connections)
 }
 
+/// Internal snapshot includes credential references so a pending MCP approval
+/// cannot silently switch to a different saved URI or credential reference.
+pub(crate) fn saved_connection_identity(id: &str) -> Result<Option<serde_json::Value>, AppError> {
+    let _guard = crate::credentials::lock_config()?;
+    let connections = load_connection_file(&config_path()?)?;
+    connections
+        .into_iter()
+        .find(|connection| connection.id == id)
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| AppError::new(error.to_string()))
+}
+
+fn resolve_snapshot_secret(account: &str, value: &str) -> Result<String, AppError> {
+    if crate::credentials::is_reference(value) {
+        return crate::credentials::read(value);
+    }
+    if value == "KEYCHAIN_STORED" {
+        let read = |name: &str| {
+            keyring::Entry::new("easydatabase", name).and_then(|entry| entry.get_password())
+        };
+        let result = match read(account) {
+            Err(keyring::Error::NoEntry) if account.ends_with(":ssh_key_passphrase") => {
+                read(&account.replace(":ssh_key_passphrase", ":ssh_passphrase"))
+            }
+            other => other,
+        };
+        return result.map_err(|_| {
+            AppError::new("Cannot read saved connection credential from the system keychain")
+        });
+    }
+    decode_connection_secret(value)
+}
+
+/// Resolve the exact credential references captured in an MCP request, without
+/// re-reading a potentially changed saved connection after authorization.
+pub(crate) fn resolve_mcp_connection_snapshot(
+    identity: serde_json::Value,
+) -> Result<ConnectionConfig, AppError> {
+    let mut config: ConnectionConfig =
+        serde_json::from_value(identity).map_err(|error| AppError::new(error.to_string()))?;
+    config.password = resolve_snapshot_secret(&config.id, &config.password)?;
+    if drivers::uses_connection_string(&config.db_type) {
+        config.connection_string = resolve_snapshot_secret(
+            &format!("{}:connection_string", config.id),
+            &config.connection_string,
+        )?;
+    } else {
+        config.connection_string.clear();
+    }
+    if let Some(ssh) = &mut config.ssh_tunnel {
+        if let Some(password) = &mut ssh.password {
+            *password = resolve_snapshot_secret(&format!("{}:ssh_password", config.id), password)?;
+        }
+        if let Some(passphrase) = &mut ssh.key_passphrase {
+            *passphrase =
+                resolve_snapshot_secret(&format!("{}:ssh_key_passphrase", config.id), passphrase)?;
+        }
+    }
+    Ok(config)
+}
+
 #[tauri::command]
 pub async fn delete_saved_connection(id: String) -> Result<(), AppError> {
     let _guard = crate::credentials::lock_config()?;
@@ -460,8 +522,31 @@ pub async fn delete_saved_connection(id: String) -> Result<(), AppError> {
 // --- Session commands ---
 
 pub async fn connect_internal(
+    config: ConnectionConfig,
+    state: &AppState,
+) -> Result<ConnectionMeta, AppError> {
+    connect_internal_with_policy(config, state, false, false).await
+}
+
+pub(crate) async fn connect_mcp_if_absent(
+    config: ConnectionConfig,
+    state: &AppState,
+) -> Result<ConnectionMeta, AppError> {
+    connect_internal_with_policy(config, state, true, false).await
+}
+
+pub(crate) async fn connect_mcp_new(
+    config: ConnectionConfig,
+    state: &AppState,
+) -> Result<ConnectionMeta, AppError> {
+    connect_internal_with_policy(config, state, true, true).await
+}
+
+async fn connect_internal_with_policy(
     mut config: ConnectionConfig,
     state: &AppState,
+    require_absent: bool,
+    require_new_id: bool,
 ) -> Result<ConnectionMeta, AppError> {
     config.password = retrieve_secret(&config.id, &config.password)?;
     resolve_connection_string(&mut config)?;
@@ -522,19 +607,40 @@ pub async fn connect_internal(
         .as_ref()
         .map(|a| a.read_only)
         .unwrap_or(false);
-    state
+    // Hold the configuration lock only for the final synchronous check and
+    // insertion, so an MCP client cannot claim a saved connection's identity.
+    let _config_guard = if require_new_id {
+        Some(crate::credentials::lock_config()?)
+    } else {
+        None
+    };
+    if require_new_id
+        && load_connection_file(&config_path()?)?
+            .iter()
+            .any(|saved| saved.id == config.id)
+    {
+        return Err(AppError::new(
+            "MCP cannot create a connection with a saved connection ID",
+        ));
+    }
+    let mut connections = state
         .connections
         .lock()
-        .map_err(|_| AppError::new("Connections mutex poisoned"))?
-        .insert(
-            config.id.clone(),
-            ConnectionHandle {
-                meta: meta.clone(),
-                driver,
-                read_only,
-                ssh_tunnel: ssh_handle,
-            },
-        );
+        .map_err(|_| AppError::new("Connections mutex poisoned"))?;
+    if require_absent && connections.contains_key(&config.id) {
+        return Err(AppError::new(
+            "Connection changed while establishing MCP connection",
+        ));
+    }
+    connections.insert(
+        config.id.clone(),
+        ConnectionHandle {
+            meta: meta.clone(),
+            driver,
+            read_only,
+            ssh_tunnel: ssh_handle,
+        },
+    );
     Ok(meta)
 }
 
