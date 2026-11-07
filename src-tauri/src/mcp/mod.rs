@@ -168,8 +168,7 @@ fn has_host_prefix(origin: &str, prefix: &str) -> bool {
 
 fn is_allowed_origin(origin: &str) -> bool {
     let o = origin.trim().to_ascii_lowercase();
-    o == "null"
-        || has_host_prefix(&o, "http://localhost")
+    has_host_prefix(&o, "http://localhost")
         || has_host_prefix(&o, "https://localhost")
         || has_host_prefix(&o, "http://127.0.0.1")
         || has_host_prefix(&o, "https://127.0.0.1")
@@ -179,7 +178,6 @@ fn is_allowed_origin(origin: &str) -> bool {
         || has_host_prefix(&o, "https://tauri.localhost")
         || o.starts_with("tauri://")
         || o.starts_with("vscode-webview://")
-        || o.starts_with("file://")
 }
 
 async fn handle_connection(
@@ -552,6 +550,29 @@ mod tests {
         assert!(out_str.starts_with("HTTP/1.1 403 Forbidden"));
         assert!(!out_str.contains("\"id\":99"));
         assert!(!out_str.contains("\"jsonrpc\""));
+    }
+
+    #[tokio::test]
+    async fn opaque_and_file_origins_cannot_access_mcp() {
+        for origin in ["null", "file://"] {
+            let state = AppState::new();
+            let body = r#"{"jsonrpc":"2.0","id":99,"method":"ping"}"#;
+            let req = format!(
+                "Host: 127.0.0.1\r\nOrigin: {origin}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let mut input = std::io::Cursor::new(req.into_bytes());
+            let mut output = Vec::new();
+            handle_http_request("POST /mcp HTTP/1.1", &mut input, &mut output, &state)
+                .await
+                .unwrap();
+            let response = String::from_utf8(output).unwrap();
+            assert!(
+                response.starts_with("HTTP/1.1 403 Forbidden"),
+                "origin {origin}: {response}"
+            );
+            assert!(!response.contains("\"id\":99"));
+        }
     }
 
     #[tokio::test]

@@ -49,7 +49,7 @@ impl<W: Write> SqlRecordWriter<W> {
         };
         let values = record
             .iter()
-            .map(|(_, value)| self.renderer.literal(value))
+            .map(|(_, value)| self.renderer.transfer_literal(value))
             .collect::<Vec<_>>()
             .join(", ");
         write!(self.out, "{lead}({values})").map_err(io_err)?;

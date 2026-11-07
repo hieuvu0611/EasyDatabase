@@ -25,6 +25,7 @@ const ROW_BLOCK = 10;
 const rangeExtractor = (range: Range) => blockAlignedIndexes(range, ROW_BLOCK);
 
 interface DataDiffPanelProps {
+  sourceEngine?: string;
   selectedTable: TableDiff | null;
   dataLoading: boolean;
   dataDiff: TableDataDiff | null;
@@ -38,8 +39,34 @@ interface DataDiffPanelProps {
 
 type ViewMode = "rows" | "sql";
 
-export function formatCellValue(val: unknown): string {
+export function formatCellValue(val: unknown, sourceEngine?: string): string {
   if (val === null || val === undefined) return "NULL";
+  if (sourceEngine === "postgres" && typeof val === "object" && !Array.isArray(val) && Object.keys(val).length === 1) {
+    if ("$ed_composite" in val) {
+      const composite = val.$ed_composite;
+      if (composite && typeof composite === "object" && "fields" in composite && Array.isArray(composite.fields)) {
+        return `(${composite.fields.map((field: unknown) => formatCellValue(field, sourceEngine)).join(", ")})`;
+      }
+    }
+    if ("$ed_money_range" in val) {
+      const range = val.$ed_money_range;
+      if (range && typeof range === "object" && "empty" in range && typeof range.empty === "boolean" &&
+          "lower" in range && "upper" in range && "lower_inc" in range && typeof range.lower_inc === "boolean" &&
+          "upper_inc" in range && typeof range.upper_inc === "boolean") {
+        if (range.empty) return "empty";
+        const lower = range.lower == null ? "" : formatCellValue(range.lower, sourceEngine);
+        const upper = range.upper == null ? "" : formatCellValue(range.upper, sourceEngine);
+        return `${range.lower_inc ? "[" : "("}${lower}, ${upper}${range.upper_inc ? "]" : ")"}`;
+      }
+    }
+  }
+  if (sourceEngine === "postgres" && typeof val === "object" && !Array.isArray(val) && Object.keys(val).length === 1 && "$easydatabase_money" in val) {
+    const money = val.$easydatabase_money;
+    if (money && typeof money === "object" && "kind" in money && "value" in money &&
+        (money.kind === "scalar" || money.kind === "array") && typeof money.value === "string") {
+      return money.value;
+    }
+  }
   if (typeof val === "object") return JSON.stringify(val);
   return String(val);
 }
@@ -49,15 +76,16 @@ const cellStyle = {
   verticalAlign: "top" as const,
 };
 
-function pkText(map: Record<string, unknown> | undefined, fallback: unknown) {
+function pkText(map: Record<string, unknown> | undefined, fallback: unknown, sourceEngine?: string) {
   return map && Object.keys(map).length > 0
     ? Object.entries(map)
-        .map(([k, v]) => `${k}=${formatCellValue(v)}`)
+        .map(([k, v]) => `${k}=${formatCellValue(v, sourceEngine)}`)
         .join(", ")
-    : formatCellValue(fallback);
+    : formatCellValue(fallback, sourceEngine);
 }
 
 export function DataDiffPanel({
+  sourceEngine,
   selectedTable,
   dataLoading,
   dataDiff,
@@ -205,14 +233,14 @@ export function DataDiffPanel({
                     <Badge tone="success" mono>+ INSERT</Badge>
                   </td>
                   <td style={cellStyle}>
-                    {pkCols.map((k) => `${k}=${formatCellValue(row[k])}`).join(", ")}
+                    {pkCols.map((k) => `${k}=${formatCellValue(row[k], sourceEngine)}`).join(", ")}
                   </td>
                   <td style={cellStyle}>
                     <div className="flex flex-wrap" style={{ gap: "var(--space-1)" }}>
                       {entries.slice(0, MAX_INSERT_COLUMNS).map(([k, v]) => (
                         <span key={k}>
                           <span style={{ color: "var(--text-secondary)" }}>{k}: </span>
-                          {formatCellValue(v)}
+                          {formatCellValue(v, sourceEngine)}
                         </span>
                       ))}
                       {hidden > 0 ? (
@@ -239,18 +267,18 @@ export function DataDiffPanel({
                   <td style={cellStyle}>
                     <Badge tone="warning" mono>~ UPDATE</Badge>
                   </td>
-                  <td style={cellStyle}>{pkText(upd.pk_values, upd.pk_value)}</td>
+                  <td style={cellStyle}>{pkText(upd.pk_values, upd.pk_value, sourceEngine)}</td>
                   <td style={cellStyle}>
                     <div className="flex flex-wrap" style={{ gap: "var(--space-2)" }}>
                       {Object.entries(upd.changed_columns).map(([col, newVal]) => (
                         <span key={col} className="inline-flex items-center" style={{ gap: "var(--space-1)" }}>
                           <b>{col}:</b>
                           <span style={{ color: "var(--destructive)", textDecoration: "line-through" }}>
-                            {formatCellValue(upd.old_columns[col])}
+                            {formatCellValue(upd.old_columns[col], sourceEngine)}
                           </span>
                           <span style={{ color: "var(--text-secondary)" }}>→</span>
                           <span style={{ color: "var(--success)", fontWeight: 600 }}>
-                            {formatCellValue(newVal)}
+                            {formatCellValue(newVal, sourceEngine)}
                           </span>
                         </span>
                       ))}
@@ -272,7 +300,7 @@ export function DataDiffPanel({
                 <td style={cellStyle}>
                   <Badge tone="destructive" mono>- DELETE</Badge>
                 </td>
-                <td style={cellStyle}>{pkText(dataDiff.delete_keys?.[delIdx], delPk)}</td>
+                <td style={cellStyle}>{pkText(dataDiff.delete_keys?.[delIdx], delPk, sourceEngine)}</td>
                 <td style={cellStyle} />
               </tr>
             );

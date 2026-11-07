@@ -207,6 +207,7 @@ pub(super) async fn run_statements(
             let mut rows = Vec::new();
             let mut columns: Vec<String> = Vec::new();
             let mut col_decoders: Vec<PgColumnType> = Vec::new();
+            let mut money_cols: Vec<usize> = Vec::new();
 
             while let Some(row_result) = stream.next().await {
                 let row = match row_result {
@@ -233,6 +234,13 @@ pub(super) async fn run_statements(
                         .iter()
                         .map(|c| classify_pg_type(c.type_info().name()))
                         .collect();
+                    money_cols = row
+                        .columns()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| is_money_type(c.type_info().name()))
+                        .map(|(i, _)| i)
+                        .collect();
                 }
                 let cells: Vec<Value> = col_decoders
                     .iter()
@@ -243,6 +251,25 @@ pub(super) async fn run_statements(
                 if rows.len() >= row_cap {
                     break;
                 }
+            }
+            drop(stream);
+            if !money_cols.is_empty() {
+                let scale = money_scale(&mut *conn).await;
+                rows = rows
+                    .into_iter()
+                    .map(|row| {
+                        row.into_iter()
+                            .enumerate()
+                            .map(|(i, v)| {
+                                if money_cols.contains(&i) {
+                                    rescale_money(v, scale)
+                                } else {
+                                    v
+                                }
+                            })
+                            .collect()
+                    })
+                    .collect();
             }
 
             let row_count = rows.len();

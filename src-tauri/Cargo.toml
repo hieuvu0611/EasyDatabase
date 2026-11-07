@@ -28,7 +28,7 @@ uuid = { version = "1", features = ["v4"] }
 rand = "0.8"
 dirs = "6"
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
-object_store = { version = "0.12", features = ["aws"] }
+object_store = { version = "0.14.2", features = ["aws"] }
 aws-config = { version = "1", default-features = false, features = ["rt-tokio", "rustls", "sso", "credentials-process"] }
 aws-credential-types = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

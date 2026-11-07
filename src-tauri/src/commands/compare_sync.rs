@@ -90,6 +90,11 @@ pub async fn compare_db_table_data(
     let target = state.driver(&target_id)?;
     let source_db_type = state.db_type(&source_id)?;
     let target_db_type = state.db_type(&target_id)?;
+    if source_db_type != target_db_type {
+        return Err(AppError::new(
+            "Cannot compare databases of different engine types",
+        ));
+    }
     ensure_supported_driver(source.as_ref(), &source_db_type)?;
     ensure_supported_driver(target.as_ref(), &target_db_type)?;
 

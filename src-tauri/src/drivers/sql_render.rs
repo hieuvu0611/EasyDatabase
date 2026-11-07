@@ -53,6 +53,10 @@ impl SqlRenderer for PgRenderer {
     fn literal(&self, value: &Value) -> String {
         scalar(value, |s| postgres_backup::text_literal(Some(s)))
     }
+
+    fn transfer_literal(&self, value: &Value) -> String {
+        super::sql_money::render(value).unwrap_or_else(|| self.literal(value))
+    }
 }
 
 impl SqlRenderer for MysqlRenderer {

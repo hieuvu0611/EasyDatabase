@@ -15,6 +15,7 @@ mod restore_live_tests;
 pub(crate) mod row_identity;
 #[cfg(test)]
 mod schema_safety_tests;
+pub(crate) mod sql_money;
 pub(crate) mod sql_render;
 pub(crate) mod sync_render;
 
@@ -256,6 +257,18 @@ pub trait Driver: Send + Sync {
         _tx: &ChunkSender,
     ) -> Result<u64, AppError> {
         Err(AppError::new("Export is not supported for this engine"))
+    }
+
+    /// Stream values suitable for this engine's SQL literals. Engines may preserve
+    /// native textual representations when their JSON representation is ambiguous.
+    async fn stream_table_sql(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        batch_size: usize,
+        tx: &ChunkSender,
+    ) -> Result<u64, AppError> {
+        self.stream_table(namespace, table, batch_size, tx).await
     }
 
     /// Renderer for `ExportFormat::Sql`. `None` = the engine has no SQL dialect.

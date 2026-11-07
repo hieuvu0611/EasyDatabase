@@ -317,6 +317,32 @@ describe("DataGridCell", () => {
       });
     });
 
+    it.each([
+      ["42", 42],
+      ["-1.5", -1.5],
+      ["12345678901234567890.5", "12345678901234567890.5"],
+      ["Infinity", "Infinity"],
+      ["-Infinity", "-Infinity"],
+      ["1e400", "1e400"],
+      ["1e-400", "1e-400"],
+      ["4e-324", "4e-324"],
+      ["0x10", "0x10"],
+      ["0b101", "0b101"],
+    ])("saves numeric input %s without losing information", async (typed, expected) => {
+      const onSave = vi.fn();
+      mockGetCellValue.mockReturnValue("0");
+      setMockStore({ editingCell: { rowIndex: 0, column: "test_column" } });
+      renderCell({ value: "0", onSave, dataType: "numeric" });
+
+      const input = document.querySelector("input")!;
+      fireEvent.change(input, { target: { value: typed } });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ newValue: expected }));
+      });
+    });
+
     it("cancels on Escape key press", async () => {
       const value = "test";
       mockGetCellValue.mockReturnValue(value);

@@ -13,6 +13,25 @@ import {
 } from "../../shared/bsonExtendedJson";
 
 const MAX_CELL_LEN = 80;
+/** Significant digits a JS number (IEEE double) always round-trips exactly. */
+const MAX_EXACT_DIGITS = 15;
+const MIN_NORMAL_NUMBER = 2.2250738585072014e-308;
+
+/**
+ * True when `text` can become a JS number without changing the stored value. Otherwise it
+ * stays text and the driver parses it: `Infinity` would serialize to `null`, and a
+ * 20-digit numeric would be rounded.
+ */
+function isLosslessNumber(text: string): boolean {
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return false;
+  const n = Number(text);
+  if (!Number.isFinite(n)) return false;
+  const mantissa = text.replace(/e.*$/i, "");
+  const digits = mantissa.replace(/\D/g, "").replace(/^0+/, "");
+  // Subnormal numbers can round even with one significant digit, or underflow to zero.
+  if (digits && Math.abs(n) < MIN_NORMAL_NUMBER) return false;
+  return digits.length <= MAX_EXACT_DIGITS;
+}
 
 interface DataGridCellProps {
   column: string;
@@ -205,7 +224,7 @@ export const DataGridCell = memo(function DataGridCell({
         }
       } else if (isBooleanType && (trimmed === "true" || trimmed === "false")) {
         newValue = trimmed === "true";
-      } else if (isNumericType && !isNaN(Number(trimmed)) && trimmed !== "") {
+      } else if (isNumericType && isLosslessNumber(trimmed)) {
         newValue = Number(trimmed);
       }
     }

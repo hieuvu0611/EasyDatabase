@@ -15,6 +15,7 @@ impl PostgresDriver {
         }
 
         let (schema, table_clean) = self.resolve_table_in(table, namespace);
+        let casts = self.load_write_types(&schema, table_clean).await?;
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),
@@ -30,12 +31,11 @@ impl PostgresDriver {
         let col_types = self.get_column_types_in(table, namespace).await;
         let mut placeholders = Vec::new();
         for (idx, col) in columns.iter().enumerate() {
-            let col_type = col_types.get(col).map(|s| s.as_str()).unwrap_or("");
-            if col_type.to_lowercase().contains("uuid") {
-                placeholders.push(format!("${}::uuid", idx + 1));
-            } else {
-                placeholders.push(format!("${}", idx + 1));
-            }
+            placeholders.push(write_param(
+                idx + 1,
+                col_types.get(col).map_or("", String::as_str),
+                casts.get(col),
+            ));
         }
         let placeholder_list = placeholders.join(", ");
 
@@ -48,7 +48,7 @@ impl PostgresDriver {
         for col in &columns {
             if let Some(val) = values.get(col) {
                 let col_type = col_types.get(col).map(|s| s.as_str());
-                query = bind_postgres_value_typed(query, val, col_type);
+                query = bind_write_value(query, val, col_type, casts.get(col));
             }
         }
 
@@ -70,6 +70,7 @@ impl PostgresDriver {
         let pk_pairs = input.pk_pairs()?;
         let (schema, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
+        let casts = self.load_write_types(&schema, table_clean).await?;
         crate::drivers::row_identity::validate_primary_key_rows(
             &input.table,
             &columns,
@@ -94,12 +95,11 @@ impl PostgresDriver {
         let mut set_clauses = Vec::new();
         let mut param_index = 1;
         for col in values.keys() {
-            let col_type = col_types.get(col).map(|s| s.as_str()).unwrap_or("");
-            let placeholder = if col_type.to_lowercase().contains("uuid") {
-                format!("${}::uuid", param_index)
-            } else {
-                format!("${}", param_index)
-            };
+            let placeholder = write_param(
+                param_index,
+                col_types.get(col).map_or("", String::as_str),
+                casts.get(col),
+            );
             set_clauses.push(format!(
                 "\"{}\" = {}",
                 col.replace('"', "\"\""),
@@ -112,12 +112,11 @@ impl PostgresDriver {
         let mut where_clauses = Vec::with_capacity(pk_pairs.len());
         for (pk_col, _) in &pk_pairs {
             let pk_column_quoted = format!("\"{}\"", pk_col.replace('"', "\"\""));
-            let pk_type = col_types.get(*pk_col).map(|s| s.as_str()).unwrap_or("");
-            let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
-                format!("${}::uuid", param_index)
-            } else {
-                format!("${}", param_index)
-            };
+            let pk_placeholder = write_param(
+                param_index,
+                col_types.get(*pk_col).map_or("", String::as_str),
+                casts.get(*pk_col),
+            );
             where_clauses.push(format!("{pk_column_quoted} = {pk_placeholder}"));
             param_index += 1;
         }
@@ -133,12 +132,12 @@ impl PostgresDriver {
         for col in values.keys() {
             if let Some(val) = values.get(col) {
                 let col_type = col_types.get(col).map(|s| s.as_str());
-                query = bind_postgres_value_typed(query, val, col_type);
+                query = bind_write_value(query, val, col_type, casts.get(col));
             }
         }
         for (pk_col, pk_val) in &pk_pairs {
             let pk_type_opt = col_types.get(*pk_col).map(|s| s.as_str());
-            query = bind_postgres_value_typed(query, pk_val, pk_type_opt);
+            query = bind_write_value(query, pk_val, pk_type_opt, casts.get(*pk_col));
         }
 
         let result = query.execute(&self.pool).await?;
@@ -159,6 +158,7 @@ impl PostgresDriver {
         let pk_pairs = input.pk_pairs()?;
         let (schema, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
+        let casts = self.load_write_types(&schema, table_clean).await?;
         crate::drivers::row_identity::validate_primary_key_rows(
             &input.table,
             &columns,
@@ -178,12 +178,11 @@ impl PostgresDriver {
         let mut where_clauses = Vec::with_capacity(pk_pairs.len());
         for (idx, (pk_col, _)) in pk_pairs.iter().enumerate() {
             let pk_column_quoted = format!("\"{}\"", pk_col.replace('"', "\"\""));
-            let pk_type = col_types.get(*pk_col).map(|s| s.as_str()).unwrap_or("");
-            let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
-                format!("${}::uuid", idx + 1)
-            } else {
-                format!("${}", idx + 1)
-            };
+            let pk_placeholder = write_param(
+                idx + 1,
+                col_types.get(*pk_col).map_or("", String::as_str),
+                casts.get(*pk_col),
+            );
             where_clauses.push(format!("{pk_column_quoted} = {pk_placeholder}"));
         }
         let sql = format!(
@@ -195,7 +194,7 @@ impl PostgresDriver {
         let mut query = sqlx::query(&sql);
         for (pk_col, pk_val) in &pk_pairs {
             let pk_type_opt = col_types.get(*pk_col).map(|s| s.as_str());
-            query = bind_postgres_value_typed(query, pk_val, pk_type_opt);
+            query = bind_write_value(query, pk_val, pk_type_opt, casts.get(*pk_col));
         }
 
         let result = query.execute(&self.pool).await?;
@@ -216,6 +215,7 @@ impl PostgresDriver {
         let (schema, table_clean) =
             self.resolve_batch_table(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
+        let casts = self.load_write_types(&schema, table_clean).await?;
         if !input.updates.is_empty() || !input.deletes.is_empty() {
             let mut key_rows = Vec::with_capacity(input.updates.len() + input.deletes.len());
             for upd in &input.updates {
@@ -258,22 +258,22 @@ impl PostgresDriver {
                 continue;
             }
             let pk_pairs = upd.pk_pairs()?;
-            let sql = build_batch_update_sql(&table_quoted, &upd, &col_types);
+            let sql = build_batch_update_sql(&table_quoted, &upd, &col_types, &casts);
 
             let mut query = sqlx::query(&sql);
             for col in upd.values.keys() {
                 if let Some(val) = upd.values.get(col) {
                     let col_type = col_types.get(col).map(|s| s.as_str());
-                    query = bind_postgres_value_typed(query, val, col_type);
+                    query = bind_write_value(query, val, col_type, casts.get(col));
                 }
             }
             for (pk_col, pk_val) in &pk_pairs {
                 let pk_type_opt = col_types.get(*pk_col).map(|s| s.as_str());
-                query = bind_postgres_value_typed(query, pk_val, pk_type_opt);
+                query = bind_write_value(query, pk_val, pk_type_opt, casts.get(*pk_col));
             }
             for (col, val) in &upd.expected {
                 let col_type = col_types.get(col).map(|s| s.as_str());
-                query = bind_postgres_value_typed(query, val, col_type);
+                query = bind_write_value(query, val, col_type, casts.get(col));
             }
 
             let r = query.execute(&mut *tx).await?;
@@ -300,12 +300,11 @@ impl PostgresDriver {
 
             let mut placeholders = Vec::new();
             for (idx, col) in columns.iter().enumerate() {
-                let col_type = col_types.get(col).map(|s| s.as_str()).unwrap_or("");
-                if col_type.to_lowercase().contains("uuid") {
-                    placeholders.push(format!("${}::uuid", idx + 1));
-                } else {
-                    placeholders.push(format!("${}", idx + 1));
-                }
+                placeholders.push(write_param(
+                    idx + 1,
+                    col_types.get(col).map_or("", String::as_str),
+                    casts.get(col),
+                ));
             }
             let placeholder_list = placeholders.join(", ");
 
@@ -318,7 +317,7 @@ impl PostgresDriver {
             for col in &columns {
                 if let Some(val) = ins.values.get(col) {
                     let col_type = col_types.get(col).map(|s| s.as_str());
-                    query = bind_postgres_value_typed(query, val, col_type);
+                    query = bind_write_value(query, val, col_type, casts.get(col));
                 }
             }
 
@@ -331,12 +330,11 @@ impl PostgresDriver {
             let mut where_clauses = Vec::with_capacity(pk_pairs.len());
             for (idx, (pk_col, _)) in pk_pairs.iter().enumerate() {
                 let pk_column_quoted = format!("\"{}\"", pk_col.replace('"', "\"\""));
-                let pk_type = col_types.get(*pk_col).map(|s| s.as_str()).unwrap_or("");
-                let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
-                    format!("${}::uuid", idx + 1)
-                } else {
-                    format!("${}", idx + 1)
-                };
+                let pk_placeholder = write_param(
+                    idx + 1,
+                    col_types.get(*pk_col).map_or("", String::as_str),
+                    casts.get(*pk_col),
+                );
                 where_clauses.push(format!("{pk_column_quoted} = {pk_placeholder}"));
             }
             let sql = format!(
@@ -348,7 +346,7 @@ impl PostgresDriver {
             let mut query = sqlx::query(&sql);
             for (pk_col, pk_val) in &pk_pairs {
                 let pk_type_opt = col_types.get(*pk_col).map(|s| s.as_str());
-                query = bind_postgres_value_typed(query, pk_val, pk_type_opt);
+                query = bind_write_value(query, pk_val, pk_type_opt, casts.get(*pk_col));
             }
 
             let r = query.execute(&mut *tx).await?;
@@ -402,6 +400,7 @@ impl PostgresDriver {
             }
         }
         let (schema, table_clean) = self.resolve_table_in(table, namespace);
+        let casts = self.load_write_types(&schema, table_clean).await?;
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),
@@ -426,12 +425,11 @@ impl PostgresDriver {
             for _ in chunk {
                 let mut row_placeholders = Vec::with_capacity(params_per_row);
                 for col in columns {
-                    let col_type = col_types.get(col).map(|s| s.as_str()).unwrap_or("");
-                    if col_type.to_lowercase().contains("uuid") {
-                        row_placeholders.push(format!("${}::uuid", param_idx));
-                    } else {
-                        row_placeholders.push(format!("${}", param_idx));
-                    }
+                    row_placeholders.push(write_param(
+                        param_idx,
+                        col_types.get(col).map_or("", String::as_str),
+                        casts.get(col),
+                    ));
                     param_idx += 1;
                 }
                 values_parts.push(format!("({})", row_placeholders.join(", ")));
@@ -443,7 +441,8 @@ impl PostgresDriver {
                 for (i, val) in row.iter().enumerate() {
                     let col_name = columns.get(i);
                     let col_type = col_name.and_then(|c| col_types.get(c)).map(|s| s.as_str());
-                    query = bind_postgres_value_typed(query, val, col_type);
+                    let cast = col_name.and_then(|c| casts.get(c));
+                    query = bind_write_value(query, val, col_type, cast);
                 }
             }
             query.execute(&mut *tx).await?;
