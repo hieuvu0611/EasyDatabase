@@ -263,6 +263,41 @@ async fn locale_pool(locale: &'static str) -> sqlx::PgPool {
 }
 
 #[tokio::test]
+#[ignore = "requires ED_TRANSFER_TEST_PG_URL and installed de_DE.utf8/ja_JP.utf8 locales"]
+async fn money_edits_preserve_values_or_reject_rounding() {
+    for (locale, value, succeeds) in [
+        ("de_DE.utf8", "1234.57", true),
+        ("ja_JP.utf8", "1.5", false),
+    ] {
+        let pool = locale_pool(locale).await;
+        let schema = format!("ed_review_{}", uuid::Uuid::new_v4().simple());
+        sqlx::raw_sql(&format!("CREATE SCHEMA \"{schema}\"; CREATE DOMAIN \"{schema}\".cash AS money; CREATE TABLE \"{schema}\".t (id int PRIMARY KEY, amount \"{schema}\".cash, amounts money[])")).execute(&pool).await.unwrap();
+        let driver = driver(&pool, &schema);
+        let result = driver
+            .insert_row(crate::model::InsertRowInput {
+                table: "t".into(),
+                namespace: Some(schema.clone()),
+                values: serde_json::Map::from_iter([
+                    ("id".into(), json!(1)),
+                    ("amount".into(), json!(value)),
+                    ("amounts".into(), json!([value])),
+                ]),
+            })
+            .await;
+        assert_eq!(result.is_ok(), succeeds, "{locale}: {:?}", result.err());
+        if succeeds {
+            let stored: (String, String) = sqlx::query_as(&format!("SELECT amount::money::numeric::text, amounts::numeric[]::text FROM \"{schema}\".t WHERE id = 1")).fetch_one(&pool).await.unwrap();
+            assert_eq!(stored, ("1234.57".into(), "{1234.57}".into()));
+        }
+        sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
 #[ignore = "requires ED_TRANSFER_TEST_PG_URL and ja_JP.utf8 locale"]
 async fn money_export_and_sync_across_different_locales() {
     let source_pool = locale_pool("ja_JP.utf8").await;

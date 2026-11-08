@@ -20,7 +20,7 @@ AI features are optional, but using them sends the information needed for the se
 
 ## Installers and reporting
 
-The current release workflow produces unsigned, unnotarized installers. Download only from a source you trust and verify the provenance of a release before running it. The installer does not remove operating-system quarantine attributes.
+The current release workflow produces unsigned, unnotarized installers. Scripted installers do not verify checksums or signatures. The macOS script downloads with curl without setting quarantine, so Gatekeeper will not assess the app on first launch. Windows SmartScreen behavior for the scripted install has not been verified. Download only from a source you trust and verify the provenance of a release before running it.
 
 If you discover a security issue, use GitHub's private vulnerability reporting for this repository if it is available, or contact the maintainer through a trusted private channel. Do not include credentials or private database contents in a public issue.
 

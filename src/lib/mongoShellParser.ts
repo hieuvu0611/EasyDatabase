@@ -51,7 +51,16 @@ export function parseMongoShell(input: string): unknown {
         };
         switch (name) {
           case "ObjectId": return { $oid: singleString() };
-          case "ISODate": return { $date: singleString() };
+          case "ISODate":
+          case "Date": {
+            if (args.length === 0) return { $date: new Date().toISOString() };
+            if (args.length !== 1) throw new Error(`${name} expects zero or one date argument`);
+            const value = args[0];
+            if (typeof value === "string") return { $date: name === "Date" ? new Date(value).toISOString() : value };
+            if (typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 8.64e15) return { $date: Math.trunc(value) };
+            if (value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 1 && typeof (value as Record<string, unknown>).$numberLong === "string" && /^[+-]?\d+$/.test((value as Record<string, string>).$numberLong)) return { $date: value };
+            throw new Error(`Invalid ${name} argument`);
+          }
           case "UUID": return { $uuid: singleString() };
           case "NumberInt": {
             const value = Number(singleScalar());
@@ -84,7 +93,6 @@ export function parseMongoShell(input: string): unknown {
             const regex = new RegExp(args[0], args[1] as string | undefined);
             return { $regex: regex.source, $options: regex.flags };
           }
-          case "Date": return { $date: new Date(singleString()).toISOString() };
           default: throw new Error(`Unsupported constructor: ${name}`);
         }
       }

@@ -74,6 +74,16 @@ impl PostgresDriver {
 #[must_use]
 pub(super) fn write_param(n: usize, info_type: &str, cast: Option<&PgWriteType>) -> String {
     match cast {
+        Some(t) if matches!(t.base_name.as_str(), "money" | "_money") => {
+            let (numeric, money) = if t.base_name == "money" {
+                ("numeric", "money")
+            } else {
+                ("numeric[]", "money[]")
+            };
+            let input = format!("${n}::text::{numeric}");
+            let converted = format!("({input})::{money}");
+            format!("(CASE WHEN ({converted})::{numeric} IS NOT DISTINCT FROM {input} THEN {converted} ELSE ('Money value cannot be represented in target lc_monetary ' || current_setting('lc_monetary'))::{money} END)::{}", t.cast)
+        }
         Some(t) => format!("${n}::text::{}", t.cast),
         None if info_type.to_lowercase().contains("uuid") => format!("${n}::uuid"),
         None => format!("${n}"),

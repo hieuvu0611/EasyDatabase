@@ -134,6 +134,25 @@ fn unknown_types_fall_back_to_text_or_hex_never_null() {
 }
 
 #[test]
+fn text_types_preserve_control_characters() {
+    for oid in [19, 25, 1042, 1043] {
+        assert_eq!(decode_binary(oid, b"a\x01b"), json!("a\u{1}b"));
+    }
+    let mut array = Vec::new();
+    for value in [1i32, 0, 25, 1, 1, 3] {
+        array.extend(value.to_be_bytes());
+    }
+    array.extend(b"a\x01b");
+    assert_eq!(decode_array(&array), Some(json!(["a\u{1}b"])));
+    let mut record = Vec::new();
+    for value in [1i32, 25, 3] {
+        record.extend(value.to_be_bytes());
+    }
+    record.extend(b"a\x01b");
+    assert_eq!(decode_record(&record), Some(json!(["a\u{1}b"])));
+}
+
+#[test]
 fn tsquery_and_bc_dates_render_in_parseable_form() {
     let tsq = [0, 0, 0, 3, 2, 2, 1, 0, 0, b'b', 0, 1, 0, 0, b'a', 0];
     assert_eq!(decode_binary(TSQUERY, &tsq), json!("( 'a' & 'b' )"));

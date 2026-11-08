@@ -102,6 +102,7 @@ fn decode_known(oid: u32, b: &[u8]) -> Option<Value> {
                 .map(|c| *c as char)
                 .collect(),
         ),
+        19 | 25 | 1042 | 1043 => Value::String(std::str::from_utf8(b).ok()?.to_owned()),
         INT2 => json!(i16::from_be_bytes(b.try_into().ok()?)),
         INT4 => json!(i32::from_be_bytes(b.try_into().ok()?)),
         INT8 => json!(i64::from_be_bytes(b.try_into().ok()?)),

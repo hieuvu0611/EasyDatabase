@@ -223,6 +223,13 @@ pub(crate) fn requirements(
                     Some(field("conn_id")?)
                 },
             );
+            if matches!(name, "mongo_update_documents" | "mongo_replace_document") {
+                match args.get("upsert") {
+                    Some(serde_json::Value::Bool(true)) => add(InsertData, Some(field("conn_id")?)),
+                    Some(serde_json::Value::Bool(false)) | None => {}
+                    Some(_) => return Err("Invalid upsert flag".into()),
+                }
+            }
         }
         ToolAccess::Batch => {
             let id = field("conn_id")?;
@@ -715,6 +722,32 @@ mod tests {
             &state
         )
         .is_err());
+    }
+
+    #[test]
+    fn mongo_upserts_require_insert_permission() {
+        let state = crate::state::AppState::new();
+        for tool in ["mongo_update_documents", "mongo_replace_document"] {
+            for (value, expected) in [(true, 2), (false, 1)] {
+                let required = requirements(
+                    tool,
+                    &serde_json::json!({"conn_id":"c", "upsert":value}),
+                    &state,
+                )
+                .unwrap();
+                assert_eq!(required.len(), expected);
+                assert_eq!(required[0].capability, Capability::UpdateData);
+                if value {
+                    assert_eq!(required[1].capability, Capability::InsertData);
+                }
+            }
+            assert!(requirements(
+                tool,
+                &serde_json::json!({"conn_id":"c", "upsert":"true"}),
+                &state
+            )
+            .is_err());
+        }
     }
 
     #[test]

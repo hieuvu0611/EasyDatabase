@@ -22,6 +22,16 @@ describe("MongoDB filter parsing", () => {
     expect(parseMongoQuery(ejsonToMongoShell({ value: { $numberLong: "-9223372036854775808" } }))).toEqual({ value: { $numberLong: "-9223372036854775808" } });
   });
 
+  it("accepts safe date constructor forms and preserves extended JSON dates", () => {
+    expect(parseMongoQuery("{at: new Date(1700000000000)}")).toEqual({ at: { $date: 1700000000000 } });
+    expect(parseMongoQuery("{at: new Date(1.5)}")).toEqual({ at: { $date: 1 } });
+    for (const at of [1700000000000, { $numberLong: "1700000000000" }]) {
+      expect(parseMongoQuery(ejsonToMongoShell({ at: { $date: at } }))).toEqual({ at: { $date: at } });
+    }
+    expect(Date.parse((parseMongoQuery("{at: ISODate()}") as { at: { $date: string } }).at.$date)).not.toBeNaN();
+    expect(() => parseMongoQuery("{at: Date({bad: 1})}")).toThrow();
+  });
+
   it("preserves MongoDB regular expressions that are not JavaScript literals", () => {
     const filter = { path: { $regex: "^a/b\\d+$", $options: "ix" } };
     expect(parseMongoQuery(ejsonToMongoShell(filter))).toEqual(filter);

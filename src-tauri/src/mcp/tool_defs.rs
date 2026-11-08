@@ -328,7 +328,8 @@ pub fn tool_definitions() -> Value {
                     "collection":  { "type": "string", "description": "Collection name" },
                     "namespace":   { "type": "string", "description": "Optional MongoDB database name" },
                     "filter":      { "type": "object", "description": "Filter to identify the document to replace" },
-                    "replacement": { "type": "object", "description": "New document content" }
+                    "replacement": { "type": "object", "description": "New document content" },
+                    "upsert":      { "type": "boolean", "description": "Insert if no document matches" }
                 },
                 "required": ["conn_id", "collection", "filter", "replacement"]
             }

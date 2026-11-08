@@ -43,7 +43,7 @@ Pick the file for your system from the [Releases page](https://github.com/hieuvu
 
 ### Unsigned builds
 
-Release builds are **not code-signed or notarized** yet. macOS Gatekeeper and Windows SmartScreen may prevent or warn about installation. Verify the source and your organization's software policy before choosing whether to run an unsigned build. The installer does not remove macOS quarantine attributes.
+Release builds are **not code-signed or notarized** yet. Downloads through a browser may trigger macOS Gatekeeper or Windows SmartScreen warnings. The scripted installers do not verify checksums or signatures; the macOS script downloads with curl without setting quarantine, so Gatekeeper will not assess the app on first launch. Windows SmartScreen behavior for the scripted install has not been verified. Verify the source and your organization's software policy before running an unsigned build.
 
 ## Build from source
 
