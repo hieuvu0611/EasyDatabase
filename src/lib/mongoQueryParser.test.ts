@@ -22,6 +22,11 @@ describe("MongoDB filter parsing", () => {
     expect(parseMongoQuery(ejsonToMongoShell({ value: { $numberLong: "-9223372036854775808" } }))).toEqual({ value: { $numberLong: "-9223372036854775808" } });
   });
 
+  it("preserves MongoDB regular expressions that are not JavaScript literals", () => {
+    const filter = { path: { $regex: "^a/b\\d+$", $options: "ix" } };
+    expect(parseMongoQuery(ejsonToMongoShell(filter))).toEqual(filter);
+  });
+
   it("handles constructors and own properties without changing prototypes", () => {
     const result = parseMongoQuery(`{ "__proto__": { safe: true }, binary: BinData(128, "YWJj"), at: Timestamp(1, 2), rx: RegExp("a/b", "i") }`);
     expect(result).toEqual(Object.fromEntries([

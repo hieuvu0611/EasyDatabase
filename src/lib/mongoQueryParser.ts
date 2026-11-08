@@ -35,10 +35,6 @@ export const ejsonToMongoShell = (val: any): string => {
       if (k === "$minKey") return "MinKey()";
       if (k === "$maxKey") return "MaxKey()";
     }
-    if (keys.length === 2 && val.$regex !== undefined && val.$options !== undefined) {
-      return `/${val.$regex}/${val.$options}`;
-    }
-
     const parts = [];
     for (const key of keys) {
       const escapedKey = /^[a-zA-Z_]\w*$/.test(key) ? key : JSON.stringify(key);
