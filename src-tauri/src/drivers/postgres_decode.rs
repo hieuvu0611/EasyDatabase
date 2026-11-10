@@ -73,6 +73,10 @@ pub(super) fn decode_pg_raw(row: &PgRow, i: usize) -> Value {
     if format == PgValueFormat::Text {
         return Value::String(String::from_utf8_lossy(bytes).into_owned());
     }
+    if super::postgres_typed_value::needs_typed_array(&type_info) {
+        return super::postgres_typed_value::decode(Some(bytes), &type_info, DEFAULT_MONEY_SCALE)
+            .unwrap_or_else(|_| hex(bytes));
+    }
     let is_array =
         matches!(type_info.kind(), PgTypeKind::Array(_)) || type_info.name().ends_with("[]");
     if is_array {
@@ -249,12 +253,10 @@ fn format_numeric(b: &[u8]) -> Option<String> {
     })
 }
 
-/// MONEY's binary form is an i64 in the currency's minor unit; how many fractional digits
-/// that is depends on the session's `lc_monetary`. Cells are first rendered with 2, then
-/// re-rendered by `rescale_money` once the real scale is known (VND/JPY use 0).
+/// The raw decoder's fallback scale; money results use the actual session scale instead.
 const DEFAULT_MONEY_SCALE: u32 = 2;
 
-fn format_money(units: i64, scale: u32) -> String {
+pub(super) fn format_money(units: i64, scale: u32) -> String {
     let sign = if units < 0 { "-" } else { "" };
     let abs = units.unsigned_abs();
     let Some(divisor) = 10u64.checked_pow(scale).filter(|_| scale > 0) else {
@@ -264,37 +266,20 @@ fn format_money(units: i64, scale: u32) -> String {
     format!("{sign}{}.{:0width$}", abs / divisor, abs % divisor)
 }
 
-/// True for result columns whose cells `rescale_money` must re-render.
-pub(super) fn is_money_type(type_name: &str) -> bool {
-    matches!(type_name.to_ascii_uppercase().as_str(), "MONEY" | "MONEY[]")
-}
-
 /// Fractional digits of MONEY in this session.
-pub(super) async fn money_scale(conn: &mut sqlx::PgConnection) -> u32 {
-    sqlx::query_scalar::<_, i32>("SELECT scale(0::money::numeric)")
+pub(super) async fn money_scale(
+    conn: &mut sqlx::PgConnection,
+) -> Result<u32, crate::error::AppError> {
+    let scale = sqlx::query_scalar::<_, i32>("SELECT scale(0::money::numeric)")
         .fetch_one(conn)
         .await
+        .map_err(|e| {
+            crate::error::AppError::new(format!("Cannot determine PostgreSQL money scale: {e}"))
+        })?;
+    u32::try_from(scale)
         .ok()
-        .and_then(|s| u32::try_from(s).ok())
-        // Unreadable (e.g. aborted transaction): keep the common 2-digit rendering.
-        .unwrap_or(DEFAULT_MONEY_SCALE)
-}
-
-/// Re-renders a MONEY cell (or array of them) decoded with the default scale.
-pub(super) fn rescale_money(value: Value, scale: u32) -> Value {
-    if scale == DEFAULT_MONEY_SCALE {
-        return value;
-    }
-    match value {
-        Value::String(s) => match s.replacen('.', "", 1).parse::<i64>() {
-            Ok(units) => Value::String(format_money(units, scale)),
-            Err(_) => Value::String(s),
-        },
-        Value::Array(items) => {
-            Value::Array(items.into_iter().map(|v| rescale_money(v, scale)).collect())
-        }
-        other => other,
-    }
+        .filter(|scale| *scale <= 18)
+        .ok_or_else(|| crate::error::AppError::new("Unsupported PostgreSQL money scale"))
 }
 
 fn format_date(days: i32) -> String {
@@ -587,7 +572,7 @@ fn read_element<'a>(b: &'a [u8], at: &mut usize) -> Option<Option<&'a [u8]>> {
 
 // JSON array elements can themselves be arrays, strings, or JSON null. Preserve their
 // JSON text so they remain distinguishable from PostgreSQL dimensions and SQL NULL.
-fn decode_array_element(oid: u32, bytes: &[u8]) -> Value {
+pub(super) fn decode_array_element(oid: u32, bytes: &[u8]) -> Value {
     let json_bytes = match oid {
         JSON => Some(bytes),
         JSONB => bytes.get(1..),
@@ -603,12 +588,36 @@ fn decode_array_element(oid: u32, bytes: &[u8]) -> Value {
     decode_binary(oid, bytes)
 }
 
+/// Scalar elements whose decoded values can be rendered as array literals.
+#[must_use]
+pub(super) fn supports_bounds_oid(oid: u32) -> bool {
+    matches!(
+        oid,
+        BOOL | INT2
+            | INT4
+            | INT8
+            | 19
+            | 25
+            | 1042
+            | 1043
+            | FLOAT4
+            | FLOAT8
+            | NUMERIC
+            | UUID
+            | JSON
+            | JSONB
+    )
+}
+
 /// Any-dimensional array of any element type → nested JSON arrays.
-fn decode_array(b: &[u8]) -> Option<Value> {
+pub(super) fn decode_array(b: &[u8]) -> Option<Value> {
     let ndim = usize::try_from(be_i32(b, 0)?).ok()?;
     let elem_oid = u32::from_be_bytes(b.get(8..12)?.try_into().ok()?);
     let dims = (0..ndim)
         .map(|d| usize::try_from(be_i32(b, 12 + 8 * d)?).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let bounds = (0..ndim)
+        .map(|d| be_i32(b, 16 + 8 * d))
         .collect::<Option<Vec<_>>>()?;
     let mut at = 12 + 8 * ndim;
     let total: usize = if ndim == 0 { 0 } else { dims.iter().product() };
@@ -628,7 +637,24 @@ fn decode_array(b: &[u8]) -> Option<Value> {
             .map(|c| Value::Array(c.to_vec()))
             .collect();
     }
-    Some(Value::Array(flat))
+    let value = Value::Array(flat);
+    // These scalar types have unambiguous PostgreSQL array text representations.
+    // Retain bounds in the editable value instead of silently changing array indexes.
+    if bounds.iter().any(|lower| *lower != 1) && supports_bounds_oid(elem_oid) {
+        let dimensions = dims
+            .iter()
+            .zip(bounds)
+            .map(|(length, lower)| {
+                let upper = i64::from(lower) + i64::try_from(*length).ok()? - 1;
+                Some(format!("[{lower}:{upper}]"))
+            })
+            .collect::<Option<String>>()?;
+        return Some(Value::String(format!(
+            "{dimensions}={}",
+            super::postgres_write_types::array_literal(&value)
+        )));
+    }
+    Some(value)
 }
 
 /// Anonymous `ROW(...)` / composite values → JSON array of their fields.

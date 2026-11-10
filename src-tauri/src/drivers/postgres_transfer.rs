@@ -11,7 +11,7 @@ struct TransferColumn {
 
 // Track domain, array, composite and range references so nested money is never
 // silently emitted using a locale-dependent PostgreSQL literal.
-const MONEY_COLUMNS_SQL: &str = r#"
+pub(super) const STRUCTURED_TYPE_PATHS_SQL: &str = r#"
     WITH RECURSIVE type_walk(name, oid, seen, route) AS (
         SELECT a.attname::text, a.atttypid, ARRAY[a.atttypid], ''::text
         FROM pg_catalog.pg_attribute a
@@ -32,7 +32,12 @@ const MONEY_COLUMNS_SQL: &str = r#"
         ) child
         WHERE NOT child.oid = ANY(w.seen)
     )
-    SELECT name, route FROM type_walk WHERE oid = 'pg_catalog.money'::regtype
+    SELECT w.name, w.route, w.oid = 'pg_catalog.money'::regtype AS is_money
+    FROM type_walk w JOIN pg_catalog.pg_type t ON t.oid = w.oid
+    WHERE w.oid = 'pg_catalog.money'::regtype
+       OR (t.typcategory = 'A' AND w.route LIKE '%c%')
+       OR (t.typcategory = 'A' AND w.route LIKE '%a%')
+       OR (t.typtype = 'c' AND w.route LIKE '%a%')
 "#;
 
 impl PostgresDriver {
@@ -48,14 +53,17 @@ impl PostgresDriver {
                 "Cannot read table '{table}': column metadata is unavailable"
             )));
         }
-        let paths: Vec<(String, String)> = sqlx::query_as(MONEY_COLUMNS_SQL)
+        let paths: Vec<(String, String, bool)> = sqlx::query_as(STRUCTURED_TYPE_PATHS_SQL)
             .bind(&schema)
             .bind(clean_table)
             .fetch_all(&self.pool)
             .await?;
         let mut money_columns = HashMap::new();
         let mut nested_columns = std::collections::HashSet::new();
-        for (name, route) in paths {
+        for (name, route, is_money) in paths {
+            if !is_money {
+                continue;
+            }
             let arrays = route.chars().filter(|c| *c == 'a').count();
             let is_nested = route.contains(['c', 'r']);
             let unsupported_array = route

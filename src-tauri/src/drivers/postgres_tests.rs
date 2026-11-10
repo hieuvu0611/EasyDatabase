@@ -334,6 +334,10 @@ fn write_type(cast: &str, category: &str, base: &str) -> super::postgres_write_t
         cast: cast.into(),
         category: category.into(),
         base_name: base.into(),
+        money_kind: None,
+        nested_money: false,
+        nested_array: false,
+        array_identity_safe: false,
     }
 }
 

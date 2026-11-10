@@ -62,6 +62,324 @@ fn with_id(values: &serde_json::Map<String, Value>, id: i32) -> serde_json::Map<
 
 #[tokio::test]
 #[ignore = "requires ED_WRITE_TEST_PG_URL pointing to a disposable PostgreSQL"]
+async fn nonstandard_array_bounds_survive_grid_update() {
+    let url = std::env::var("ED_WRITE_TEST_PG_URL").unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("ed_bounds_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".t (id int PRIMARY KEY, data int[], precise numeric[]); \
+         INSERT INTO \"{schema}\".t VALUES (1, '[0:1][-1:0]={{{{1,2}},{{3,4}}}}', '[0:1]={{1.23,4.56}}')"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let driver = PostgresDriver {
+        pool: pool.clone(),
+        schema: std::sync::RwLock::new(schema.clone()),
+        type_cache: std::sync::RwLock::new(HashMap::new()),
+    };
+    let displayed = driver
+        .run_query("SELECT data, precise FROM t WHERE id = 1")
+        .await
+        .unwrap();
+    let edited = displayed.rows[0][0]
+        .as_str()
+        .unwrap()
+        .replace("\"2\"", "\"9\"");
+    driver
+        .update_row(UpdateRowInput {
+            table: "t".into(),
+            namespace: Some(schema.clone()),
+            pk_column: "id".into(),
+            pk_value: json!(1),
+            values: serde_json::Map::from_iter([
+                ("data".into(), json!(edited)),
+                ("precise".into(), displayed.rows[0][1].clone()),
+            ]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (dimensions, first, edited, numeric_dims, numeric_value): (String, i32, i32, String, String) = sqlx::query_as(&format!(
+        "SELECT array_dims(data), data[0][-1], data[0][0], array_dims(precise), precise[0]::text FROM \"{schema}\".t WHERE id = 1"
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dimensions, "[0:1][-1:0]");
+    assert_eq!(first, 1);
+    assert_eq!(edited, 9);
+    assert_eq!(numeric_dims, "[0:1]");
+    assert_eq!(numeric_value, "1.23");
+    sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires ED_WRITE_TEST_PG_URL pointing to a disposable PostgreSQL"]
+async fn changed_array_bounds_reject_lossy_updates_atomically() {
+    let url = std::env::var("ED_WRITE_TEST_PG_URL").unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("ed_bounds_guard_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA \"{schema}\"; CREATE TABLE \"{schema}\".t (id int PRIMARY KEY, data money[], note int); \
+         INSERT INTO \"{schema}\".t VALUES (1, ARRAY[1::money, 2::money], 0)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let driver = PostgresDriver {
+        pool: pool.clone(),
+        schema: std::sync::RwLock::new(schema.clone()),
+        type_cache: std::sync::RwLock::new(HashMap::new()),
+    };
+    let displayed = driver
+        .run_query("SELECT data FROM t WHERE id = 1")
+        .await
+        .unwrap();
+    sqlx::query(&format!(
+        "UPDATE \"{schema}\".t SET data = '[0:1]={{1,2}}'::numeric[]::money[] WHERE id = 1"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let update = |values| UpdateRowInput {
+        table: "t".into(),
+        namespace: Some(schema.clone()),
+        pk_column: "id".into(),
+        pk_value: json!(1),
+        values,
+        ..Default::default()
+    };
+    let attempted = serde_json::Map::from_iter([("data".into(), displayed.rows[0][0].clone())]);
+    let err = match driver.update_row(update(attempted.clone())).await {
+        Ok(_) => panic!("a stale array without bounds must not be written"),
+        Err(err) => err,
+    };
+    assert!(err.0.contains("non-default lower bounds"), "{err}");
+    let batch = driver
+        .apply_batch_edits(BatchEditInput {
+            table: "t".into(),
+            namespace: Some(schema.clone()),
+            updates: vec![
+                update(serde_json::Map::from_iter([("note".into(), json!(1))])),
+                update(attempted),
+            ],
+            inserts: vec![],
+            deletes: vec![],
+        })
+        .await;
+    assert!(batch.is_err());
+    let (dimensions, note): (String, i32) = sqlx::query_as(&format!(
+        "SELECT array_dims(data), note FROM \"{schema}\".t WHERE id = 1"
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dimensions, "[0:1]");
+    assert_eq!(note, 0, "the first batch update must roll back");
+    driver
+        .update_row(update(serde_json::Map::from_iter([(
+            "note".into(),
+            json!(2),
+        )])))
+        .await
+        .unwrap();
+    sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires ED_WRITE_TEST_PG_URL pointing to a disposable PostgreSQL"]
+async fn array_primary_keys_do_not_target_a_different_lower_bound() {
+    let url = std::env::var("ED_WRITE_TEST_PG_URL").unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("ed_array_pk_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA \"{schema}\"; \
+         CREATE TABLE \"{schema}\".money_keys (k money[] PRIMARY KEY); \
+         INSERT INTO \"{schema}\".money_keys VALUES ('[0:1]={{1,2}}'::numeric[]::money[]), (ARRAY[1::money,2::money]); \
+         CREATE TABLE \"{schema}\".text_keys (k text[] PRIMARY KEY); \
+         INSERT INTO \"{schema}\".text_keys VALUES ('[0:1]={{a,b}}'), (ARRAY['a','b']); \
+         CREATE TABLE \"{schema}\".date_keys (k date[] PRIMARY KEY); \
+         INSERT INTO \"{schema}\".date_keys VALUES ('[0:1]={{2020-01-01,2020-01-02}}'), (ARRAY['2020-01-01'::date,'2020-01-02'::date]);"
+    ))
+    .execute(&pool).await.unwrap();
+    let driver = PostgresDriver {
+        pool: pool.clone(),
+        schema: std::sync::RwLock::new(schema.clone()),
+        type_cache: std::sync::RwLock::new(HashMap::new()),
+    };
+    let money = driver
+        .run_query("SELECT k FROM money_keys WHERE array_lower(k, 1) = 0")
+        .await
+        .unwrap();
+    assert_eq!(money.rows[0][0], json!("[0:1]={\"1.00\",\"2.00\"}"));
+    let delete = |table: &str, key| DeleteRowInput {
+        table: table.into(),
+        namespace: Some(schema.clone()),
+        pk_column: "k".into(),
+        pk_value: key,
+        ..Default::default()
+    };
+    driver
+        .delete_row(delete("money_keys", money.rows[0][0].clone()))
+        .await
+        .unwrap();
+    let remaining_money: i32 = sqlx::query_scalar(&format!(
+        "SELECT array_lower(k, 1) FROM \"{schema}\".money_keys"
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining_money, 1);
+    let text = driver
+        .run_query("SELECT k FROM text_keys WHERE array_lower(k, 1) = 0")
+        .await
+        .unwrap();
+    driver
+        .delete_row(delete("text_keys", text.rows[0][0].clone()))
+        .await
+        .unwrap();
+    let remaining: i32 = sqlx::query_scalar(&format!(
+        "SELECT array_lower(k, 1) FROM \"{schema}\".text_keys"
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 1);
+    let dates = driver
+        .run_query("SELECT k FROM date_keys WHERE array_lower(k, 1) = 0")
+        .await
+        .unwrap();
+    assert!(driver
+        .delete_row(delete("date_keys", dates.rows[0][0].clone()))
+        .await
+        .is_err());
+    let date_count: i64 =
+        sqlx::query_scalar(&format!("SELECT count(*) FROM \"{schema}\".date_keys"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(date_count, 2);
+    sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires ED_WRITE_TEST_PG_URL pointing to a disposable PostgreSQL"]
+async fn composite_arrays_are_not_rewritten_without_bounds_metadata() {
+    let url = std::env::var("ED_WRITE_TEST_PG_URL").unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("ed_composite_bounds_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA \"{schema}\"; CREATE TYPE \"{schema}\".pair AS (items int[], label text); \
+         CREATE TABLE \"{schema}\".t (id int PRIMARY KEY, data \"{schema}\".pair, note int); \
+         INSERT INTO \"{schema}\".t VALUES (1, ROW('[0:1]={{1,2}}'::int[], 'old'), 0)"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let driver = PostgresDriver {
+        pool: pool.clone(),
+        schema: std::sync::RwLock::new(schema.clone()),
+        type_cache: std::sync::RwLock::new(HashMap::new()),
+    };
+    let update = |values| UpdateRowInput {
+        table: "t".into(),
+        namespace: Some(schema.clone()),
+        pk_column: "id".into(),
+        pk_value: json!(1),
+        values,
+        ..Default::default()
+    };
+    let result = driver
+        .update_row(update(serde_json::Map::from_iter([(
+            "data".into(),
+            json!([[1, 2], "new"]),
+        )])))
+        .await;
+    let error = match result {
+        Ok(_) => panic!("composite with nested array must not be silently rewritten"),
+        Err(err) => err,
+    };
+    assert!(error.0.contains("nested PostgreSQL arrays"), "{error}");
+    driver
+        .update_row(update(serde_json::Map::from_iter([(
+            "note".into(),
+            json!(1),
+        )])))
+        .await
+        .unwrap();
+    let (bounds, label, note): (String, String, i32) = sqlx::query_as(&format!(
+        "SELECT array_dims((data).items), (data).label, note FROM \"{schema}\".t WHERE id = 1"
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((bounds.as_str(), label.as_str(), note), ("[0:1]", "old", 1));
+    sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires ED_WRITE_TEST_PG_URL pointing to a disposable PostgreSQL"]
+async fn control_characters_survive_array_and_composite_edits() {
+    let url = std::env::var("ED_WRITE_TEST_PG_URL").unwrap();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("ed_control_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!(
+        "CREATE SCHEMA \"{schema}\"; CREATE TYPE \"{schema}\".pair AS (label text, payload text); \
+         CREATE TABLE \"{schema}\".t (id int PRIMARY KEY, tags text[], pair \"{schema}\".pair); \
+         INSERT INTO \"{schema}\".t VALUES (1, ARRAY['old', 'a'||chr(1)||'b', E'\\\\xdead'], ROW('old', 'a'||chr(1)||'b'))"
+    )).execute(&pool).await.unwrap();
+    let driver = PostgresDriver {
+        pool: pool.clone(),
+        schema: std::sync::RwLock::new(schema.clone()),
+        type_cache: std::sync::RwLock::new(HashMap::new()),
+    };
+    let mut shown = driver
+        .run_query("SELECT tags, pair FROM t WHERE id = 1")
+        .await
+        .unwrap()
+        .rows
+        .remove(0);
+    shown[0][0] = json!("new");
+    shown[1][0] = json!("new");
+    driver
+        .update_row(UpdateRowInput {
+            table: "t".into(),
+            namespace: Some(schema.clone()),
+            pk_column: "id".into(),
+            pk_value: json!(1),
+            values: serde_json::Map::from_iter([
+                ("tags".into(), shown[0].clone()),
+                ("pair".into(), shown[1].clone()),
+            ]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let stored: (String, String, String) = sqlx::query_as(&format!(
+        "SELECT encode(convert_to(tags[2], 'UTF8'), 'hex'), encode(convert_to((pair).payload, 'UTF8'), 'hex'), tags[3] FROM \"{schema}\".t WHERE id = 1"
+    )).fetch_one(&pool).await.unwrap();
+    assert_eq!(stored, ("610162".into(), "610162".into(), "\\xdead".into()));
+    sqlx::query(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires ED_WRITE_TEST_PG_URL pointing to a disposable PostgreSQL"]
 async fn write_round_trip_preserves_every_displayed_type() {
     let url = std::env::var("ED_WRITE_TEST_PG_URL")
         .unwrap_or_else(|e| panic!("ED_WRITE_TEST_PG_URL: {e}"));

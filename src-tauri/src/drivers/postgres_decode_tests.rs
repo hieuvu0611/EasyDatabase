@@ -109,6 +109,22 @@ fn multi_dimensional_array_with_null_is_nested() {
 }
 
 #[test]
+fn arrays_with_nonstandard_lower_bounds_keep_their_dimensions() {
+    let mut bytes = Vec::new();
+    for value in [2i32, 0, 23, 2, 0, 2, -1] {
+        bytes.extend(value.to_be_bytes());
+    }
+    for value in [1i32, 2, 3, 4] {
+        bytes.extend(4i32.to_be_bytes());
+        bytes.extend(value.to_be_bytes());
+    }
+    assert_eq!(
+        decode_array(&bytes),
+        Some(json!("[0:1][-1:0]={{\"1\",\"2\"},{\"3\",\"4\"}}"))
+    );
+}
+
+#[test]
 fn network_and_binary_types_are_readable() {
     assert_eq!(
         decode_binary(INET, &[2, 32, 0, 4, 192, 168, 1, 1]),
@@ -169,15 +185,9 @@ fn tsquery_and_bc_dates_render_in_parseable_form() {
 }
 
 #[test]
-fn money_is_rerendered_with_the_session_scale() {
+fn money_units_are_rendered_with_the_session_scale() {
     // 1250 minor units: `12.50` in USD (scale 2), `1250` in VND (scale 0).
-    let shown = decode_binary(MONEY, &1250i64.to_be_bytes());
-    assert_eq!(shown, json!("12.50"));
-    assert_eq!(rescale_money(shown.clone(), 2), json!("12.50"));
-    assert_eq!(rescale_money(shown, 0), json!("1250"));
-    assert_eq!(
-        rescale_money(json!(["-0.05", null]), 3),
-        json!(["-0.005", null])
-    );
-    assert!(is_money_type("MONEY[]") && !is_money_type("NUMERIC"));
+    assert_eq!(format_money(1250, 2), "12.50");
+    assert_eq!(format_money(1250, 0), "1250");
+    assert_eq!(format_money(-5, 3), "-0.005");
 }

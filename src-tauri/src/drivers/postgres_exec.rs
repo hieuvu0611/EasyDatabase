@@ -207,7 +207,9 @@ pub(super) async fn run_statements(
             let mut rows = Vec::new();
             let mut columns: Vec<String> = Vec::new();
             let mut col_decoders: Vec<PgColumnType> = Vec::new();
-            let mut money_cols: Vec<usize> = Vec::new();
+            let mut column_types: Vec<sqlx::postgres::PgTypeInfo> = Vec::new();
+            let mut money_cols: Vec<(usize, sqlx::postgres::PgTypeInfo)> = Vec::new();
+            let mut pending_money: Vec<Vec<Option<Vec<u8>>>> = Vec::new();
 
             while let Some(row_result) = stream.next().await {
                 let row = match row_result {
@@ -234,42 +236,52 @@ pub(super) async fn run_statements(
                         .iter()
                         .map(|c| classify_pg_type(c.type_info().name()))
                         .collect();
+                    column_types = row
+                        .columns()
+                        .iter()
+                        .map(|column| column.type_info().clone())
+                        .collect();
                     money_cols = row
                         .columns()
                         .iter()
                         .enumerate()
-                        .filter(|(_, c)| is_money_type(c.type_info().name()))
-                        .map(|(i, _)| i)
+                        .filter(|(_, c)| postgres_money_value::contains_money(c.type_info()))
+                        .map(|(i, c)| (i, c.type_info().clone()))
                         .collect();
                 }
                 let cells: Vec<Value> = col_decoders
                     .iter()
                     .enumerate()
-                    .map(|(i, dec)| decode_pg_cell(&row, i, *dec))
+                    .map(|(i, dec)| {
+                        if money_cols.iter().any(|(index, _)| *index == i) {
+                            Value::Null
+                        } else {
+                            decode_pg_cell(&row, i, *dec)
+                        }
+                    })
                     .collect();
+                if !money_cols.is_empty() {
+                    pending_money.push(
+                        money_cols
+                            .iter()
+                            .map(|(i, _)| postgres_typed_value::capture(&row, *i))
+                            .collect::<Result<_, _>>()?,
+                    );
+                }
                 rows.push(cells);
                 if rows.len() >= row_cap {
                     break;
                 }
             }
             drop(stream);
+            postgres_money_value::reject_opaque_money(&mut *conn, &column_types).await?;
             if !money_cols.is_empty() {
-                let scale = money_scale(&mut *conn).await;
-                rows = rows
-                    .into_iter()
-                    .map(|row| {
-                        row.into_iter()
-                            .enumerate()
-                            .map(|(i, v)| {
-                                if money_cols.contains(&i) {
-                                    rescale_money(v, scale)
-                                } else {
-                                    v
-                                }
-                            })
-                            .collect()
-                    })
-                    .collect();
+                let scale = money_scale(&mut *conn).await?;
+                for (row, raw_values) in rows.iter_mut().zip(pending_money) {
+                    for ((i, ty), bytes) in money_cols.iter().zip(raw_values) {
+                        row[*i] = postgres_typed_value::decode(bytes.as_deref(), ty, scale)?;
+                    }
+                }
             }
 
             let row_count = rows.len();

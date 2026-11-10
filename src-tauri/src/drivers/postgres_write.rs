@@ -16,6 +16,12 @@ impl PostgresDriver {
 
         let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let casts = self.load_write_types(&schema, table_clean).await?;
+        validate_write_values(
+            values
+                .iter()
+                .map(|(column, value)| (column.as_str(), value)),
+            &casts,
+        )?;
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),
@@ -71,6 +77,18 @@ impl PostgresDriver {
         let (schema, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
         let casts = self.load_write_types(&schema, table_clean).await?;
+        validate_write_values(
+            input
+                .values
+                .iter()
+                .map(|(column, value)| (column.as_str(), value)),
+            &casts,
+        )?;
+        validate_write_columns(pk_pairs.iter().map(|(column, _)| *column), &casts)?;
+        validate_identity_values(
+            pk_pairs.iter().map(|(column, value)| (*column, *value)),
+            &casts,
+        )?;
         crate::drivers::row_identity::validate_primary_key_rows(
             &input.table,
             &columns,
@@ -95,8 +113,9 @@ impl PostgresDriver {
         let mut set_clauses = Vec::new();
         let mut param_index = 1;
         for col in values.keys() {
-            let placeholder = write_param(
+            let placeholder = update_param(
                 param_index,
+                col,
                 col_types.get(col).map_or("", String::as_str),
                 casts.get(col),
             );
@@ -159,6 +178,11 @@ impl PostgresDriver {
         let (schema, table_clean) = self.resolve_table_in(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
         let casts = self.load_write_types(&schema, table_clean).await?;
+        validate_write_columns(pk_pairs.iter().map(|(column, _)| *column), &casts)?;
+        validate_identity_values(
+            pk_pairs.iter().map(|(column, value)| (*column, *value)),
+            &casts,
+        )?;
         crate::drivers::row_identity::validate_primary_key_rows(
             &input.table,
             &columns,
@@ -216,6 +240,44 @@ impl PostgresDriver {
             self.resolve_batch_table(&input.table, input.namespace.as_deref());
         let columns = self.describe_exact_table(&schema, table_clean).await?;
         let casts = self.load_write_types(&schema, table_clean).await?;
+        for update in &input.updates {
+            validate_write_values(
+                update
+                    .values
+                    .iter()
+                    .map(|(column, value)| (column.as_str(), value)),
+                &casts,
+            )?;
+            validate_write_values(
+                update
+                    .expected
+                    .iter()
+                    .map(|(column, value)| (column.as_str(), value)),
+                &casts,
+            )?;
+            validate_write_columns(update.pk_pairs()?.iter().map(|(column, _)| *column), &casts)?;
+            validate_identity_values(
+                update
+                    .expected
+                    .iter()
+                    .map(|(column, value)| (column.as_str(), value)),
+                &casts,
+            )?;
+            validate_identity_values(update.pk_pairs()?.into_iter(), &casts)?;
+        }
+        for insert in &input.inserts {
+            validate_write_values(
+                insert
+                    .values
+                    .iter()
+                    .map(|(column, value)| (column.as_str(), value)),
+                &casts,
+            )?;
+        }
+        for delete in &input.deletes {
+            validate_write_columns(delete.pk_pairs()?.iter().map(|(column, _)| *column), &casts)?;
+            validate_identity_values(delete.pk_pairs()?.into_iter(), &casts)?;
+        }
         if !input.updates.is_empty() || !input.deletes.is_empty() {
             let mut key_rows = Vec::with_capacity(input.updates.len() + input.deletes.len());
             for upd in &input.updates {
@@ -401,6 +463,15 @@ impl PostgresDriver {
         }
         let (schema, table_clean) = self.resolve_table_in(table, namespace);
         let casts = self.load_write_types(&schema, table_clean).await?;
+        for row in &rows {
+            validate_write_values(
+                columns
+                    .iter()
+                    .zip(row)
+                    .map(|(column, value)| (column.as_str(), value)),
+                &casts,
+            )?;
+        }
         let table_quoted = format!(
             "\"{}\".\"{}\"",
             schema.replace('"', "\"\""),

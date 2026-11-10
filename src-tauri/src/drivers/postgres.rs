@@ -24,15 +24,22 @@ use crate::model::{
 
 #[path = "postgres_decode.rs"]
 mod postgres_decode;
+#[path = "postgres_money_value.rs"]
+mod postgres_money_value;
 #[path = "postgres_nested_transfer.rs"]
 mod postgres_nested_transfer;
+#[path = "postgres_typed_value.rs"]
+mod postgres_typed_value;
 #[path = "postgres_types.rs"]
 mod postgres_types;
 #[path = "postgres_write_types.rs"]
 mod postgres_write_types;
-use self::postgres_decode::{is_money_type, money_scale, rescale_money};
+use self::postgres_decode::money_scale;
 use self::postgres_types::*;
-use self::postgres_write_types::{bind_write_value, write_param};
+use self::postgres_write_types::{
+    bind_write_value, validate_identity_values, validate_write_columns, validate_write_values,
+    write_param,
+};
 #[path = "postgres_exec.rs"]
 mod postgres_exec;
 #[allow(unused_imports)]
@@ -334,6 +341,11 @@ impl Driver for PostgresDriver {
             .execute(&mut conn)
             .await?;
         let describe = (&mut conn).describe(&sql).await?;
+        postgres_money_value::reject_opaque_money(
+            &mut conn,
+            describe.columns().iter().map(|column| column.type_info()),
+        )
+        .await?;
         let columns: Vec<Arc<str>> = describe
             .columns()
             .iter()
@@ -345,12 +357,12 @@ impl Driver for PostgresDriver {
             .map(|c| classify_pg_type(c.type_info().name()))
             .collect();
 
-        let money_scale = if describe
+        let has_money = describe
             .columns()
             .iter()
-            .any(|c| is_money_type(c.type_info().name()))
-        {
-            Some(money_scale(&mut conn).await)
+            .any(|c| postgres_money_value::contains_money(c.type_info()));
+        let money_scale = if has_money {
+            Some(money_scale(&mut conn).await?)
         } else {
             None
         };
@@ -365,14 +377,24 @@ impl Driver for PostgresDriver {
                 .zip(&decoders)
                 .enumerate()
                 .map(|(i, (col, decoder))| {
-                    let value = decode_pg_cell(&row, i, *decoder);
-                    let is_money = is_money_type(row.columns()[i].type_info().name());
-                    match money_scale {
-                        Some(scale) if is_money => (col.clone(), rescale_money(value, scale)),
-                        _ => (col.clone(), value),
-                    }
+                    let value = match money_scale {
+                        Some(scale)
+                            if postgres_money_value::contains_money(
+                                row.columns()[i].type_info(),
+                            ) =>
+                        {
+                            let bytes = postgres_typed_value::capture(&row, i)?;
+                            postgres_typed_value::decode(
+                                bytes.as_deref(),
+                                row.columns()[i].type_info(),
+                                scale,
+                            )?
+                        }
+                        _ => decode_pg_cell(&row, i, *decoder),
+                    };
+                    Ok((col.clone(), value))
                 })
-                .collect();
+                .collect::<Result<_, AppError>>()?;
             batcher.push(record).await?;
         }
         drop(stream);
@@ -681,6 +703,12 @@ impl Driver for PostgresDriver {
 #[path = "postgres_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "postgres_array_bounds_live_tests.rs"]
+mod array_bounds_live_tests;
+#[cfg(test)]
+#[path = "postgres_nested_money_live_tests.rs"]
+mod nested_money_live_tests;
 #[cfg(test)]
 #[path = "postgres_write_live_tests.rs"]
 mod write_live_tests;

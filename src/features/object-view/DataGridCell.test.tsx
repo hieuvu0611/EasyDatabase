@@ -317,6 +317,25 @@ describe("DataGridCell", () => {
       });
     });
 
+    it.each(["integer[]", "money[]", "array"])(
+      "preserves PostgreSQL array bounds when editing %s",
+      async (dataType) => {
+        const onSave = vi.fn();
+        const original = '[0:1]={"1","2"}';
+        const edited = '[0:1]={"1","3"}';
+        setMockStore({ editingCell: { rowIndex: 0, column: "test_column" } });
+        renderCell({ value: original, onSave, dataType });
+
+        const input = screen.getByRole("textbox");
+        fireEvent.change(input, { target: { value: edited } });
+        fireEvent.keyDown(input, { key: "Enter" });
+
+        await waitFor(() => {
+          expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ newValue: edited }));
+        });
+      },
+    );
+
     it.each([
       ["42", 42],
       ["-1.5", -1.5],

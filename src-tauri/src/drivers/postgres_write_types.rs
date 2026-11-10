@@ -9,6 +9,7 @@
 //! PostgreSQL literal syntax before binding.
 
 use super::*;
+use crate::drivers::sql_money::MoneyKind;
 
 /// Exact type of one column, as needed to cast a text parameter into it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +20,14 @@ pub(super) struct PgWriteType {
     pub category: String,
     /// Internal name of the (domain base) type, e.g. `hstore`.
     pub base_name: String,
+    /// Money is identified by the built-in type OID, not an unqualified name.
+    pub money_kind: Option<MoneyKind>,
+    /// Structured money values cannot safely be parsed using a locale-dependent literal.
+    pub nested_money: bool,
+    /// Nested array bounds cannot be reconstructed from the displayed composite value.
+    pub nested_array: bool,
+    /// The decoder preserves dimensions for this array's element type.
+    pub array_identity_safe: bool,
 }
 
 pub(super) type WriteTypes = HashMap<String, PgWriteType>;
@@ -27,13 +36,16 @@ const WRITE_TYPES_SQL: &str = "\
     SELECT a.attname::text, \
            quote_ident(tn.nspname) || '.' || quote_ident(t.typname), \
            COALESCE(bt.typcategory, t.typcategory)::text, \
-           COALESCE(bt.typname, t.typname)::text \
+           COALESCE(bt.typname, t.typname)::text, COALESCE(bt.oid, t.oid)::bigint, \
+           COALESCE(eb.oid, e.oid, 0)::bigint, COALESCE(COALESCE(eb.typtype, e.typtype) = 'e', false) \
     FROM pg_catalog.pg_attribute a \
     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
     JOIN pg_catalog.pg_namespace cn ON cn.oid = c.relnamespace \
     JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
     JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace \
     LEFT JOIN pg_catalog.pg_type bt ON t.typtype = 'd' AND bt.oid = t.typbasetype \
+    LEFT JOIN pg_catalog.pg_type e ON e.oid = COALESCE(bt.typelem, t.typelem) \
+    LEFT JOIN pg_catalog.pg_type eb ON e.typtype = 'd' AND eb.oid = e.typbasetype \
     WHERE cn.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped";
 
 impl PostgresDriver {
@@ -43,30 +55,126 @@ impl PostgresDriver {
         schema: &str,
         table: &str,
     ) -> Result<WriteTypes, AppError> {
-        let rows: Vec<(String, String, String, String)> = sqlx::query_as(WRITE_TYPES_SQL)
-            .bind(schema)
-            .bind(table)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| {
-                AppError::new(format!(
-                    "failed to read column types of \"{schema}\".\"{table}\": {e}"
-                ))
-            })?;
+        let rows: Vec<(String, String, String, String, i64, i64, bool)> =
+            sqlx::query_as(WRITE_TYPES_SQL)
+                .bind(schema)
+                .bind(table)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| {
+                    AppError::new(format!(
+                        "failed to read column types of \"{schema}\".\"{table}\": {e}"
+                    ))
+                })?;
+        let paths: Vec<(String, String, bool)> =
+            sqlx::query_as(super::postgres_transfer::STRUCTURED_TYPE_PATHS_SQL)
+                .bind(schema)
+                .bind(table)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| {
+                    AppError::new(format!(
+                        "failed to inspect money types of \"{schema}\".\"{table}\": {e}"
+                    ))
+                })?;
+        let nested_money_columns: std::collections::HashSet<&str> = paths
+            .iter()
+            .filter(|(_, route, is_money)| {
+                *is_money
+                    && (route.contains(['c', 'r'])
+                        || route.matches('a').count() > 1
+                        || route.contains("ad"))
+            })
+            .map(|(name, _, _)| name.as_str())
+            .collect();
+        let nested_array_columns: std::collections::HashSet<&str> = paths
+            .iter()
+            .filter(|(_, _, is_money)| !*is_money)
+            .map(|(name, _, _)| name.as_str())
+            .collect();
         Ok(rows
             .into_iter()
-            .map(|(name, cast, category, base_name)| {
-                (
-                    name,
-                    PgWriteType {
-                        cast,
-                        category,
-                        base_name,
-                    },
-                )
-            })
+            .map(
+                |(name, cast, category, base_name, base_oid, element_oid, element_is_enum)| {
+                    let nested_money = nested_money_columns.contains(name.as_str());
+                    let nested_array = nested_array_columns.contains(name.as_str());
+                    let array_identity_safe = element_is_enum
+                        || u32::try_from(element_oid).ok().is_some_and(|oid| {
+                            oid == 790 || super::postgres_decode::supports_bounds_oid(oid)
+                        });
+                    (
+                        name,
+                        PgWriteType {
+                            cast,
+                            category,
+                            base_name,
+                            money_kind: match base_oid {
+                                790 => Some(MoneyKind::Scalar),
+                                791 => Some(MoneyKind::Array),
+                                _ => None,
+                            },
+                            nested_money,
+                            nested_array,
+                            array_identity_safe,
+                        },
+                    )
+                },
+            )
             .collect())
     }
+}
+
+pub(super) fn validate_write_columns<'a>(
+    columns: impl IntoIterator<Item = &'a str>,
+    types: &WriteTypes,
+) -> Result<(), AppError> {
+    for column in columns {
+        if types.get(column).is_some_and(|ty| ty.nested_money) {
+            return Err(AppError::new(format!(
+                "Cannot safely edit or identify column '{column}': structured PostgreSQL money values are locale-dependent"
+            )));
+        }
+        if types.get(column).is_some_and(|ty| ty.nested_array) {
+            return Err(AppError::new(format!(
+                "Cannot safely edit or identify column '{column}': nested PostgreSQL arrays may have non-default lower bounds"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_write_values<'a>(
+    values: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    types: &WriteTypes,
+) -> Result<(), AppError> {
+    validate_write_columns(
+        values
+            .into_iter()
+            .filter_map(|(column, value)| (!value.is_null()).then_some(column)),
+        types,
+    )
+}
+
+/// A JSON array without bounds is ambiguous for types whose decoder cannot preserve them.
+pub(super) fn validate_identity_values<'a>(
+    values: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    types: &WriteTypes,
+) -> Result<(), AppError> {
+    for (column, value) in values {
+        let Some(ty) = types.get(column) else {
+            continue;
+        };
+        let explicit_bounds = value.as_str().is_some_and(|text| {
+            let text = text.trim();
+            text.starts_with('[') && text.contains("]=")
+        });
+        if ty.category == "A" && !ty.array_identity_safe && !value.is_null() && !explicit_bounds {
+            return Err(AppError::new(format!(
+                "Cannot safely identify a row by PostgreSQL array column '{column}' without explicit bounds"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Placeholder for parameter `n` of a column. Falls back to the legacy form when the
@@ -74,17 +182,17 @@ impl PostgresDriver {
 #[must_use]
 pub(super) fn write_param(n: usize, info_type: &str, cast: Option<&PgWriteType>) -> String {
     match cast {
-        Some(t) if matches!(t.base_name.as_str(), "money" | "_money") => {
-            let (numeric, money) = if t.base_name == "money" {
-                ("numeric", "money")
-            } else {
-                ("numeric[]", "money[]")
+        Some(t) => {
+            let (numeric, money) = match t.money_kind {
+                Some(MoneyKind::Scalar) => ("numeric", "money"),
+                Some(MoneyKind::Array) => ("numeric[]", "money[]"),
+                None => return format!("${n}::text::{}", t.cast),
             };
             let input = format!("${n}::text::{numeric}");
             let converted = format!("({input})::{money}");
-            format!("(CASE WHEN ({converted})::{numeric} IS NOT DISTINCT FROM {input} THEN {converted} ELSE ('Money value cannot be represented in target lc_monetary ' || current_setting('lc_monetary'))::{money} END)::{}", t.cast)
+            // Keep the error cast volatile so PostgreSQL cannot evaluate it while planning.
+            format!("(CASE WHEN ({converted})::{numeric} IS NOT DISTINCT FROM {input} THEN {converted} ELSE ('Money value cannot be represented in target lc_monetary ' || current_setting('lc_monetary') || pg_catalog.clock_timestamp()::text)::{money} END)::{}", t.cast)
         }
-        Some(t) => format!("${n}::text::{}", t.cast),
         None if info_type.to_lowercase().contains("uuid") => format!("${n}::uuid"),
         None => format!("${n}"),
     }
@@ -173,7 +281,7 @@ fn scalar_text(v: &Value) -> String {
 }
 
 /// `["a", null, ["b"]]` → `{"a",NULL,{"b"}}`.
-fn array_literal(v: &Value) -> String {
+pub(super) fn array_literal(v: &Value) -> String {
     match v {
         Value::Array(items) => {
             let inner: Vec<String> = items.iter().map(array_literal).collect();

@@ -122,9 +122,10 @@ pub(crate) fn render(value: &Value) -> Option<String> {
     let literal = text_literal(Some(text));
     let input = format!("{literal}::{numeric}");
     let converted = format!("({input})::{money}");
+    // Keep the error cast volatile so PostgreSQL cannot evaluate it while planning.
     Some(format!(
         "(CASE WHEN ({converted})::{numeric} IS NOT DISTINCT FROM {input} THEN {converted} \
-         ELSE ('Money value cannot be represented in target lc_monetary ' || current_setting('lc_monetary'))::{money} END)"
+         ELSE ('Money value cannot be represented in target lc_monetary ' || current_setting('lc_monetary') || pg_catalog.clock_timestamp()::text)::{money} END)"
     ))
 }
 

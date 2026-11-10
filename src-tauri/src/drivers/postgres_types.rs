@@ -73,6 +73,29 @@ pub(super) fn decode_pg_cell(
     res.unwrap_or_else(|_| decode_pg_raw(row, i))
 }
 
+/// Reject a lossy update against the current row, in the same SQL statement that writes it.
+/// The volatile error expression must not be folded by PostgreSQL's planner.
+#[must_use]
+pub(super) fn update_param(
+    n: usize,
+    column: &str,
+    info_type: &str,
+    cast: Option<&PgWriteType>,
+) -> String {
+    let value = write_param(n, info_type, cast);
+    let Some(ty) = cast.filter(|ty| ty.category == "A") else {
+        return value;
+    };
+    let column = format!("\"{}\"", column.replace('"', "\"\""));
+    format!(
+        "(CASE WHEN ${n}::text IS NULL OR left(ltrim(${n}::text), 1) = '[' OR NOT EXISTS \
+         (SELECT 1 FROM generate_series(1, coalesce(array_ndims({column}), 0)) AS ed_dim(i) \
+         WHERE array_lower({column}, ed_dim.i) <> 1) THEN {value} \
+         ELSE ('Cannot safely update PostgreSQL array with non-default lower bounds: ' || pg_catalog.clock_timestamp()::text)::{} END)",
+        ty.cast
+    )
+}
+
 /// Builds the `UPDATE ... SET ... WHERE ...` statement for a single row in `apply_batch_edits`,
 /// including NULL-safe optimistic lock predicates for every column in `upd.expected`.
 /// Columns found in `casts` get `$n::text::<type>` placeholders (see `postgres_write_types`).
@@ -87,7 +110,7 @@ pub(super) fn build_batch_update_sql(
     let mut param_index = 1;
     let mut set_clauses = Vec::new();
     for col in upd.values.keys() {
-        let placeholder = write_param(param_index, info(col), casts.get(col));
+        let placeholder = update_param(param_index, col, info(col), casts.get(col));
         set_clauses.push(format!("\"{}\" = {placeholder}", col.replace('"', "\"\"")));
         param_index += 1;
     }
