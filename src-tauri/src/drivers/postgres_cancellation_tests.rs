@@ -361,11 +361,12 @@ async fn cancellable_read_only_query_rejects_writes_hidden_in_a_function() {
         schema: RwLock::new("public".into()),
         type_cache: RwLock::new(HashMap::new()),
     };
-    sqlx::query("CREATE TABLE cancel_read_only_test (id int)")
+    let table = format!("cancel_read_only_test_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE TABLE {table} (id int)"))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("CREATE FUNCTION pg_temp.cancel_write_test() RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO cancel_read_only_test VALUES (1); RETURN 1; END $$").execute(&pool).await.unwrap();
+    sqlx::query(&format!("CREATE FUNCTION pg_temp.cancel_write_test() RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO {table} VALUES (1); RETURN 1; END $$")).execute(&pool).await.unwrap();
     let (_sender, receiver) = tokio::sync::watch::channel(false);
     let result = driver
         .run_cancellable_query_in(
@@ -376,11 +377,15 @@ async fn cancellable_read_only_query_rejects_writes_hidden_in_a_function() {
             Arc::new(|_| {}),
         )
         .await;
-    assert!(result.is_err(), "read-only execution must reject writes");
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM cancel_read_only_test")
+    let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
         .fetch_one(&pool)
         .await
         .unwrap();
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(result.is_err(), "read-only execution must reject writes");
     assert_eq!(count, 0);
 }
 

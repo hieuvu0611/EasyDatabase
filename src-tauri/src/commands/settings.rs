@@ -4,6 +4,12 @@ use std::path::PathBuf;
 use crate::error::AppError;
 
 fn settings_path() -> Result<PathBuf, AppError> {
+    #[cfg(test)]
+    if let Some(dir) = std::env::var_os("TOOLSQL_TEST_CONFIG_DIR") {
+        let dir = PathBuf::from(dir);
+        fs::create_dir_all(&dir).map_err(|e| AppError::new(e.to_string()))?;
+        return Ok(dir.join("settings.json"));
+    }
     let dir = dirs::config_dir()
         .ok_or_else(|| AppError::new("Cannot determine config directory"))?
         .join("easydatabase");
@@ -160,6 +166,14 @@ fn load_settings_unresolved_from(path: &std::path::Path) -> Result<Settings, App
             .map_err(|e| AppError::new(format!("Cannot parse settings: {e}")))?;
         let mut s: Settings = serde_json::from_value(parsed.clone())
             .map_err(|e| AppError::new(format!("Cannot parse settings: {e}")))?;
+
+        if s.mcp_access.is_none() {
+            s.mcp_access = Some(crate::mcp::access::AccessSettings::from_legacy(&s));
+            s.mcp_access_migration_notice = true;
+        }
+        if let Some(access) = &s.mcp_access {
+            access.validate().map_err(AppError::new)?;
+        }
 
         // Migrate old flat config keys to nested structures
         if s.ai.claude_api_key.is_empty() {
@@ -445,8 +459,17 @@ pub async fn save_settings(settings: Settings) -> Result<Settings, AppError> {
 }
 
 fn save_settings_locked(mut settings: Settings) -> Result<Settings, AppError> {
+    if let Some(access) = &settings.mcp_access {
+        access.validate().map_err(AppError::new)?;
+    }
     let path = settings_path()?;
     let mut existing = load_settings_unresolved_sync()?;
+    // Older frontends do not send this field; retaining it prevents an unrelated
+    // settings save from silently replacing configured access permissions.
+    if settings.mcp_access.is_none() {
+        settings.mcp_access.clone_from(&existing.mcp_access);
+        settings.mcp_access_migration_notice = existing.mcp_access_migration_notice;
+    }
     if existing.ai.models.is_empty() {
         synthesize_legacy_models(&mut existing.ai);
     }

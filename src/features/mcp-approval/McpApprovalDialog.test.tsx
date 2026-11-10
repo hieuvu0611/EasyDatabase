@@ -38,4 +38,10 @@ describe("MCP approval dialog", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(screen.getByText("Second")).toBeTruthy();
   });
+
+  it("labels an approval that has no connection target", async () => {
+    vi.mocked(listMcpApprovals).mockResolvedValue([{ id: "global", tool: "list_saved_queries", connection_name: "", engine: "", arguments: {} }]);
+    render(<McpApprovalDialog />);
+    expect(await screen.findByText("mcpApprovalGlobal")).toBeTruthy();
+  });
 });

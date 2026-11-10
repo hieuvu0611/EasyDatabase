@@ -1,5 +1,10 @@
+use super::postgres_decode::{decode_pg_raw, float_value};
+use super::postgres_write_types::{write_param, PgWriteType, WriteTypes};
 use super::*;
 
+/// Column decoder chosen once per result set. Plain scalars use sqlx's typed decoders;
+/// everything else (numeric, dates/times, arrays, network, geometry, enums, …) goes through
+/// the panic-free binary decoder in `postgres_decode`.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PgColumnType {
     Bool,
@@ -8,15 +13,10 @@ pub(super) enum PgColumnType {
     Int8,
     Float4,
     Float8,
-    Numeric,
-    Date,
-    Time,
-    Timestamp,
-    Timestamptz,
     Json,
     Uuid,
     Text,
-    Unknown,
+    Raw,
 }
 
 pub(super) fn classify_pg_type(name: &str) -> PgColumnType {
@@ -27,38 +27,11 @@ pub(super) fn classify_pg_type(name: &str) -> PgColumnType {
         "INT8" | "BIGINT" | "BIGSERIAL" => PgColumnType::Int8,
         "FLOAT4" | "REAL" => PgColumnType::Float4,
         "FLOAT8" | "DOUBLE PRECISION" => PgColumnType::Float8,
-        "NUMERIC" | "DECIMAL" | "MONEY" => PgColumnType::Numeric,
-        "DATE" => PgColumnType::Date,
-        "TIME" | "TIMETZ" => PgColumnType::Time,
-        "TIMESTAMP" => PgColumnType::Timestamp,
-        "TIMESTAMPTZ" => PgColumnType::Timestamptz,
         "JSON" | "JSONB" => PgColumnType::Json,
         "UUID" => PgColumnType::Uuid,
         "VARCHAR" | "CHAR" | "BPCHAR" | "TEXT" | "NAME" => PgColumnType::Text,
-        _ => PgColumnType::Unknown,
+        _ => PgColumnType::Raw,
     }
-}
-
-pub(super) fn decode_pg_cell_fallback(row: &sqlx::postgres::PgRow, i: usize) -> Value {
-    row.try_get::<Option<String>, _>(i)
-        .map(|v| v.map_or(Value::Null, Value::String))
-        .or_else(|_| {
-            row.try_get::<Option<i64>, _>(i)
-                .map(|v| v.map_or(Value::Null, |n| json!(n)))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<f64>, _>(i)
-                .map(|v| v.map_or(Value::Null, |n| json!(n)))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<bool>, _>(i)
-                .map(|v| v.map_or(Value::Null, Value::Bool))
-        })
-        .or_else(|_| {
-            row.try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>(i)
-                .map(|v| v.map_or(Value::Null, |j| j.0))
-        })
-        .unwrap_or(Value::Null)
 }
 
 pub(super) fn decode_pg_cell(
@@ -81,25 +54,10 @@ pub(super) fn decode_pg_cell(
             .map(|v| v.map_or(Value::Null, |n| json!(n))),
         PgColumnType::Float4 => row
             .try_get::<Option<f32>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| json!(n as f64))),
+            .map(|v| v.map_or(Value::Null, |n| float_value(f64::from(n)))),
         PgColumnType::Float8 => row
             .try_get::<Option<f64>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| json!(n))),
-        PgColumnType::Numeric => row
-            .try_get::<Option<bigdecimal::BigDecimal>, _>(i)
-            .map(|v| v.map_or(Value::Null, |n| Value::String(n.to_string()))),
-        PgColumnType::Date => row
-            .try_get::<Option<chrono::NaiveDate>, _>(i)
-            .map(|v| v.map_or(Value::Null, |d| Value::String(d.to_string()))),
-        PgColumnType::Time => row
-            .try_get::<Option<chrono::NaiveTime>, _>(i)
-            .map(|v| v.map_or(Value::Null, |t| Value::String(t.to_string()))),
-        PgColumnType::Timestamp => row
-            .try_get::<Option<chrono::NaiveDateTime>, _>(i)
-            .map(|v| v.map_or(Value::Null, |dt| Value::String(dt.to_string()))),
-        PgColumnType::Timestamptz => row
-            .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(i)
-            .map(|v| v.map_or(Value::Null, |dt| Value::String(dt.to_rfc3339()))),
+            .map(|v| v.map_or(Value::Null, float_value)),
         PgColumnType::Json => row
             .try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>(i)
             .map(|v| v.map_or(Value::Null, |j| j.0)),
@@ -109,80 +67,100 @@ pub(super) fn decode_pg_cell(
         PgColumnType::Text => row
             .try_get::<Option<String>, _>(i)
             .map(|v| v.map_or(Value::Null, Value::String)),
-        PgColumnType::Unknown => return decode_pg_cell_fallback(row, i),
+        PgColumnType::Raw => return decode_pg_raw(row, i),
     };
 
-    res.unwrap_or_else(|_| decode_pg_cell_fallback(row, i))
+    res.unwrap_or_else(|_| decode_pg_raw(row, i))
+}
+
+/// Reject a lossy update against the current row, in the same SQL statement that writes it.
+/// The volatile error expression must not be folded by PostgreSQL's planner.
+#[must_use]
+pub(super) fn update_param(
+    n: usize,
+    column: &str,
+    info_type: &str,
+    cast: Option<&PgWriteType>,
+) -> String {
+    let value = write_param(n, info_type, cast);
+    let Some(ty) = cast.filter(|ty| ty.category == "A") else {
+        return value;
+    };
+    let column = format!("\"{}\"", column.replace('"', "\"\""));
+    format!(
+        "(CASE WHEN ${n}::text IS NULL OR left(ltrim(${n}::text), 1) = '[' OR NOT EXISTS \
+         (SELECT 1 FROM generate_series(1, coalesce(array_ndims({column}), 0)) AS ed_dim(i) \
+         WHERE array_lower({column}, ed_dim.i) <> 1) THEN {value} \
+         ELSE ('Cannot safely update PostgreSQL array with non-default lower bounds: ' || pg_catalog.clock_timestamp()::text)::{} END)",
+        ty.cast
+    )
 }
 
 /// Builds the `UPDATE ... SET ... WHERE ...` statement for a single row in `apply_batch_edits`,
 /// including NULL-safe optimistic lock predicates for every column in `upd.expected`.
+/// Columns found in `casts` get `$n::text::<type>` placeholders (see `postgres_write_types`).
 #[must_use]
 pub(super) fn build_batch_update_sql(
     table_quoted: &str,
     upd: &crate::model::UpdateRowInput,
     col_types: &HashMap<String, String>,
+    casts: &WriteTypes,
 ) -> String {
-    let mut set_clauses = Vec::new();
+    let info = |col: &str| col_types.get(col).map_or("", String::as_str);
     let mut param_index = 1;
+    let mut set_clauses = Vec::new();
     for col in upd.values.keys() {
-        let col_type = col_types.get(col).map(|s| s.as_str()).unwrap_or("");
-        let placeholder = if col_type.to_lowercase().contains("uuid") {
-            format!("${}::uuid", param_index)
-        } else {
-            format!("${}", param_index)
-        };
-        set_clauses.push(format!(
-            "\"{}\" = {}",
-            col.replace('"', "\"\""),
-            placeholder
-        ));
+        let placeholder = update_param(param_index, col, info(col), casts.get(col));
+        set_clauses.push(format!("\"{}\" = {placeholder}", col.replace('"', "\"\"")));
         param_index += 1;
     }
-    let set_list = set_clauses.join(", ");
 
     let pk_pairs = upd.pk_pairs().unwrap_or_default();
     let mut where_clauses = Vec::with_capacity(pk_pairs.len());
     for (pk_col, _) in pk_pairs {
-        let pk_column_quoted = format!("\"{}\"", pk_col.replace('"', "\"\""));
-        let pk_type = col_types.get(pk_col).map(|s| s.as_str()).unwrap_or("");
-        let pk_placeholder = if pk_type.to_lowercase().contains("uuid") {
-            format!("${}::uuid", param_index)
-        } else {
-            format!("${}", param_index)
-        };
-        where_clauses.push(format!("{pk_column_quoted} = {pk_placeholder}"));
+        let placeholder = write_param(param_index, info(pk_col), casts.get(pk_col));
+        where_clauses.push(format!(
+            "\"{}\" = {placeholder}",
+            pk_col.replace('"', "\"\"")
+        ));
         param_index += 1;
     }
 
-    let expected_cols: Vec<(&str, Option<&str>)> = upd
+    let expected_cols: Vec<ExpectedColumn> = upd
         .expected
         .keys()
-        .map(|col| (col.as_str(), col_types.get(col).map(String::as_str)))
+        .map(|col| {
+            (
+                col.as_str(),
+                col_types.get(col).map(String::as_str),
+                casts.get(col),
+            )
+        })
         .collect();
     format!(
         "UPDATE {} SET {} WHERE {}{}",
         table_quoted,
-        set_list,
+        set_clauses.join(", "),
         where_clauses.join(" AND "),
         expected_predicates(&expected_cols, param_index)
     )
 }
 
+/// `(column name, information_schema type, exact write type)`.
+pub(super) type ExpectedColumn<'a> = (&'a str, Option<&'a str>, Option<&'a PgWriteType>);
+
 /// ` AND "col" IS NOT DISTINCT FROM $n` for every expected column (NULL-safe), numbering
 /// placeholders from `first_param`. Columns whose PostgreSQL type lacks a direct `=`
 /// operator (`json`, `xml`, and geometric types) are cast to a comparable representation.
 #[must_use]
-pub(super) fn expected_predicates(cols: &[(&str, Option<&str>)], first_param: usize) -> String {
+pub(super) fn expected_predicates(cols: &[ExpectedColumn], first_param: usize) -> String {
     cols.iter()
         .enumerate()
-        .map(|(i, (name, col_type))| {
+        .map(|(i, (name, col_type, cast))| {
             let n = first_param + i;
             let quoted = format!("\"{}\"", name.replace('"', "\"\""));
             let ty = col_type.unwrap_or("").trim().to_ascii_lowercase();
-            if ty.contains("uuid") {
-                format!(" AND {quoted} IS NOT DISTINCT FROM ${n}::uuid")
-            } else if ty == "json" {
+            if ty == "json" {
                 format!(" AND {quoted}::jsonb IS NOT DISTINCT FROM ${n}::jsonb")
             } else if matches!(
                 ty.as_str(),
@@ -190,7 +168,8 @@ pub(super) fn expected_predicates(cols: &[(&str, Option<&str>)], first_param: us
             ) {
                 format!(" AND {quoted}::text IS NOT DISTINCT FROM ${n}::text")
             } else {
-                format!(" AND {quoted} IS NOT DISTINCT FROM ${n}")
+                let placeholder = write_param(n, &ty, *cast);
+                format!(" AND {quoted} IS NOT DISTINCT FROM {placeholder}")
             }
         })
         .collect()

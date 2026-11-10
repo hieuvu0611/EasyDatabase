@@ -493,6 +493,7 @@ export function CompareSyncWorkspace({
                   />
                 ) : (
                   <DataDiffPanel
+                    sourceEngine={sourceMeta?.db_type}
                     selectedTable={selectedTable}
                     dataLoading={dataLoading}
                     dataDiff={dataDiff}

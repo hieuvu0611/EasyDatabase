@@ -126,33 +126,17 @@ export function useDocumentData(object: OpenObject) {
         if (isMongo) {
           const filterStr = activeFilter.trim();
           if (filterStr) {
-            try {
-              const ejsonObj = parseMongoQuery(filterStr);
-              filterJson = JSON.stringify(ejsonObj);
-            } catch (err) {
-              console.warn("Failed to parse MongoDB query on frontend, sending raw:", err);
-              filterJson = filterStr;
-            }
+            filterJson = JSON.stringify(parseMongoQuery(filterStr));
           }
 
           let projJson = "";
           if (appliedProject.trim()) {
-            try {
-              const ejsonObj = parseMongoQuery(appliedProject.trim());
-              projJson = JSON.stringify(ejsonObj);
-            } catch (err) {
-              console.warn("Failed to parse projection JSON:", err);
-            }
+            projJson = JSON.stringify(parseMongoQuery(appliedProject.trim()));
           }
 
           let sortJson = "";
           if (appliedSort.trim()) {
-            try {
-              const ejsonObj = parseMongoQuery(appliedSort.trim());
-              sortJson = JSON.stringify(ejsonObj);
-            } catch (err) {
-              console.warn("Failed to parse sort JSON:", err);
-            }
+            sortJson = JSON.stringify(parseMongoQuery(appliedSort.trim()));
           }
 
           let chain = `find(${filterJson}${projJson ? `, ${projJson}` : ""})`;

@@ -22,15 +22,32 @@ use crate::model::{
     QueryResult, RefactorPreview, SchemaInfo, StatementLog, TableInfo, TableSchemaInfo,
 };
 
+#[path = "postgres_decode.rs"]
+mod postgres_decode;
+#[path = "postgres_money_value.rs"]
+mod postgres_money_value;
+#[path = "postgres_nested_transfer.rs"]
+mod postgres_nested_transfer;
+#[path = "postgres_typed_value.rs"]
+mod postgres_typed_value;
 #[path = "postgres_types.rs"]
 mod postgres_types;
+#[path = "postgres_write_types.rs"]
+mod postgres_write_types;
+use self::postgres_decode::money_scale;
 use self::postgres_types::*;
+use self::postgres_write_types::{
+    bind_write_value, validate_identity_values, validate_write_columns, validate_write_values,
+    write_param,
+};
 #[path = "postgres_exec.rs"]
 mod postgres_exec;
 #[allow(unused_imports)]
 use self::postgres_exec::*;
 #[path = "postgres_schema.rs"]
 mod postgres_schema;
+#[path = "postgres_transfer.rs"]
+mod postgres_transfer;
 #[path = "postgres_write.rs"]
 mod postgres_write;
 
@@ -51,6 +68,27 @@ impl Driver for PostgresDriver {
 
     fn current_namespace(&self) -> Option<String> {
         Some(self.schema.read().unwrap().clone())
+    }
+
+    async fn fetch_table_for_compare(
+        &self,
+        table: &str,
+        pk_cols: &[String],
+        limit: usize,
+    ) -> Result<QueryResult, AppError> {
+        self.fetch_table_for_transfer_compare(table, pk_cols, limit)
+            .await
+    }
+
+    async fn stream_table_sql(
+        &self,
+        namespace: Option<&str>,
+        table: &str,
+        batch_size: usize,
+        tx: &ChunkSender,
+    ) -> Result<u64, AppError> {
+        self.stream_table_for_sql(namespace, table, batch_size, tx)
+            .await
     }
 
     async fn ping(&self) -> Result<(), AppError> {
@@ -303,6 +341,11 @@ impl Driver for PostgresDriver {
             .execute(&mut conn)
             .await?;
         let describe = (&mut conn).describe(&sql).await?;
+        postgres_money_value::reject_opaque_money(
+            &mut conn,
+            describe.columns().iter().map(|column| column.type_info()),
+        )
+        .await?;
         let columns: Vec<Arc<str>> = describe
             .columns()
             .iter()
@@ -314,6 +357,16 @@ impl Driver for PostgresDriver {
             .map(|c| classify_pg_type(c.type_info().name()))
             .collect();
 
+        let has_money = describe
+            .columns()
+            .iter()
+            .any(|c| postgres_money_value::contains_money(c.type_info()));
+        let money_scale = if has_money {
+            Some(money_scale(&mut conn).await?)
+        } else {
+            None
+        };
+
         let mut batcher = RecordBatcher::new(tx, batch_size);
         batcher.send_columns(columns.clone()).await?;
         let mut stream = sqlx::query(&sql).fetch(&mut conn);
@@ -323,8 +376,25 @@ impl Driver for PostgresDriver {
                 .iter()
                 .zip(&decoders)
                 .enumerate()
-                .map(|(i, (col, decoder))| (col.clone(), decode_pg_cell(&row, i, *decoder)))
-                .collect();
+                .map(|(i, (col, decoder))| {
+                    let value = match money_scale {
+                        Some(scale)
+                            if postgres_money_value::contains_money(
+                                row.columns()[i].type_info(),
+                            ) =>
+                        {
+                            let bytes = postgres_typed_value::capture(&row, i)?;
+                            postgres_typed_value::decode(
+                                bytes.as_deref(),
+                                row.columns()[i].type_info(),
+                                scale,
+                            )?
+                        }
+                        _ => decode_pg_cell(&row, i, *decoder),
+                    };
+                    Ok((col.clone(), value))
+                })
+                .collect::<Result<_, AppError>>()?;
             batcher.push(record).await?;
         }
         drop(stream);
@@ -632,6 +702,20 @@ impl Driver for PostgresDriver {
 #[cfg(test)]
 #[path = "postgres_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "postgres_array_bounds_live_tests.rs"]
+mod array_bounds_live_tests;
+#[cfg(test)]
+#[path = "postgres_nested_money_live_tests.rs"]
+mod nested_money_live_tests;
+#[cfg(test)]
+#[path = "postgres_write_live_tests.rs"]
+mod write_live_tests;
+
+#[cfg(test)]
+#[path = "postgres_transfer_live_tests.rs"]
+mod transfer_live_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

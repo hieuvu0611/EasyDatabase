@@ -1,14 +1,15 @@
 export const viPart1 = {
     mcpApprovalTitle: "Cho phép thao tác MCP?",
-    mcpApprovalDescription: "Một ứng dụng bên ngoài yêu cầu thao tác có thể làm thay đổi dữ liệu. Hãy kiểm tra toàn bộ tham số trước khi cho phép. Yêu cầu hết hạn sau hai phút.",
+    mcpApprovalDescription: "Một ứng dụng bên ngoài yêu cầu thao tác cần bạn phê duyệt. Hãy kiểm tra các tham số trước khi cho phép. Yêu cầu hết hạn sau hai phút.",
     mcpApprovalTool: "Thao tác",
     mcpApprovalConnection: "Kết nối",
+    mcpApprovalGlobal: "Thao tác toàn cục",
     mcpApprovalArguments: "Tham số yêu cầu",
     mcpApprove: "Cho phép",
     mcpReject: "Từ chối",
     mcpApprovalLoadError: "Không thể tải yêu cầu xác nhận MCP",
     mcpApprovalResolveError: "Không thể xử lý yêu cầu xác nhận MCP",
-    mcpWriteApprovalNotice: "Yêu cầu ghi MCP cần được xác nhận trong cửa sổ chính và tự động gắn không gian tên đích trước khi thực thi. Nhật ký hệ thống chỉ ghi tên thao tác và kết quả, không lưu câu lệnh hay giá trị tham số; các bản ghi cũ được ẩn tự động. Mọi tiến trình cục bộ đều có thể kết nối và yêu cầu đọc theo quyền đã cấp.",
+    mcpWriteApprovalNotice: "Thao tác MCP tuân theo chế độ phê duyệt đã cấu hình. Nhật ký chỉ ghi thao tác và kết quả, không lưu câu lệnh hay giá trị tham số; các bản ghi cũ được ẩn tự động.",
     // Settings Shell
     settingsTitle: "Cài đặt & Quản lý",
     generalSettingsTab: "Cài đặt chung",

@@ -2,6 +2,22 @@ use super::*;
 use crate::drivers::Driver;
 
 #[test]
+fn approval_preview_redacts_secrets_without_modifying_original_request() {
+    let original = json!({"config": {"password":"secret", "connection_string":"postgres://user:secret@host/db", "ssh_tunnel":{"password":"ssh-secret", "key_passphrase":"phrase"}}, "table":"users"});
+    let mut preview = original.clone();
+    redact_secrets(&mut preview);
+    assert_eq!(preview["config"]["password"], "[redacted]");
+    assert_eq!(preview["config"]["connection_string"], "[redacted]");
+    assert_eq!(preview["config"]["ssh_tunnel"]["password"], "[redacted]");
+    assert_eq!(
+        preview["config"]["ssh_tunnel"]["key_passphrase"],
+        "[redacted]"
+    );
+    assert_eq!(original["config"]["password"], "secret");
+    assert_eq!(preview["table"], "users");
+}
+
+#[test]
 fn table_listing_json_flags_truncated_lists_only() {
     use crate::model::{TableInfo, TableListing};
     let full = TableListing {
@@ -23,11 +39,11 @@ fn static_write_permissions_fail_closed_and_allow_only_all_enabled() {
     assert!(validate_write_settings(&settings, false).is_err());
     settings.mcp_read_only = false;
     settings.mcp_allow_mutation = false;
-    assert!(validate_write_settings(&settings, false).is_err());
+    assert!(validate_write_settings(&settings, false).is_ok());
     settings.mcp_allow_mutation = true;
     assert!(validate_write_settings(&settings, true).is_err());
     assert!(validate_write_settings(&settings, false).is_ok());
-    assert!(ensure_approved(None).is_err());
+    assert!(ensure_authorized(None).is_err());
 }
 
 #[tokio::test]
@@ -45,7 +61,7 @@ async fn structured_mutation_cannot_execute_without_approval() {
     assert!(result["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("requires approval"));
+        .contains("requires authorization"));
 }
 
 #[tokio::test]
@@ -81,7 +97,7 @@ async fn all_write_capable_tools_are_subject_to_approval() {
         "create_checkpoint",
     ] {
         assert!(
-            mutation_requires_approval(name, &json!({"conn_id":"c"}), &state).unwrap(),
+            requires_bound_write_driver(name, &json!({"conn_id":"c"}), &state).unwrap(),
             "{name}"
         );
     }
@@ -129,14 +145,14 @@ async fn all_write_capable_tools_are_subject_to_approval() {
         ),
     ] {
         assert_eq!(
-            mutation_requires_approval(name, &args, &state).unwrap(),
+            requires_bound_write_driver(name, &args, &state).unwrap(),
             expected,
             "{name}: {args}"
         );
     }
     let approved = state.driver("c").unwrap();
     assert!(validate_approval_target(approved.as_ref()).is_ok());
-    assert!(request_driver(&state, "c", Some(&approved)).is_ok());
+    assert!(request_bound_driver(&state, "c", &approved).is_ok());
     let replacement = crate::drivers::postgres::PostgresDriver {
         pool: sqlx::PgPool::connect_lazy("postgres://u@localhost/other").unwrap(),
         schema: std::sync::RwLock::new("public".into()),
@@ -149,7 +165,7 @@ async fn all_write_capable_tools_are_subject_to_approval() {
         .get_mut("c")
         .unwrap()
         .driver = std::sync::Arc::new(replacement);
-    assert!(request_driver(&state, "c", Some(&approved)).is_err());
+    assert!(request_bound_driver(&state, "c", &approved).is_err());
 }
 
 #[tokio::test]

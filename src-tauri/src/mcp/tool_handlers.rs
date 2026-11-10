@@ -5,7 +5,7 @@ use super::*;
 pub(super) async fn tool_run_query(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let sql = args["sql"].as_str().ok_or("Missing sql")?;
@@ -14,27 +14,16 @@ pub(super) async fn tool_run_query(
     ensure_connection_mcp_allowed(conn_id).await?;
     ensure_query_not_blacklisted(sql).await?;
 
-    let is_read = state
-        .driver(conn_id)
-        .map_err(|e| e.0)?
-        .is_read_only_query(sql);
+    let is_read = request_driver(state, conn_id, authorization)?.is_read_only_query(sql);
 
     if is_read {
         check_query_permission(conn_id).await?;
     } else {
-        ensure_approved(approved_driver)?;
+        ensure_authorized(authorization)?;
         check_write_permission(state, conn_id).await?;
-        let settings = crate::commands::settings::load_settings_internal()
-            .await
-            .map_err(|e| e.0)?;
-        if !settings.mcp_allow_raw_execute {
-            return Err("Raw non-read-only execution is disabled in EasyDatabase Settings > MCP Server. \
-                 Enable 'Raw SQL Execution' in Settings or use safe structured mutation tools (insert_row, update_row, delete_row)."
-                .to_string());
-        }
     }
 
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
     let query = execute_classified_query(driver.as_ref(), namespace.as_deref(), sql, is_read);
     let result = tokio::time::timeout(MCP_QUERY_TIMEOUT, query)
         .await
@@ -44,7 +33,11 @@ pub(super) async fn tool_run_query(
     render_query_result(&result, MCP_MAX_ROWS)
 }
 
-pub(super) async fn tool_mongo_query(args: Value, state: &AppState) -> Result<String, String> {
+pub(super) async fn tool_mongo_query(
+    args: Value,
+    state: &AppState,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
+) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
     let namespace = extract_namespace(&args);
@@ -64,7 +57,7 @@ pub(super) async fn tool_mongo_query(args: Value, state: &AppState) -> Result<St
         .min(MCP_MAX_ROWS as i64);
     let skip = args.get("skip").and_then(|v| v.as_u64()).unwrap_or(0);
 
-    let driver = state.driver(conn_id).map_err(|e| e.0)?;
+    let driver = request_driver(state, conn_id, authorization)?;
     let result = tokio::time::timeout(
         MCP_QUERY_TIMEOUT,
         driver.query_collection_in(
@@ -86,7 +79,11 @@ pub(super) async fn tool_mongo_query(args: Value, state: &AppState) -> Result<St
     render_query_result(&result, MCP_MAX_ROWS)
 }
 
-pub(super) async fn tool_mongo_count(args: Value, state: &AppState) -> Result<String, String> {
+pub(super) async fn tool_mongo_count(
+    args: Value,
+    state: &AppState,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
+) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
     let namespace = extract_namespace(&args);
@@ -98,7 +95,7 @@ pub(super) async fn tool_mongo_count(args: Value, state: &AppState) -> Result<St
         .and_then(|v| v.as_str())
         .unwrap_or("{}");
 
-    let driver = state.driver(conn_id).map_err(|e| e.0)?;
+    let driver = request_driver(state, conn_id, authorization)?;
     let count = driver
         .count_documents_in(namespace.as_deref(), collection, filter_json)
         .await
@@ -111,7 +108,7 @@ pub(super) async fn tool_mongo_count(args: Value, state: &AppState) -> Result<St
 pub(super) async fn tool_insert_row(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
@@ -120,10 +117,10 @@ pub(super) async fn tool_insert_row(
     let values = serde_json::from_value(values_obj.clone())
         .map_err(|e| format!("Invalid values object: {e}"))?;
 
-    ensure_approved(approved_driver)?;
+    ensure_authorized(authorization)?;
     check_write_permission(state, conn_id).await?;
     ensure_table_not_blacklisted(table).await?;
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
 
     let input = InsertRowInput {
         table: table.to_string(),
@@ -141,7 +138,7 @@ pub(super) async fn tool_insert_row(
 pub(super) async fn tool_update_row(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
@@ -175,10 +172,10 @@ pub(super) async fn tool_update_row(
     let values = serde_json::from_value(values_obj.clone())
         .map_err(|e| format!("Invalid values object: {e}"))?;
 
-    ensure_approved(approved_driver)?;
+    ensure_authorized(authorization)?;
     check_write_permission(state, conn_id).await?;
     ensure_table_not_blacklisted(table).await?;
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
 
     let input = UpdateRowInput {
         table: table.to_string(),
@@ -201,7 +198,7 @@ pub(super) async fn tool_update_row(
 pub(super) async fn tool_delete_row(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
@@ -232,10 +229,10 @@ pub(super) async fn tool_delete_row(
         )
     };
 
-    ensure_approved(approved_driver)?;
+    ensure_authorized(authorization)?;
     check_write_permission(state, conn_id).await?;
     ensure_table_not_blacklisted(table).await?;
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
 
     let input = DeleteRowInput {
         table: table.to_string(),
@@ -256,7 +253,7 @@ pub(super) async fn tool_delete_row(
 pub(super) async fn tool_apply_batch_edits(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let table = args["table"].as_str().ok_or("Missing table")?;
@@ -281,10 +278,10 @@ pub(super) async fn tool_apply_batch_edits(
         .map_err(|e| format!("Invalid deletes array: {e}"))?
         .unwrap_or_default();
 
-    ensure_approved(approved_driver)?;
+    ensure_authorized(authorization)?;
     check_write_permission(state, conn_id).await?;
     ensure_table_not_blacklisted(table).await?;
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
 
     let input = BatchEditInput {
         table: table.to_string(),
@@ -306,7 +303,7 @@ pub(super) async fn tool_apply_batch_edits(
 pub(super) async fn tool_mongo_insert_document(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
@@ -315,10 +312,10 @@ pub(super) async fn tool_mongo_insert_document(
     let document = serde_json::from_value(doc_obj.clone())
         .map_err(|e| format!("Invalid document object: {e}"))?;
 
-    ensure_approved(approved_driver)?;
+    ensure_authorized(authorization)?;
     check_write_permission(state, conn_id).await?;
     ensure_table_not_blacklisted(collection).await?;
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
 
     let input = InsertDocumentInput {
         collection: collection.to_string(),
@@ -336,7 +333,7 @@ pub(super) async fn tool_mongo_insert_document(
 pub(super) async fn tool_mongo_update_documents(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
@@ -349,10 +346,10 @@ pub(super) async fn tool_mongo_update_documents(
         .map_err(|e| format!("Invalid update object: {e}"))?;
     let upsert = args.get("upsert").and_then(|v| v.as_bool());
 
-    ensure_approved(approved_driver)?;
+    ensure_authorized(authorization)?;
     check_write_permission(state, conn_id).await?;
     ensure_table_not_blacklisted(collection).await?;
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
 
     let input = UpdateDocumentInput {
         collection: collection.to_string(),
@@ -372,7 +369,7 @@ pub(super) async fn tool_mongo_update_documents(
 pub(super) async fn tool_mongo_delete_documents(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
@@ -381,10 +378,10 @@ pub(super) async fn tool_mongo_delete_documents(
     let filter = serde_json::from_value(filter_obj.clone())
         .map_err(|e| format!("Invalid filter object: {e}"))?;
 
-    ensure_approved(approved_driver)?;
+    ensure_authorized(authorization)?;
     check_write_permission(state, conn_id).await?;
     ensure_table_not_blacklisted(collection).await?;
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
 
     let input = DeleteDocumentInput {
         collection: collection.to_string(),
@@ -417,7 +414,7 @@ pub(super) fn pipeline_has_write_stage(pipeline_json: &str) -> bool {
 pub(super) async fn tool_mongo_aggregate(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
@@ -431,11 +428,11 @@ pub(super) async fn tool_mongo_aggregate(
     ensure_table_not_blacklisted(collection).await?;
     ensure_query_not_blacklisted(pipeline_json).await?;
     if pipeline_has_write_stage(pipeline_json) {
-        ensure_approved(approved_driver)?;
+        ensure_authorized(authorization)?;
         check_write_permission(state, conn_id).await?;
     }
 
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
     let result = tokio::time::timeout(
         MCP_QUERY_TIMEOUT,
         driver.aggregate_in(namespace.as_deref(), collection, pipeline_json),
@@ -455,7 +452,7 @@ pub(super) async fn tool_mongo_aggregate(
 pub(super) async fn tool_mongo_replace_document(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let collection = args["collection"].as_str().ok_or("Missing collection")?;
@@ -471,10 +468,10 @@ pub(super) async fn tool_mongo_replace_document(
         .map_err(|e| format!("Invalid replacement object: {e}"))?;
     let upsert = args.get("upsert").and_then(|v| v.as_bool());
 
-    ensure_approved(approved_driver)?;
+    ensure_authorized(authorization)?;
     check_write_permission(state, conn_id).await?;
     ensure_table_not_blacklisted(collection).await?;
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
 
     let input = ReplaceDocumentInput {
         collection: collection.to_string(),
@@ -491,14 +488,18 @@ pub(super) async fn tool_mongo_replace_document(
     render_query_result(&result, MCP_MAX_ROWS)
 }
 
-pub(super) async fn tool_set_database(args: Value, state: &AppState) -> Result<String, String> {
+pub(super) async fn tool_set_database(
+    args: Value,
+    state: &AppState,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
+) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let database = args["database"].as_str().ok_or("Missing database")?;
 
     ensure_connection_mcp_allowed(conn_id).await?;
     check_query_permission(conn_id).await?;
 
-    let driver = state.driver(conn_id).map_err(|e| e.0)?;
+    let driver = request_driver(state, conn_id, authorization)?;
     driver.set_database(database).await.map_err(|e| e.0)?;
 
     Ok(json!({
@@ -512,7 +513,7 @@ pub(super) async fn tool_set_database(args: Value, state: &AppState) -> Result<S
 pub(super) async fn tool_redis_command(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let command = args["command"].as_str().ok_or("Missing command")?;
@@ -525,17 +526,11 @@ pub(super) async fn tool_redis_command(
     if is_read {
         check_query_permission(conn_id).await?;
     } else {
-        ensure_approved(approved_driver)?;
+        ensure_authorized(authorization)?;
         check_write_permission(state, conn_id).await?;
-        let settings = crate::commands::settings::load_settings_internal()
-            .await
-            .map_err(|e| e.0)?;
-        if !settings.mcp_allow_raw_execute {
-            return Err("Mutating Redis commands are disabled in EasyDatabase Settings > MCP Server. Enable 'Raw SQL Execution' in Settings to allow write commands.".to_string());
-        }
     }
 
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
     let query = execute_classified_query(driver.as_ref(), namespace.as_deref(), command, is_read);
     let result = tokio::time::timeout(MCP_QUERY_TIMEOUT, query)
         .await
@@ -548,7 +543,7 @@ pub(super) async fn tool_redis_command(
 pub(super) async fn tool_explain_query(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let sql = args["sql"].as_str().ok_or("Missing sql")?;
@@ -562,11 +557,11 @@ pub(super) async fn tool_explain_query(
     check_query_permission(conn_id).await?;
     ensure_query_not_blacklisted(sql).await?;
 
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
     let plan = crate::agent_actions::explain::plan_explain(driver.as_ref(), sql, analyze)
         .map_err(|e| e.0)?;
     if plan.requires_write_permission() {
-        ensure_approved(approved_driver)?;
+        ensure_authorized(authorization)?;
         check_write_permission(state, conn_id).await?;
     }
 
@@ -589,7 +584,7 @@ pub(super) async fn tool_explain_query(
 pub(super) async fn tool_create_checkpoint(
     args: Value,
     state: &AppState,
-    approved_driver: Option<&std::sync::Arc<dyn crate::drivers::Driver>>,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
 ) -> Result<String, String> {
     let conn_id = args["conn_id"].as_str().ok_or("Missing conn_id")?;
     let name = args["name"].as_str().ok_or("Missing name")?;
@@ -597,7 +592,7 @@ pub(super) async fn tool_create_checkpoint(
     let namespace = extract_namespace(&args);
 
     ensure_connection_mcp_allowed(conn_id).await?;
-    ensure_approved(approved_driver)?;
+    ensure_authorized(authorization)?;
     check_write_permission(state, conn_id).await?;
 
     let root = crate::checkpoint::store::CheckpointStore::default_root().map_err(|e| e.0)?;
@@ -610,7 +605,7 @@ pub(super) async fn tool_create_checkpoint(
     let filename = format!("{}_{}.dump", safe_conn, timestamp);
     let file_path = data_dir.join(filename);
 
-    let driver = request_driver(state, conn_id, approved_driver)?;
+    let driver = request_driver(state, conn_id, authorization)?;
     crate::backup_file::write_backup(driver.as_ref(), namespace.as_deref(), &file_path)
         .await
         .map_err(|e| e.0)?;
@@ -659,7 +654,11 @@ pub(super) async fn tool_list_saved_queries() -> Result<String, String> {
     Ok(serde_json::to_string_pretty(&queries).unwrap_or_default())
 }
 
-pub(super) async fn tool_compare_schemas(args: Value, state: &AppState) -> Result<String, String> {
+pub(super) async fn tool_compare_schemas(
+    args: Value,
+    state: &AppState,
+    authorization: Option<&super::super::access_runtime::RequestContext>,
+) -> Result<String, String> {
     let source_id = args["source_conn_id"]
         .as_str()
         .ok_or("Missing source_conn_id")?;
@@ -672,11 +671,17 @@ pub(super) async fn tool_compare_schemas(args: Value, state: &AppState) -> Resul
     check_schema_permission(source_id).await?;
     check_schema_permission(target_id).await?;
 
-    let source = state.driver(source_id).map_err(|e| e.0)?;
-    let target = state.driver(target_id).map_err(|e| e.0)?;
+    let source = request_driver(state, source_id, authorization)?;
+    let target = request_driver(state, target_id, authorization)?;
 
-    let source_engine = state.db_type(source_id).map_err(|e| e.0)?;
-    let target_engine = state.db_type(target_id).map_err(|e| e.0)?;
+    let source_engine = authorization
+        .and_then(|context| context.engine(source_id))
+        .ok_or("MCP source connection was not authorized")?
+        .to_owned();
+    let target_engine = authorization
+        .and_then(|context| context.engine(target_id))
+        .ok_or("MCP target connection was not authorized")?
+        .to_owned();
 
     if source_engine != target_engine {
         return Err(format!(
@@ -684,9 +689,21 @@ pub(super) async fn tool_compare_schemas(args: Value, state: &AppState) -> Resul
         ));
     }
 
-    let blacklist = load_table_blacklist().await;
-    let mut source_schema = source.describe_schema().await.map_err(|e| e.0)?;
-    let mut target_schema = target.describe_schema().await.map_err(|e| e.0)?;
+    let blacklist = load_table_blacklist().await?;
+    let source_namespace = args["source_namespace"]
+        .as_str()
+        .ok_or("Missing bound source namespace")?;
+    let target_namespace = args["target_namespace"]
+        .as_str()
+        .ok_or("Missing bound target namespace")?;
+    let mut source_schema = source
+        .describe_schema_in(Some(source_namespace))
+        .await
+        .map_err(|e| e.0)?;
+    let mut target_schema = target
+        .describe_schema_in(Some(target_namespace))
+        .await
+        .map_err(|e| e.0)?;
     source_schema.retain(|t| !is_table_blacklisted(&blacklist, &t.table_name));
     target_schema.retain(|t| !is_table_blacklisted(&blacklist, &t.table_name));
 

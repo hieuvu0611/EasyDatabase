@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use super::{io_err, new_writer, ExportOptions, RecordWriter, WriteSummary};
+use super::{io_err, new_writer, ExportFormat, ExportOptions, RecordWriter, WriteSummary};
 use crate::drivers::export_stream::StreamChunk;
 use crate::drivers::Driver;
 use crate::error::AppError;
@@ -140,10 +140,17 @@ async fn export_table(
         let cancel = cancel.clone();
         tokio::task::spawn_blocking(move || consume(rx, writer, &cancel, report.as_ref()))
     };
+    let sql_export = options.format == ExportFormat::Sql;
     let producer = async move {
-        let sent = driver
-            .stream_table(namespace.as_deref(), table, BATCH_SIZE, &tx)
-            .await;
+        let sent = if sql_export {
+            driver
+                .stream_table_sql(namespace.as_deref(), table, BATCH_SIZE, &tx)
+                .await
+        } else {
+            driver
+                .stream_table(namespace.as_deref(), table, BATCH_SIZE, &tx)
+                .await
+        };
         drop(tx);
         sent
     };

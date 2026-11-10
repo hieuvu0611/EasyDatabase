@@ -181,9 +181,13 @@ fn build_pk_where_clause(
             .pk_columns
             .iter()
             .filter_map(|col| {
-                pk_values
-                    .get(col)
-                    .map(|v| format!("{} = {}", renderer.quote_ident(col), renderer.literal(v)))
+                pk_values.get(col).map(|v| {
+                    format!(
+                        "{} = {}",
+                        renderer.quote_ident(col),
+                        renderer.transfer_literal(v)
+                    )
+                })
             })
             .collect();
         if !clauses.is_empty() {
@@ -193,7 +197,13 @@ fn build_pk_where_clause(
     if let Value::Object(obj) = fallback_pk_val {
         let clauses: Vec<String> = obj
             .iter()
-            .map(|(k, v)| format!("{} = {}", renderer.quote_ident(k), renderer.literal(v)))
+            .map(|(k, v)| {
+                format!(
+                    "{} = {}",
+                    renderer.quote_ident(k),
+                    renderer.transfer_literal(v)
+                )
+            })
             .collect();
         if !clauses.is_empty() {
             return clauses.join(" AND ");
@@ -202,7 +212,7 @@ fn build_pk_where_clause(
     format!(
         "{} = {}",
         renderer.quote_ident(&diff.pk_column),
-        renderer.literal(fallback_pk_val)
+        renderer.transfer_literal(fallback_pk_val)
     )
 }
 
@@ -221,7 +231,7 @@ pub(crate) fn generate_sql_data_dml(
         let mut vals = Vec::with_capacity(row.len());
         for (k, v) in row {
             cols.push(renderer.quote_ident(k));
-            vals.push(renderer.literal(v));
+            vals.push(renderer.transfer_literal(v));
         }
         if !cols.is_empty() {
             sql.push_str(&format!(
@@ -240,7 +250,7 @@ pub(crate) fn generate_sql_data_dml(
             sets.push(format!(
                 "{} = {}",
                 renderer.quote_ident(k),
-                renderer.literal(v)
+                renderer.transfer_literal(v)
             ));
         }
         if !sets.is_empty() {

@@ -46,12 +46,12 @@ fn expected_predicates_are_null_safe_numbered_and_quoted() {
     assert_eq!(
         expected_predicates(
             &[
-                ("status", Some("text")),
-                ("owner\"id", Some("uuid")),
-                ("payload", Some("json")),
-                ("meta", Some("jsonb")),
-                ("doc", Some("xml")),
-                ("coords", Some("point")),
+                ("status", Some("text"), None),
+                ("owner\"id", Some("uuid"), None),
+                ("payload", Some("json"), None),
+                ("meta", Some("jsonb"), None),
+                ("doc", Some("xml"), None),
+                ("coords", Some("point"), None),
             ],
             3
         ),
@@ -85,7 +85,7 @@ fn build_batch_update_sql_casts_json_expected_column_to_jsonb() {
         ("payload".to_string(), "json".to_string()),
     ]);
 
-    let sql = build_batch_update_sql("\"public\".\"events\"", &upd, &col_types);
+    let sql = build_batch_update_sql("\"public\".\"events\"", &upd, &col_types, &HashMap::new());
     assert_eq!(
             sql,
             "UPDATE \"public\".\"events\" SET \"payload\" = $1 WHERE \"id\" = $2 AND \"payload\"::jsonb IS NOT DISTINCT FROM $3::jsonb"
@@ -112,6 +112,7 @@ fn build_batch_update_sql_casts_json_expected_column_to_jsonb() {
         "\"public\".\"order_items\"",
         &composite_upd,
         &composite_types,
+        &HashMap::new(),
     );
     assert_eq!(
         composite_sql,
@@ -252,5 +253,164 @@ async fn interleaved_and_concurrent_namespace_resolution_preserves_special_schem
     assert_eq!(
         driver.current_namespace(),
         Some("mutated_default".to_string())
+    );
+}
+
+#[test]
+fn non_scalar_types_use_the_binary_decoder() {
+    for name in [
+        "TEXT[]",
+        "INT4[]",
+        "NUMERIC",
+        "TIMESTAMP",
+        "INTERVAL",
+        "INET",
+        "my_enum",
+    ] {
+        assert!(
+            matches!(classify_pg_type(name), PgColumnType::Raw),
+            "{name} must use the binary decoder"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires QUERY_CANCEL_TEST_DATABASE_URL pointing to PostgreSQL"]
+async fn postgres_decodes_every_common_type() -> Result<(), Box<dyn std::error::Error>> {
+    let url = std::env::var("QUERY_CANCEL_TEST_DATABASE_URL")?;
+    let pool = sqlx::PgPool::connect(&url).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("CREATE TYPE zz_decode_mood AS ENUM ('happy', 'sad')")
+        .execute(&mut *tx)
+        .await?;
+    let cases = [
+        ("ARRAY[1, NULL, 3]::int4[]", json!([1, null, 3])),
+        ("ARRAY[]::uuid[]", json!([])),
+        ("NULL::bool[]", Value::Null),
+        ("ARRAY[1.23, NULL]::numeric[]", json!(["1.23", null])),
+        ("ARRAY['{\"x\":1}'::jsonb]", json!([{ "x": 1 }])),
+        ("'{{1,2},{3,4}}'::int4[]", json!([[1, 2], [3, 4]])),
+        ("1.23::numeric", json!("1.23")),
+        ("'NaN'::numeric", json!("NaN")),
+        ("12.5::money", json!("12.50")),
+        ("'infinity'::timestamp", json!("infinity")),
+        ("'-infinity'::timestamptz", json!("-infinity")),
+        ("'infinity'::date", json!("infinity")),
+        (
+            "'2024-01-01 10:00:00.5'::timestamp",
+            json!("2024-01-01 10:00:00.500"),
+        ),
+        ("'12:30+07'::timetz", json!("12:30:00+07")),
+        ("'1 day 2 hours'::interval", json!("1 day 02:00:00")),
+        ("'192.168.1.1/24'::inet", json!("192.168.1.1/24")),
+        ("'\\xdeadbeef'::bytea", json!("\\xdeadbeef")),
+        ("B'101'::bit(3)", json!("101")),
+        ("'(1,2)'::point", json!("(1,2)")),
+        ("'[1,5)'::int4range", json!("[1,5)")),
+        ("'<a/>'::xml", json!("<a/>")),
+        ("'a b'::tsvector", json!("'a' 'b'")),
+        ("ROW(1, 'a')", json!([1, "a"])),
+        ("'NaN'::float8", json!("NaN")),
+        ("'happy'::zz_decode_mood", json!("happy")),
+        ("ARRAY['sad'::zz_decode_mood]", json!(["sad"])),
+    ];
+    for (expr, expected) in cases {
+        let row = sqlx::query(&format!("SELECT {expr}"))
+            .fetch_one(&mut *tx)
+            .await?;
+        let ty = row.columns()[0].type_info().name().to_string();
+        assert_eq!(
+            decode_pg_cell(&row, 0, classify_pg_type(&ty)),
+            expected,
+            "{expr}"
+        );
+    }
+    tx.rollback().await?;
+    Ok(())
+}
+
+fn write_type(cast: &str, category: &str, base: &str) -> super::postgres_write_types::PgWriteType {
+    super::postgres_write_types::PgWriteType {
+        cast: cast.into(),
+        category: category.into(),
+        base_name: base.into(),
+        money_kind: None,
+        nested_money: false,
+        nested_array: false,
+        array_identity_safe: false,
+    }
+}
+
+#[test]
+fn write_params_cast_through_text_to_the_exact_type() {
+    let interval = write_type("pg_catalog.\"interval\"", "T", "interval");
+    assert_eq!(
+        write_param(3, "interval", Some(&interval)),
+        "$3::text::pg_catalog.\"interval\""
+    );
+    assert_eq!(write_param(1, "uuid", None), "$1::uuid");
+    assert_eq!(write_param(1, "text", None), "$1");
+}
+
+#[test]
+fn displayed_json_converts_back_to_postgres_literals() {
+    use super::postgres_write_types::structured_literal;
+    let arr = write_type("pg_catalog._text", "A", "_text");
+    assert_eq!(
+        structured_literal(
+            &json!(["a,b", "say \"hi\"", "back\\slash", null, [1]]),
+            &arr
+        ),
+        Some(r#"{"a,b","say \"hi\"","back\\slash",NULL,{"1"}}"#.to_string())
+    );
+    assert_eq!(
+        structured_literal(&json!("[[1,2],[3,null]]"), &arr),
+        Some(r#"{{"1","2"},{"3",NULL}}"#.to_string())
+    );
+    assert_eq!(
+        structured_literal(&json!("{a,b}"), &arr),
+        None,
+        "PostgreSQL syntax passes through"
+    );
+    let pair = write_type("public.pair", "C", "pair");
+    assert_eq!(
+        structured_literal(&json!([1, null, "x"]), &pair),
+        Some(r#"("1",,"x")"#.to_string())
+    );
+    let hstore = write_type("public.hstore", "U", "hstore");
+    assert_eq!(
+        structured_literal(&json!({"a": "1", "b": null}), &hstore),
+        Some(r#""a"=>"1", "b"=>NULL"#.to_string())
+    );
+    let interval = write_type("pg_catalog.\"interval\"", "T", "interval");
+    assert_eq!(structured_literal(&json!("1 day"), &interval), None);
+}
+
+#[test]
+fn batch_update_uses_exact_casts_for_set_pk_and_expected() {
+    let upd = crate::model::UpdateRowInput {
+        table: "t".into(),
+        pk_column: "ip".into(),
+        pk_value: json!("::1"),
+        values: serde_json::Map::from_iter([("span".to_string(), json!("1 day"))]),
+        expected: serde_json::Map::from_iter([("span".to_string(), json!("2 days"))]),
+        ..Default::default()
+    };
+    let info = HashMap::from([
+        ("ip".to_string(), "inet".to_string()),
+        ("span".to_string(), "interval".to_string()),
+    ]);
+    let casts = HashMap::from([
+        ("ip".to_string(), write_type("pg_catalog.inet", "I", "inet")),
+        (
+            "span".to_string(),
+            write_type("pg_catalog.\"interval\"", "T", "interval"),
+        ),
+    ]);
+    assert_eq!(
+        build_batch_update_sql("\"s\".\"t\"", &upd, &info, &casts),
+        "UPDATE \"s\".\"t\" SET \"span\" = $1::text::pg_catalog.\"interval\" \
+         WHERE \"ip\" = $2::text::pg_catalog.inet \
+         AND \"span\" IS NOT DISTINCT FROM $3::text::pg_catalog.\"interval\""
     );
 }

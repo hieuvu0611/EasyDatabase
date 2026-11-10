@@ -35,6 +35,10 @@ pub trait SqlRenderer: Send + Sync {
     }
     /// Render one JSON cell as a SQL literal. Must be total (never panics).
     fn literal(&self, value: &Value) -> String;
+    /// Literal for a value emitted by a driver's SQL transfer stream.
+    fn transfer_literal(&self, value: &Value) -> String {
+        self.literal(value)
+    }
     /// Render statement to drop a foreign key constraint on `table`.
     fn drop_foreign_key_sql(&self, table: &str, fk: &str) -> String {
         format!(

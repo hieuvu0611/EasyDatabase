@@ -68,7 +68,7 @@ export function McpApprovalDialog() {
       onCancel={() => { if (!busy) void resolve(false); }}
     >
       <p>{t("mcpApprovalTool")}: <strong>{request.tool}</strong></p>
-      <p>{t("mcpApprovalConnection")}: <strong>{request.connection_name}</strong> ({request.engine})</p>
+      <p>{t("mcpApprovalConnection")}: <strong>{request.connection_name || t("mcpApprovalGlobal")}</strong>{request.engine ? ` (${request.engine})` : null}</p>
       <p>{t("mcpApprovalArguments")}</p>
       <pre className="select-text whitespace-pre-wrap break-all">{JSON.stringify(request.arguments, null, 2)}</pre>
     </ConfirmDialog>

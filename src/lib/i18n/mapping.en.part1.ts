@@ -1,14 +1,15 @@
 export const enPart1 = {
     mcpApprovalTitle: "Approve MCP operation?",
-    mcpApprovalDescription: "An external client requests a potentially destructive operation. Review every argument before approving. Requests expire after two minutes.",
+    mcpApprovalDescription: "An external client requests an operation that needs your approval. Review its arguments before approving. Requests expire after two minutes.",
     mcpApprovalTool: "Operation",
     mcpApprovalConnection: "Connection",
+    mcpApprovalGlobal: "Global operation",
     mcpApprovalArguments: "Request arguments",
     mcpApprove: "Approve",
     mcpReject: "Reject",
     mcpApprovalLoadError: "Could not load MCP approval requests",
     mcpApprovalResolveError: "Could not resolve MCP approval request",
-    mcpWriteApprovalNotice: "MCP writes require approval in the main window and bind the target namespace before execution. Audit entries record the operation and outcome without SQL or argument values; legacy entries are redacted automatically. Any local process can connect and request permitted reads.",
+    mcpWriteApprovalNotice: "MCP operations follow their configured approval mode. Audit entries record the operation and outcome without SQL or argument values; legacy entries are redacted automatically.",
     // Settings Shell
     settingsTitle: "Settings & Management",
     generalSettingsTab: "General Settings",
