@@ -31,6 +31,8 @@ export function useDataGridData(object: OpenObject) {
   const [filterError, setFilterError] = useState<string | null>(null);
   // Unfiltered table count. A ref, not state: it must not re-trigger the row fetch.
   const tableTotalRowsRef = useRef<number | null>(null);
+  const activeFilterRef = useRef(false);
+  activeFilterRef.current = !isFilterPaused && appliedFilter.trim().length > 0;
   const fetchSeqRef = useRef(0);
   const [metadataKey, setMetadataKey] = useState(0);
   const [dataKey, setDataKey] = useState(0);
@@ -149,6 +151,7 @@ export function useDataGridData(object: OpenObject) {
 
   // Structure, FK metadata, and total count — refetched per table, not per page.
   useEffect(() => {
+    let cancelled = false;
     const isTableChanged = prevObjectRef.current !== object.id;
     if (isTableChanged) {
       setColumns([]);
@@ -162,22 +165,20 @@ export function useDataGridData(object: OpenObject) {
       setFilterError(null);
     }
 
+    setMetaError("");
     const fetchMeta = async () => {
       try {
         await ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database });
-        const [cols, fks, total] = await Promise.all([
+        if (cancelled) return;
+        const [cols, fks] = await Promise.all([
           describeTable(object.connId, object.table, object.database),
           isMongo
             ? Promise.resolve([] as ForeignKeyInfo[])
             : listForeignKeys(object.connId, object.table, object.database),
-          countRows(object.connId, object.table, object.database),
         ]);
+        if (cancelled) return;
         setColumns(cols);
         setForeignKeys(fks);
-        setTotalRows(total);
-        tableTotalRowsRef.current = total;
-        setRowCount(object.id, total);
-        setMetaError("");
 
         // Fetch FK reference table data for dropdown options
         const fkOptionsMap = new Map<string, { value: string; label: string }[]>();
@@ -204,13 +205,29 @@ export function useDataGridData(object: OpenObject) {
         }
 
         await Promise.all(fkPromises);
-        setFkOptions(fkOptionsMap);
+        if (!cancelled) setFkOptions(fkOptionsMap);
       } catch (e) {
-        setMetaError(String(e));
+        if (!cancelled) setMetaError(String(e));
       }
     };
 
-    fetchMeta();
+    const fetchCount = async () => {
+      try {
+        await ensureMongoDb({ connId: object.connId, engine: object.engine, database: object.database });
+        if (cancelled) return;
+        const total = await countRows(object.connId, object.table, object.database);
+        if (cancelled) return;
+        tableTotalRowsRef.current = total;
+        if (!activeFilterRef.current) setTotalRows(total);
+        setRowCount(object.id, total);
+      } catch (e) {
+        if (!cancelled) setMetaError(String(e));
+      }
+    };
+
+    void fetchMeta();
+    void fetchCount();
+    return () => { cancelled = true; };
   }, [isMongo, object.connId, object.table, object.engine, object.database, object.id, metadataKey, setRowCount]);
 
   // Row data — refetched when the page, page size, filter, or sorting changes.

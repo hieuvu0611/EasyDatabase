@@ -66,26 +66,45 @@ interface Scored<T> { item: T; score: number; order: number }
 export function rankResults<T extends Searchable>(items: readonly T[], query: ParsedQuery, selected: SearchCategory): RankedResults<T> {
   const effective: SearchCategory = query.category ?? selected;
   const hasTerm = query.term.length > 0;
-  const scored: Scored<T>[] = items.flatMap((item, order) => {
-    if (item.category === "columns" && !hasTerm) return [];
-    const score = scoreItem(query.term, item);
-    return score === null ? [] : [{ item, score, order }];
-  });
   const compare = (a: Scored<T>, b: Scored<T>) =>
     hasTerm ? b.score - a.score || a.item.label.length - b.item.label.length || a.order - b.order : a.order - b.order;
   const limit = effective === "all" ? PER_GROUP_LIMIT : FLAT_LIMIT;
+  const counts = Object.fromEntries(CATEGORY_ORDER.map((category) => [category, 0])) as Record<PaletteCategory, number>;
+  const bestByCategory = new Map<PaletteCategory, Scored<T>[]>();
+  let total = 0;
+
+  items.forEach((item, order) => {
+    if (item.category === "columns" && !hasTerm) return;
+    const score = scoreItem(query.term, item);
+    if (score === null) return;
+    counts[item.category]++;
+    total++;
+    if (effective !== "all" && effective !== item.category) return;
+
+    const matches = bestByCategory.get(item.category) ?? [];
+    const candidate = { item, score, order };
+    let low = 0;
+    let high = matches.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (compare(matches[middle], candidate) <= 0) low = middle + 1;
+      else high = middle;
+    }
+    if (low < limit) {
+      matches.splice(low, 0, candidate);
+      if (matches.length > limit) matches.pop();
+    }
+    bestByCategory.set(item.category, matches);
+  });
 
   const groups = CATEGORY_ORDER
     .filter((category) => effective === "all" || effective === category)
     .map((category) => {
-      const matches = scored.filter((s) => s.item.category === category).sort(compare);
-      return { category, items: matches.slice(0, limit).map((s) => s.item), total: matches.length, best: matches[0]?.score ?? 0 };
+      const matches = bestByCategory.get(category) ?? [];
+      return { category, items: matches.map((s) => s.item), total: counts[category], best: matches[0]?.score ?? 0 };
     })
     .filter((g) => g.total > 0);
   const ordered = hasTerm ? [...groups].sort((a, b) => b.best - a.best) : groups;
 
-  const counts = Object.fromEntries(
-    CATEGORY_ORDER.map((c) => [c, scored.filter((s) => s.item.category === c).length]),
-  ) as Record<PaletteCategory, number>;
-  return { groups: ordered, counts: { ...counts, all: scored.length } };
+  return { groups: ordered, counts: { ...counts, all: total } };
 }

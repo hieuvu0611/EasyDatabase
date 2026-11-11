@@ -48,6 +48,15 @@ describe("rankResults", () => {
     expect(r.groups[0].items).toHaveLength(PER_GROUP_LIMIT);
     expect(r.groups[0].total).toBe(20);
   });
+  it("keeps the best matches even when they appear after the group limit", () => {
+    const many = Array.from({ length: 30 }, (_, i) => item("tables", `xuser${i}`));
+    const exact = item("tables", "user");
+    const r = rankResults([...many, exact], { category: null, term: "user" }, "all");
+    expect(r.groups[0].items[0]).toBe(exact);
+    expect(r.groups[0].items).toHaveLength(PER_GROUP_LIMIT);
+    expect(r.groups[0].total).toBe(31);
+    expect(r.counts.all).toBe(31);
+  });
   it("hides columns until the user types", () => {
     const items = [item("columns", "users.email")];
     expect(rankResults(items, { category: null, term: "" }, "all").groups).toHaveLength(0);

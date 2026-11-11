@@ -91,7 +91,8 @@ export function AppShell() {
     }
   }, [activeObjectId, isCompactViewport]);
   const rowCount = useWorkspaceStore((s) => active ? (s.rowCounts.get(active.id) ?? undefined) : undefined);
-  const { activeConnections, savedConnections } = useConnectionStore();
+  const activeConnections = useConnectionStore((s) => s.activeConnections);
+  const savedConnections = useConnectionStore((s) => s.savedConnections);
   const activeConn = active ? activeConnections.find((c) => c.id === active.connId) : null;
   const savedConn = active ? savedConnections.find((c) => c.id === active.connId) : null;
   const connectionName = activeConn?.name || savedConn?.name;
