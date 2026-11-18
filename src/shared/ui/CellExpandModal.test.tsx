@@ -206,8 +206,8 @@ describe("CellExpandModal", () => {
       expect(screen.getByText("user:")).toBeInTheDocument();
       expect(screen.queryByText("name:")).not.toBeInTheDocument();
 
-      // [0] is the root object, [1] is the nested "user" object
-      fireEvent.click(screen.getAllByText("Object(1)")[1]);
+      // Collapsed nested object shows a one-line preview; clicking it expands the fields
+      fireEvent.click(screen.getByText('{ name: "John" }'));
       expect(screen.getByText("name:")).toBeInTheDocument();
     });
 

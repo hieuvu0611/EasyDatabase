@@ -10,9 +10,6 @@ import { BulkDeleteDialog, InsertDocumentForm } from "./DocumentDialogs";
 import { ObjectViewToolbar } from "./ObjectViewToolbar";
 import { serializeDocPkKey } from "./documentFieldTypes";
 
-/** Minimum card width; cards fill the row (auto-fill) so wide windows show 2-3 columns. */
-const CARD_MIN_WIDTH = 280;
-
 export function DocumentView({ object }: { object: OpenObject }) {
   const { t } = useTranslation();
   const d = useDocumentData(object);
@@ -47,7 +44,7 @@ export function DocumentView({ object }: { object: OpenObject }) {
     }
     return (
       <div className="flex flex-col gap-3">
-        <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}px, 1fr))`, alignItems: "start" }}>
+        <div className="flex flex-col gap-3">
           {d.docs.slice(0, d.renderedCount).map((doc, i) => {
             const pk =
               doc[d.primaryKey] !== undefined

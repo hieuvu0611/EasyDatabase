@@ -13,6 +13,29 @@ const NUM = tone("syntax-number");
 const KW = tone("syntax-keyword");
 const IDENT = tone("syntax-ident");
 
+/** Children mounted per container before a "Show more" button; keeps huge arrays/objects responsive. */
+const CHILD_CHUNK = 50;
+const PREVIEW_ENTRIES = 3;
+const PREVIEW_STRING_CHARS = 24;
+
+function previewScalar(v: unknown): string {
+  if (v === null || v === undefined) return "null";
+  if (Array.isArray(v)) return "[…]";
+  if (typeof v === "object") return unwrapExtendedJsonScalar(v)?.displayValue ?? "{…}";
+  if (typeof v === "string") return `"${v.length > PREVIEW_STRING_CHARS ? `${v.slice(0, PREVIEW_STRING_CHARS)}…` : v}"`;
+  return String(v);
+}
+
+/** One-line collapsed summary, e.g. `{ name: "Ann", age: 3, … }` or `[ 1, 2, 3, … ]`. */
+function summarize(entries: Array<[string | number, unknown]>, isArray: boolean): string {
+  const parts = entries
+    .slice(0, PREVIEW_ENTRIES)
+    .map(([k, v]) => (isArray ? previewScalar(v) : `${k}: ${previewScalar(v)}`));
+  const more = entries.length > PREVIEW_ENTRIES ? ", …" : "";
+  const [o, c] = isArray ? ["[", "]"] : ["{", "}"];
+  return `${o} ${parts.join(", ")}${more} ${c}`;
+}
+
 // ── JSON tree ─────────────────────────────────────────────────────────────────
 
 export function detectBsonType(value: unknown): string | null {
@@ -42,6 +65,7 @@ export function JsonNode({
   const { t } = useTranslation();
   const isArrayLarge = Array.isArray(value) && value.length > 5;
   const [open, setOpen] = useState(initialOpen ?? (depth < 1 && !isArrayLarge));
+  const [visible, setVisible] = useState(CHILD_CHUNK);
   const [isEditing, setIsEditing] = useState(false);
   const [editValueText, setEditValueText] = useState("");
   const [updating, setUpdating] = useState(false);
@@ -201,77 +225,73 @@ export function JsonNode({
     return renderPrimitive();
   }
 
-  if (Array.isArray(value)) {
-    if (!value.length) return <span className="text-muted font-mono">[]</span>;
-    return (
-      <span>
-        <Button
-          size="sm"
-          variant="borderless"
-          icon={open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          onClick={() => setOpen((v) => !v)}
-          onDoubleClick={(e) => e.stopPropagation()}
-          aria-expanded={open}
-        >
-          Array({value.length})
-        </Button>
-        {open && (
-          <div className="ml-3 mt-0.5 space-y-0.5 border-l border-border pl-2">
-            {value.map((item, i) => (
-              <div key={i} className="flex gap-1.5 items-baseline">
-                <span className="text-faint font-mono text-xs shrink-0">{i}</span>
-                <JsonNode
-                  value={item}
-                  depth={depth + 1}
-                  isEditable={isEditable}
-                  initialOpen={initialOpen}
-                  onChange={(childNewValue) => {
-                    const updatedValue = [...value];
-                    updatedValue[i] = childNewValue;
-                    return onChange?.(updatedValue);
-                  }}
-                />
+  const isArray = Array.isArray(value);
+  const entries: Array<[string | number, unknown]> = isArray
+    ? (value as unknown[]).map((item, idx) => [idx, item])
+    : Object.entries(value as Record<string, unknown>);
+  if (!entries.length) return <span className="text-muted font-mono">{isArray ? "[]" : "{}"}</span>;
+
+  const [openBracket, closeBracket] = isArray ? ["[", "]"] : ["{", "}"];
+  const countLabel =
+    entries.length === 1
+      ? t(isArray ? "jsonItemOne" : "jsonFieldOne")
+      : t(isArray ? "jsonItems" : "jsonFields").replace("{n}", String(entries.length));
+  const hidden = Math.max(0, entries.length - visible);
+
+  const updateChild = (key: string | number, childNewValue: unknown) => {
+    if (isArray) {
+      const updated = [...(value as unknown[])];
+      updated[key as number] = childNewValue;
+      return onChange?.(updated);
+    }
+    return onChange?.({ ...(value as Record<string, unknown>), [key]: childNewValue });
+  };
+
+  return (
+    <span className="block min-w-0 max-w-full">
+      <Button
+        size="sm"
+        variant="borderless"
+        className="max-w-full [&>.ed-btn-label]:flex [&>.ed-btn-label]:min-w-0 [&>.ed-btn-label]:items-baseline"
+        icon={open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        onClick={() => setOpen((v) => !v)}
+        onDoubleClick={(e) => e.stopPropagation()}
+        aria-expanded={open}
+        aria-label={`${open ? t("docCollapse") : t("docExpand")} ${countLabel}`}
+      >
+        <span className="font-mono text-muted truncate min-w-0">{open ? openBracket : summarize(entries, isArray)}</span>
+        <span className="ed-t-caption text-faint ml-1.5 shrink-0">{countLabel}</span>
+      </Button>
+      {open && (
+        <>
+          <div className="ml-3 mt-0.5 space-y-0.5 pl-2" style={{ borderLeft: "1px solid var(--separator)" }}>
+            {entries.slice(0, visible).map(([k, v]) => (
+              <div key={k} className="flex gap-1.5 items-baseline min-w-0">
+                <span
+                  className={`font-mono text-xs shrink-0 ${isArray ? "text-faint" : "text-fg/90"}`}
+                  style={isArray ? undefined : { color: "var(--syntax-ident)" }}
+                >
+                  {isArray ? k : `${k}:`}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <JsonNode
+                    value={v}
+                    depth={depth + 1}
+                    isEditable={isEditable}
+                    initialOpen={initialOpen}
+                    onChange={(childNewValue) => updateChild(k, childNewValue)}
+                  />
+                </div>
               </div>
             ))}
+            {hidden > 0 && (
+              <Button size="sm" variant="borderless" onClick={() => setVisible((n) => n + CHILD_CHUNK)}>
+                {t("jsonShowMore").replace("{n}", String(Math.min(hidden, CHILD_CHUNK)))}
+              </Button>
+            )}
           </div>
-        )}
-      </span>
-    );
-  }
-
-  // Object
-  const entries = Object.entries(value as Record<string, unknown>);
-  if (!entries.length) return <span className="text-muted font-mono">{"{}"}</span>;
-  return (
-    <span>
-      <Button
-          size="sm"
-          variant="borderless"
-          icon={open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          onClick={() => setOpen((v) => !v)}
-          onDoubleClick={(e) => e.stopPropagation()}
-          aria-expanded={open}
-        >
-          Object({entries.length})
-        </Button>
-      {open && (
-        <div className="ml-3 mt-0.5 space-y-0.5 border-l border-border pl-2">
-          {entries.map(([k, v]) => (
-            <div key={k} className="flex gap-1.5 items-baseline">
-              <span className="text-fg/90 font-mono text-xs shrink-0">{k}:</span>
-              <JsonNode
-                value={v}
-                depth={depth + 1}
-                isEditable={isEditable}
-                initialOpen={initialOpen}
-                onChange={(childNewValue) => {
-                  const updatedValue = { ...value, [k]: childNewValue };
-                  return onChange?.(updatedValue);
-                }}
-              />
-            </div>
-          ))}
-        </div>
+          <span className="font-mono text-muted ml-1">{closeBracket}</span>
+        </>
       )}
     </span>
   );

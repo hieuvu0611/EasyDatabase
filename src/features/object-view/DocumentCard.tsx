@@ -44,6 +44,9 @@ export const DocumentCard = memo(function DocumentCard({
   const [showEdit, setShowEdit] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  // Tri-state: undefined = per-node defaults; true/false = forced. `treeEpoch` remounts nodes so the override applies.
+  const [forcedOpen, setForcedOpen] = useState<boolean | undefined>(undefined);
+  const [treeEpoch, setTreeEpoch] = useState(0);
   const [isAddingField, setIsAddingField] = useState(false);
   const [newFieldName, setNewFieldName] = useState("");
   const [newFieldType, setNewFieldType] = useState<FieldType>("string");
@@ -60,6 +63,13 @@ export const DocumentCard = memo(function DocumentCard({
   const entries = Object.entries(doc);
   const shown = expanded ? entries : entries.slice(0, COLLAPSED_FIELDS);
   const hiddenCount = entries.length - COLLAPSED_FIELDS;
+
+  const handleToggleAll = () => {
+    const next = forcedOpen === true ? false : true;
+    setForcedOpen(next);
+    if (next) setExpanded(true);
+    setTreeEpoch((n) => n + 1);
+  };
 
   const handleCopy = () => {
     void navigator.clipboard.writeText(JSON.stringify(doc, null, 2));
@@ -132,6 +142,7 @@ export const DocumentCard = memo(function DocumentCard({
             </span>
           ) : null}
           <span style={{ flex: 1 }} />
+          <IconButton size="sm" icon="chevrons-ud" label={forcedOpen === true ? t("docCollapseAll") : t("docExpandAll")} onClick={handleToggleAll} />
           <IconButton size="sm" icon={copied ? "check" : "copy"} label={t("docCopyJson")} onClick={handleCopy} />
           {onEdit ? <IconButton size="sm" icon="pencil" label={t("docEditJson")} onClick={() => setShowEdit(true)} /> : null}
           {onDelete ? <IconButton size="sm" icon="trash" label={t("docDeleteDoc")} disabled={deleting} onClick={() => setShowDelete(true)} /> : null}
@@ -148,8 +159,10 @@ export const DocumentCard = memo(function DocumentCard({
                   </span>
                   <div style={{ minWidth: 0 }}>
                     <JsonNode
+                      key={treeEpoch}
                       value={value}
                       depth={0}
+                      initialOpen={forcedOpen}
                       isEditable={editable}
                       onChange={(newValue) => (onUpdateField && hasPk ? onUpdateField(pkValue, key, newValue) : Promise.resolve())}
                     />
