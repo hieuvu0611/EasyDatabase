@@ -1,3 +1,4 @@
+use super::mongo_backup::{format_view_creation, read_backup_catalog_entry};
 use super::*;
 
 impl MongoDriver {
@@ -7,7 +8,6 @@ impl MongoDriver {
         writer: &mut W,
     ) -> Result<(), AppError> {
         use futures_util::TryStreamExt;
-        use mongodb::results::CollectionType;
         use tokio::io::AsyncWriteExt;
 
         let header = format!(
@@ -43,19 +43,17 @@ impl MongoDriver {
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
             let db = self.client.database(db_name);
-            let mut collections = db.list_collections().await?;
+            // Server-added options for ordinary collections must not prevent dumping their data.
+            let mut collections = db.list_collections().await?.with_type::<Document>();
             let mut views = Vec::new();
 
             while let Some(spec) = collections.try_next().await? {
-                let coll = spec.name;
+                let (coll, view_options) = read_backup_catalog_entry(&spec)?;
                 if coll.starts_with("system.") {
                     continue;
                 }
-                if spec.collection_type == CollectionType::View {
-                    views.push(super::mongo_backup::format_view_creation(
-                        &coll,
-                        &spec.options,
-                    )?);
+                if let Some(options) = view_options {
+                    views.push(format_view_creation(coll, options.clone()));
                     continue;
                 }
                 let coll_header = format!("// Collection: {}.{}\n", db_name, coll);
@@ -64,7 +62,7 @@ impl MongoDriver {
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
 
-                let collection: mongodb::Collection<Document> = db.collection(&coll);
+                let collection: mongodb::Collection<Document> = db.collection(coll);
 
                 let mut cursor = collection
                     .find(mongodb::bson::doc! {})
@@ -79,7 +77,7 @@ impl MongoDriver {
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?
                 {
-                    chunk_buf.push_str(&format_mongo_dump_insert(&coll, &doc));
+                    chunk_buf.push_str(&format_mongo_dump_insert(coll, &doc));
                     docs_in_chunk += 1;
 
                     if docs_in_chunk >= 200 {

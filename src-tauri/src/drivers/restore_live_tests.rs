@@ -301,6 +301,38 @@ async fn pg_restore_cancel_during_running_statement_waits_then_rolls_back() {
 }
 
 #[tokio::test]
+#[ignore = "needs a disposable MongoDB 8.1 or later (TOOLSQL_TEST_MONGO_8_1_URL)"]
+async fn mongo_backup_reads_collections_with_new_validation_actions() {
+    use mongodb::bson::doc;
+
+    let uri = std::env::var("TOOLSQL_TEST_MONGO_8_1_URL").unwrap();
+    let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+    let name = format!("backup_validator_{}", uuid::Uuid::new_v4().simple());
+    let source = client.database(&name);
+    let driver = MongoDriver::new(client, name);
+
+    let dump = async {
+        source
+            .run_command(doc! {
+                "create": "orders",
+                "validator": { "qty": { "$type": "int" } },
+                "validationAction": "errorAndLog",
+            })
+            .await?;
+        source
+            .collection::<Document>("orders")
+            .insert_one(doc! { "_id": "order-1", "qty": 2_i32 })
+            .await?;
+        driver.generate_logical_dump_in(None).await
+    }
+    .await;
+
+    source.drop().await.unwrap();
+    let dump = dump.unwrap();
+    assert!(dump.contains(r#"db.orders.insert({"_id":"order-1","qty":{"$numberInt":"2"}});"#));
+}
+
+#[tokio::test]
 #[ignore = "needs a disposable MongoDB (TOOLSQL_TEST_MONGO_STANDALONE_URL)"]
 async fn mongo_backup_restores_a_view_in_a_different_database() {
     use mongodb::bson::{doc, oid::ObjectId};

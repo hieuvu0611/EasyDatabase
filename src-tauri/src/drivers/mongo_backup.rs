@@ -10,17 +10,31 @@ use crate::error::AppError;
 
 const VIEW_CATALOG: &str = "system.views";
 
-pub(super) fn format_view_creation(
-    name: &str,
-    options: &CreateCollectionOptions,
-) -> Result<String, AppError> {
-    let options = bson::to_document(options)
-        .map_err(|err| AppError::new(format!("Failed to encode MongoDB view {name}: {err}")))?;
-    Ok(format!(
+pub(super) fn read_backup_catalog_entry(
+    entry: &Document,
+) -> Result<(&str, Option<&Document>), AppError> {
+    let name = entry.get_str("name").map_err(|err| {
+        AppError::new(format!("Invalid name in MongoDB collection catalog: {err}"))
+    })?;
+    let kind = entry.get_str("type").map_err(|err| {
+        AppError::new(format!("Invalid MongoDB collection type for {name}: {err}"))
+    })?;
+    let view_options = if kind == "view" {
+        Some(entry.get_document("options").map_err(|err| {
+            AppError::new(format!("Invalid options for MongoDB view {name}: {err}"))
+        })?)
+    } else {
+        None
+    };
+    Ok((name, view_options))
+}
+
+pub(super) fn format_view_creation(name: &str, options: Document) -> String {
+    format!(
         "db.createCollection({}, {});\n",
         serde_json::json!(name),
         Bson::Document(options).into_canonical_extjson(),
-    ))
+    )
 }
 
 fn read_legacy_view(mut metadata: Document) -> Result<(String, CreateCollectionOptions), AppError> {
@@ -72,7 +86,10 @@ pub(super) fn legacy_view_replacements(
                 ));
             };
             let (name, options) = read_legacy_view(definition.clone())?;
-            replacements.insert(index, format_view_creation(&name, &options)?);
+            let options = bson::to_document(&options).map_err(|err| {
+                AppError::new(format!("Failed to encode MongoDB view {name}: {err}"))
+            })?;
+            replacements.insert(index, format_view_creation(&name, options));
             views.insert(name);
         }
     }
@@ -124,6 +141,24 @@ impl MongoDriver {
         } else {
             self.run_mql(database.name(), statement).await?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mongodb::bson::doc;
+
+    #[test]
+    fn backup_catalog_ignores_unrecognized_options_for_data_collections() -> Result<(), AppError> {
+        let entry = doc! {
+            "name": "orders",
+            "type": "collection",
+            "options": { "validationAction": "errorAndLog" },
+        };
+
+        assert_eq!(read_backup_catalog_entry(&entry)?, ("orders", None));
         Ok(())
     }
 }
