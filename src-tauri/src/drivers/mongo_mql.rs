@@ -7,6 +7,7 @@ impl MongoDriver {
         writer: &mut W,
     ) -> Result<(), AppError> {
         use futures_util::TryStreamExt;
+        use mongodb::results::CollectionType;
         use tokio::io::AsyncWriteExt;
 
         let header = format!(
@@ -42,12 +43,21 @@ impl MongoDriver {
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
             let db = self.client.database(db_name);
-            let coll_names = db
-                .list_collection_names()
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
+            let mut collections = db.list_collections().await?;
+            let mut views = Vec::new();
 
-            for coll in coll_names {
+            while let Some(spec) = collections.try_next().await? {
+                let coll = spec.name;
+                if coll.starts_with("system.") {
+                    continue;
+                }
+                if spec.collection_type == CollectionType::View {
+                    views.push(super::mongo_backup::format_view_creation(
+                        &coll,
+                        &spec.options,
+                    )?);
+                    continue;
+                }
                 let coll_header = format!("// Collection: {}.{}\n", db_name, coll);
                 writer
                     .write_all(coll_header.as_bytes())
@@ -91,6 +101,12 @@ impl MongoDriver {
 
                 writer
                     .write_all(b"\n")
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+            }
+            for statement in views {
+                writer
+                    .write_all(statement.as_bytes())
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
             }
