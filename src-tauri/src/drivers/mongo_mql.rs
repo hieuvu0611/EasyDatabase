@@ -1,3 +1,4 @@
+use super::mongo_backup::{format_view_creation, read_backup_catalog_entry};
 use super::*;
 
 impl MongoDriver {
@@ -42,19 +43,27 @@ impl MongoDriver {
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
             let db = self.client.database(db_name);
-            let coll_names = db
-                .list_collection_names()
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
+            // Server-added options for ordinary collections must not prevent dumping their data.
+            let mut collections = db.list_collections().await?.with_type::<Document>();
+            let mut views = Vec::new();
 
-            for coll in coll_names {
+            while let Some(spec) = collections.try_next().await? {
+                let (coll, view_options) = read_backup_catalog_entry(&spec)?;
+                // system.js stores user-defined functions and accepts ordinary inserts.
+                if coll.starts_with("system.") && coll != "system.js" {
+                    continue;
+                }
+                if let Some(options) = view_options {
+                    views.push(format_view_creation(coll, options.clone()));
+                    continue;
+                }
                 let coll_header = format!("// Collection: {}.{}\n", db_name, coll);
                 writer
                     .write_all(coll_header.as_bytes())
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
 
-                let collection: mongodb::Collection<Document> = db.collection(&coll);
+                let collection: mongodb::Collection<Document> = db.collection(coll);
 
                 let mut cursor = collection
                     .find(mongodb::bson::doc! {})
@@ -69,7 +78,7 @@ impl MongoDriver {
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?
                 {
-                    chunk_buf.push_str(&format_mongo_dump_insert(&coll, &doc));
+                    chunk_buf.push_str(&format_mongo_dump_insert(coll, &doc));
                     docs_in_chunk += 1;
 
                     if docs_in_chunk >= 200 {
@@ -91,6 +100,12 @@ impl MongoDriver {
 
                 writer
                     .write_all(b"\n")
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+            }
+            for statement in views {
+                writer
+                    .write_all(statement.as_bytes())
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
             }

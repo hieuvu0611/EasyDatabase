@@ -7,6 +7,7 @@ use super::{
     Driver,
 };
 use crate::restore_cancellation::RestoreCancellation;
+use futures_util::TryStreamExt;
 use mongodb::bson::Document;
 use sqlx::PgPool;
 
@@ -297,6 +298,176 @@ async fn pg_restore_cancel_during_running_statement_waits_then_rolls_back() {
         .execute(&observer)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable MongoDB 8.1 or later (TOOLSQL_TEST_MONGO_8_1_URL)"]
+async fn mongo_backup_reads_collections_with_new_validation_actions() {
+    use mongodb::bson::doc;
+
+    let uri = std::env::var("TOOLSQL_TEST_MONGO_8_1_URL").unwrap();
+    let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+    let name = format!("backup_validator_{}", uuid::Uuid::new_v4().simple());
+    let source = client.database(&name);
+    let driver = MongoDriver::new(client, name);
+
+    let dump = async {
+        source
+            .run_command(doc! {
+                "create": "orders",
+                "validator": { "qty": { "$type": "int" } },
+                "validationAction": "errorAndLog",
+            })
+            .await?;
+        source
+            .collection::<Document>("orders")
+            .insert_one(doc! { "_id": "order-1", "qty": 2_i32 })
+            .await?;
+        driver.generate_logical_dump_in(None).await
+    }
+    .await;
+
+    source.drop().await.unwrap();
+    let dump = dump.unwrap();
+    assert!(dump.contains(r#"db.orders.insert({"_id":"order-1","qty":{"$numberInt":"2"}});"#));
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable MongoDB (TOOLSQL_TEST_MONGO_STANDALONE_URL)"]
+async fn mongo_backup_restores_stored_javascript() {
+    use mongodb::bson::{doc, Bson};
+
+    let uri = std::env::var("TOOLSQL_TEST_MONGO_STANDALONE_URL").unwrap();
+    let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let source = client.database(&format!("backup_js_src_{suffix}"));
+    let target = client.database(&format!("backup_js_dst_{suffix}"));
+    let driver = MongoDriver::new(client, source.name().to_owned());
+    let script = doc! {
+        "_id": "double",
+        "value": Bson::JavaScriptCode("function (n) { return n * 2; }".into()),
+    };
+
+    let restored = async {
+        source
+            .collection::<Document>("system.js")
+            .insert_one(&script)
+            .await?;
+        let dump = driver.generate_logical_dump_in(None).await?;
+        let statements = crate::commands::backup_import::parse_backup_statements(&dump);
+        driver
+            .execute_script_in(Some(target.name()), &statements, false, &|_| {}, None)
+            .await?;
+        let restored = target
+            .collection::<Document>("system.js")
+            .find_one(doc! { "_id": "double" })
+            .await?;
+        Ok::<_, crate::error::AppError>(restored)
+    }
+    .await;
+
+    target.drop().await.unwrap();
+    source.drop().await.unwrap();
+    assert_eq!(restored.unwrap(), Some(script));
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable MongoDB (TOOLSQL_TEST_MONGO_STANDALONE_URL)"]
+async fn mongo_backup_restores_a_view_in_a_different_database() {
+    use mongodb::bson::{doc, oid::ObjectId};
+    use mongodb::results::CollectionType;
+
+    let uri = std::env::var("TOOLSQL_TEST_MONGO_STANDALONE_URL").unwrap();
+    let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let source = client.database(&format!("backup_src_{suffix}"));
+    let target = client.database(&format!("backup_dst_{suffix}"));
+    let driver = MongoDriver::new(client, source.name().to_owned());
+    let order = doc! { "_id": ObjectId::new(), "region": "Hanoi", "qty": 2_i32 };
+    source
+        .collection::<Document>("orders")
+        .insert_one(&order)
+        .await
+        .unwrap();
+    source
+        .run_command(doc! {
+            "create": "orders.hanoi",
+            "viewOn": "orders",
+            "pipeline": [{ "$match": { "region": "hanoi" } }],
+            "collation": { "locale": "en", "strength": 2 },
+        })
+        .await
+        .unwrap();
+
+    let dump = driver.generate_logical_dump_in(None).await.unwrap();
+    let statements = crate::commands::backup_import::parse_backup_statements(&dump);
+    let result = async {
+        driver
+            .execute_script_in(Some(target.name()), &statements, false, &|_| {}, None)
+            .await?;
+        let view = target
+            .list_collections()
+            .filter(doc! { "name": "orders.hanoi" })
+            .await?
+            .try_next()
+            .await?
+            .expect("restored destination view");
+        let restored = target
+            .collection::<Document>("orders.hanoi")
+            .find_one(doc! {})
+            .await?;
+        assert_eq!(view.collection_type, CollectionType::View);
+        assert_eq!(restored, Some(order));
+        assert!(!dump.contains(".system.views"));
+        Ok::<(), crate::error::AppError>(())
+    }
+    .await;
+    target.drop().await.unwrap();
+    source.drop().await.unwrap();
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable MongoDB (TOOLSQL_TEST_MONGO_STANDALONE_URL)"]
+async fn mongo_restore_rebuilds_views_from_legacy_backups() {
+    use mongodb::bson::doc;
+    use mongodb::results::CollectionType;
+
+    let uri = std::env::var("TOOLSQL_TEST_MONGO_STANDALONE_URL").unwrap();
+    let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+    let name = format!("restore_legacy_{}", uuid::Uuid::new_v4().simple());
+    let target = client.database(&name);
+    let driver = MongoDriver::new(client, name);
+    let statements = crate::commands::backup_import::parse_backup_statements(
+        r#"
+        // EasyDatabase MongoDB Logical Backup
+        db.orders.insert({"qty": {"$numberInt": "2"}});
+        db.getCollection("orders.active").insert({"qty": {"$numberInt": "2"}});
+        db.getCollection("system.views").insert({"_id":"source.orders.active","viewOn":"orders","pipeline":[{"$match":{"qty":{"$gte":1}}}]});
+        "#,
+    );
+    let result = async {
+        driver.execute_script(&statements, false, &|_| {}).await?;
+        let view = target
+            .list_collections()
+            .filter(doc! { "name": "orders.active" })
+            .await?
+            .try_next()
+            .await?
+            .expect("restored legacy view");
+        assert_eq!(view.collection_type, CollectionType::View);
+        assert_eq!(
+            target
+                .collection::<Document>("orders.active")
+                .count_documents(doc! {})
+                .await?,
+            1
+        );
+        Ok::<(), crate::error::AppError>(())
+    }
+    .await;
+    target.drop().await.unwrap();
+    result.unwrap();
 }
 
 #[tokio::test]

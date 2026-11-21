@@ -62,6 +62,8 @@ impl MongoDriver {
     }
 }
 
+#[path = "mongo_backup.rs"]
+mod mongo_backup;
 #[path = "mongo_mql.rs"]
 mod mongo_mql;
 #[path = "mongo_ops.rs"]

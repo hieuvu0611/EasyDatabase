@@ -589,11 +589,18 @@ impl MongoDriver {
         let db_name = self.resolve_db(namespace);
         let db = self.client.database(&db_name);
         let mut outcome = ScriptOutcome::default();
-        let last_statement = statements.iter().rposition(|stmt| {
-            !crate::drivers::strip_leading_comments(stmt)
-                .trim()
-                .is_empty()
-        });
+        let replacements = super::mongo_backup::legacy_view_replacements(statements)?;
+        let last_statement = statements
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, statement)| {
+                let statement = replacements.get(&i).unwrap_or(statement);
+                (!crate::drivers::strip_leading_comments(statement)
+                    .trim()
+                    .is_empty())
+                .then_some(i)
+            });
 
         let mut current_coll: Option<String> = None;
         let mut pending_docs: Vec<Document> = Vec::new();
@@ -603,9 +610,14 @@ impl MongoDriver {
             if crate::restore_cancellation::cancelled(cancellation) {
                 return Ok(outcome.cancelled());
             }
+            let stmt = replacements.get(&i).unwrap_or(stmt);
             let trimmed = crate::drivers::strip_leading_comments(stmt).trim();
             if trimmed.is_empty() {
-                on_progress(i + 1);
+                if pending_docs.is_empty() {
+                    on_progress(i + 1);
+                } else {
+                    pending_indices.push(i);
+                }
                 continue;
             }
 
@@ -683,7 +695,7 @@ impl MongoDriver {
                 {
                     return Ok(outcome.cancelled());
                 }
-                if let Err(e) = self.run_mql(&db_name, trimmed).await {
+                if let Err(e) = self.run_restore_statement(&db, trimmed).await {
                     let msg = format!("Error at statement {}/{}: {}", i + 1, total, e);
                     if !continue_on_error {
                         return Err(AppError::new(msg));
