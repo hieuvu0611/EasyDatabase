@@ -49,7 +49,8 @@ impl MongoDriver {
 
             while let Some(spec) = collections.try_next().await? {
                 let (coll, view_options) = read_backup_catalog_entry(&spec)?;
-                if coll.starts_with("system.") {
+                // system.js stores user-defined functions and accepts ordinary inserts.
+                if coll.starts_with("system.") && coll != "system.js" {
                     continue;
                 }
                 if let Some(options) = view_options {

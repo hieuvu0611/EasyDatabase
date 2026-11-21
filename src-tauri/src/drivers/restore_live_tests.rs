@@ -334,6 +334,45 @@ async fn mongo_backup_reads_collections_with_new_validation_actions() {
 
 #[tokio::test]
 #[ignore = "needs a disposable MongoDB (TOOLSQL_TEST_MONGO_STANDALONE_URL)"]
+async fn mongo_backup_restores_stored_javascript() {
+    use mongodb::bson::{doc, Bson};
+
+    let uri = std::env::var("TOOLSQL_TEST_MONGO_STANDALONE_URL").unwrap();
+    let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let source = client.database(&format!("backup_js_src_{suffix}"));
+    let target = client.database(&format!("backup_js_dst_{suffix}"));
+    let driver = MongoDriver::new(client, source.name().to_owned());
+    let script = doc! {
+        "_id": "double",
+        "value": Bson::JavaScriptCode("function (n) { return n * 2; }".into()),
+    };
+
+    let restored = async {
+        source
+            .collection::<Document>("system.js")
+            .insert_one(&script)
+            .await?;
+        let dump = driver.generate_logical_dump_in(None).await?;
+        let statements = crate::commands::backup_import::parse_backup_statements(&dump);
+        driver
+            .execute_script_in(Some(target.name()), &statements, false, &|_| {}, None)
+            .await?;
+        let restored = target
+            .collection::<Document>("system.js")
+            .find_one(doc! { "_id": "double" })
+            .await?;
+        Ok::<_, crate::error::AppError>(restored)
+    }
+    .await;
+
+    target.drop().await.unwrap();
+    source.drop().await.unwrap();
+    assert_eq!(restored.unwrap(), Some(script));
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable MongoDB (TOOLSQL_TEST_MONGO_STANDALONE_URL)"]
 async fn mongo_backup_restores_a_view_in_a_different_database() {
     use mongodb::bson::{doc, oid::ObjectId};
     use mongodb::results::CollectionType;
