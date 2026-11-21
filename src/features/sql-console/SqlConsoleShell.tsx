@@ -51,7 +51,9 @@ const MAX_RESULTS_HEIGHT = 640;
 
 export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: string; objectId?: string }) {
   const { t } = useTranslation();
-  const { activeConnections, activeConnectionId, savedConnections } = useConnectionStore();
+  const activeConnections = useConnectionStore((s) => s.activeConnections);
+  const activeConnectionId = useConnectionStore((s) => s.activeConnectionId);
+  const savedConnections = useConnectionStore((s) => s.savedConnections);
   const { toast } = useToast();
   const [connId, setConnId] = useState<string>(initialConnId || activeConnectionId || "");
 

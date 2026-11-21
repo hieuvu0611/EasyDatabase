@@ -16,7 +16,8 @@ import { CheckpointModal } from "../checkpoint/CheckpointModal";
 import { BackupJobsModal } from "./BackupJobsModal";
 import { ExportModal, type ExportTarget } from "../export/ExportModal";
 import { useBackupStore } from "../../stores/backupStore";
-import { Alert, ConfirmDialog, ListRow, MenuButton, SearchField, SectionLabel, Sidebar, PanelHeader, type MenuEntry } from "../../shared/ds";
+import { Alert, ConfirmDialog, ListRow, MenuButton, SectionLabel, Sidebar, PanelHeader, type MenuEntry } from "../../shared/ds";
+import { ExplorerSearch } from "./ExplorerSearch";
 import { ExplorerConnectionNode } from "./ExplorerConnectionNode";
 import { ExplorerEmptyState } from "./ExplorerEmptyState";
 import { CredentialMigrationAlert } from "./CredentialMigrationAlert";
@@ -24,7 +25,6 @@ import { useExplorerGroups } from "./useExplorerGroups";
 import type { ExplorerActions } from "./explorerTypes";
 import type { ConnectionConfig, TableInfo, TableListing, DbType } from "../../shared/types";
 
-const FILTER_DEBOUNCE_MS = 200;
 const SIDEBAR_STYLE = { width: "100%", minWidth: 0, maxWidth: "none", borderRight: "none", flex: 1, minHeight: 0 } as const;
 
 interface PendingTableAction {
@@ -63,7 +63,6 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
   const [openDbs, setOpenDbs] = useState<Set<string>>(new Set());
   const [dbBusy, setDbBusy] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ConnectionConfig | null>(null);
-  const [filter, setFilter] = useState("");
   const [debouncedFilter, setDebouncedFilter] = useState("");
   const [connectionErrors, setConnectionErrors] = useState<Record<string, string>>({});
   const [importTarget, setImportTarget] = useState<{ connId: string; table: string; db?: string; engine?: string } | null>(null);
@@ -74,11 +73,6 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
   const [exportTarget, setExportTarget] = useState<ExportTarget | null>(null);
   const [pendingTableAction, setPendingTableAction] = useState<PendingTableAction | null>(null);
   const runningJobsCount = useBackupStore((s) => s.jobs.filter((j) => j.status === "running").length);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedFilter(filter), FILTER_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [filter]);
 
   const setConnError = (id: string, message?: string) =>
     setConnectionErrors((prev) => {
@@ -410,7 +404,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
 
       {savedConnections.length > 0 && (
         <div style={{ padding: "0 4px 4px" }}>
-          <SearchField value={filter} onValueChange={setFilter} placeholder={t("filterConnectionsPlaceholder")} aria-label={t("filterConnectionsPlaceholder")} />
+          <ExplorerSearch label={t("filterConnectionsPlaceholder")} initialValue={debouncedFilter} onFilterChange={setDebouncedFilter} />
         </div>
       )}
 

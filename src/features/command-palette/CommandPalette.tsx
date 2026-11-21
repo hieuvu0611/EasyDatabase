@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef, useMemo, useCallback, useDeferredValue } from "react";
+import { memo, useState, useEffect, useRef, useMemo, useCallback, useDeferredValue } from "react";
 import { usePaletteStore } from "./useCommandPalette";
 import { usePaletteItems } from "./usePaletteItems";
-import { parseQuery, rankResults } from "./paletteSearch";
+import { createPaletteRanker, parseQuery } from "./paletteSearch";
 import { runPaletteAction } from "./paletteActions";
 import { PaletteResults } from "./PaletteResults";
 import { PaletteFooter, PalettePrefixHelp } from "./PaletteFooter";
@@ -22,6 +22,7 @@ const PAGE_STEP = 8;
 const PALETTE_LIST_ID = "ed-command-palette-results";
 /** Categories that only have items once a database is connected. */
 const DB_CATEGORIES: ReadonlySet<SearchCategory> = new Set(["tables", "columns"]);
+const rankPaletteItems = createPaletteRanker<PaletteItem>();
 
 /** Keeps `row` visible inside `list` without scrolling any ancestor (scrollIntoView would also scroll the modal body). */
 function revealRow(list: HTMLElement, row: HTMLElement) {
@@ -39,7 +40,12 @@ interface CommandPaletteProps {
   onRequestExit?: () => void;
 }
 
-export function CommandPalette({ onNewConnection, onOpenSettings, onRequestExit }: CommandPaletteProps) {
+export const CommandPalette = memo(function CommandPalette(props: CommandPaletteProps) {
+  const open = usePaletteStore((s) => s.open);
+  return open ? <CommandPaletteDialog {...props} /> : null;
+});
+
+function CommandPaletteDialog({ onNewConnection, onOpenSettings, onRequestExit }: CommandPaletteProps) {
   const { t } = useTranslation();
   const { toast } = useToast();
   const setOpen = usePaletteStore((s) => s.setOpen);
@@ -53,16 +59,14 @@ export function CommandPalette({ onNewConnection, onOpenSettings, onRequestExit 
 
   const deferredRaw = useDeferredValue(raw);
   const parsed = useMemo(() => parseQuery(deferredRaw), [deferredRaw]);
-  const ranked = useMemo(() => rankResults(items, parsed, category), [items, parsed, category]);
+  const ranked = useMemo(() => rankPaletteItems(items, parsed, category), [items, parsed, category]);
   const flat = useMemo(() => ranked.groups.flatMap((g) => g.items), [ranked]);
   const activeCategory = parsed.category ?? category;
   const safeIndex = Math.min(selectedIndex, Math.max(flat.length - 1, 0));
 
   // Categories that exist in the catalog at all: stable while typing, so the filter bar does not jump.
-  const visibleCategories = useMemo(() => {
-    const present = new Set<SearchCategory>(items.map((i) => i.category));
-    return SEARCH_CATEGORIES.filter((cat) => cat === "all" || cat === activeCategory || present.has(cat));
-  }, [items, activeCategory]);
+  const presentCategories = useMemo(() => new Set<SearchCategory>(items.map((i) => i.category)), [items]);
+  const visibleCategories = SEARCH_CATEGORIES.filter((cat) => cat === "all" || cat === activeCategory || presentCategories.has(cat));
 
   const loading = catalog.some((c) => c.snapshot?.status === "loading");
   const failed = catalog.filter((c) => c.snapshot?.status === "error");

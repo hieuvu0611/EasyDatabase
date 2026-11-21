@@ -1,5 +1,5 @@
 import { Table2, Eye, Layers, Columns3, Bookmark, History, AppWindow } from "lucide-react";
-import type { TranslationKey } from "../../lib/i18n/mapping";
+import type { TranslationKey, translations } from "../../lib/i18n/mapping";
 import type { CatalogEntry, CatalogKind, ConnectionConfig, ConnectionMeta } from "../../shared/types";
 import type { OpenObject } from "../../stores/workspaceStore";
 import type { HistoryEntry } from "../../stores/viewStore";
@@ -8,6 +8,7 @@ import { tableObject } from "../workspace/workspaceObjects";
 import { requireContextConnection } from "./contextConnection";
 import { focusObject, openConsoleWithSql } from "./paletteActions";
 import type { PaletteItem } from "./paletteTypes";
+import { buildSearchIndex, type AnalyzedText } from "./searchText";
 
 type T = (key: TranslationKey) => string;
 const KIND_ICON: Record<CatalogKind, PaletteItem["icon"]> = { table: Table2, view: Eye, collection: Layers };
@@ -16,7 +17,13 @@ const KIND_KEY: Record<CatalogKind, TranslationKey> = { table: "cmdKindTable", v
 const oneLine = (sql: string) => sql.replace(/\s+/g, " ").trim();
 const consoleLabel = (t: T, conn: ConnectionMeta) => `${t("cmdConsoleLabel")}: ${conn.name}`;
 
-export interface CatalogSource { conn: ConnectionMeta; entries: CatalogEntry[] }
+interface CatalogItems { tables: PaletteItem[]; columns: PaletteItem[] }
+type Language = keyof typeof translations;
+const catalogItemsByEntries = new WeakMap<readonly CatalogEntry[], {
+  conn: ConnectionMeta;
+  language: Language;
+  items: CatalogItems;
+}>();
 
 export function buildTabItems(openObjects: OpenObject[], activeConnections: ConnectionMeta[]): PaletteItem[] {
   return openObjects.map((o): PaletteItem => ({
@@ -26,23 +33,36 @@ export function buildTabItems(openObjects: OpenObject[], activeConnections: Conn
   }));
 }
 
-export function buildTableItems(t: T, sources: CatalogSource[]): PaletteItem[] {
-  return sources.flatMap(({ conn, entries }) => entries.map((e) => {
-    const path = [conn.name, e.namespace].filter(Boolean).join(" › ");
-    return {
-      id: `table:${conn.id}:${e.namespace ?? ""}:${e.name}`, category: "tables" as const, label: e.name, icon: KIND_ICON[e.kind], iconColor: KIND_COLOR[e.kind],
-      description: `${t(KIND_KEY[e.kind])} · ${path}`, keywords: e.namespace ? `${e.namespace}.${e.name}` : undefined,
-      action: () => focusObject(tableObject(conn, e.name, e.namespace ?? undefined)),
-    };
-  }));
-}
+export function getCatalogItems(t: T, language: Language, conn: ConnectionMeta, entries: readonly CatalogEntry[]): CatalogItems {
+  const cached = catalogItemsByEntries.get(entries);
+  if (cached?.conn === conn && cached.language === language) return cached.items;
 
-export function buildColumnItems(sources: CatalogSource[]): PaletteItem[] {
-  return sources.flatMap(({ conn, entries }) => entries.flatMap((e) => e.columns.map((col) => ({
-    id: `column:${conn.id}:${e.namespace ?? ""}:${e.name}:${col}`, category: "columns" as const, label: `${e.name}.${col}`, icon: Columns3,
-    description: [conn.name, e.namespace].filter(Boolean).join(" › "), keywords: col,
-    action: () => focusObject(tableObject(conn, e.name, e.namespace ?? undefined)),
-  }))));
+  const tables: PaletteItem[] = [];
+  const columns: PaletteItem[] = [];
+  // Search text is analyzed here, once per catalog load, so typing never re-tokenizes 100k+ strings.
+  const analyzed = new Map<string, AnalyzedText>();
+  for (const { name, namespace, kind, columns: columnNames } of entries) {
+    const key = `${conn.id}:${namespace ?? ""}:${name}`;
+    const path = [conn.name, namespace].filter(Boolean).join(" › ");
+    const action = () => focusObject(tableObject(conn, name, namespace ?? undefined));
+    const description = `${t(KIND_KEY[kind])} · ${path}`;
+    const keywords = namespace ? `${namespace}.${name}` : undefined;
+    tables.push({
+      id: `table:${key}`, category: "tables", label: name, icon: KIND_ICON[kind], iconColor: KIND_COLOR[kind],
+      description, keywords, action, search: buildSearchIndex(name, keywords, description, analyzed),
+    });
+    for (const col of columnNames) {
+      const label = `${name}.${col}`;
+      columns.push({
+        id: `column:${key}:${col}`, category: "columns", label, icon: Columns3,
+        description: path, keywords: col, action, search: buildSearchIndex(label, col, path, analyzed),
+      });
+    }
+  }
+
+  const items = { tables, columns };
+  catalogItemsByEntries.set(entries, { conn, language, items });
+  return items;
 }
 
 export function buildSnippetItems(t: T, queries: SavedQuery[]): PaletteItem[] {
