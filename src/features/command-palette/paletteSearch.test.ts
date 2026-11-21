@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseQuery, scoreText, rankResults, PER_GROUP_LIMIT } from "./paletteSearch";
+import { createPaletteRanker, parseQuery, scoreText, rankResults, PER_GROUP_LIMIT } from "./paletteSearch";
 import type { Searchable } from "./paletteTypes";
 
 const item = (category: Searchable["category"], label: string, extra: Partial<Searchable> = {}): Searchable => ({ category, label, ...extra });
@@ -77,5 +77,38 @@ describe("rankResults", () => {
     const items = [item("history", "q", { description: "select * from users", fuzzy: false })];
     expect(rankResults(items, { category: null, term: "from users" }, "all").groups).toHaveLength(1);
     expect(rankResults(items, { category: null, term: "sfu" }, "all").groups).toHaveLength(0);
+  });
+});
+
+describe("incremental palette ranking", () => {
+  it("reuses all matches across term extensions, including groups and rows outside the visible results", () => {
+    const many = Array.from({ length: 210 }, () => item("tables", "users"));
+    const target = item("tables", "users_extra");
+    const column = item("columns", "users_extra.id");
+    let reads = 0;
+    const skipped = item("tables", "");
+    Object.defineProperty(skipped, "label", { get: () => { reads++; return "logs"; } });
+    const items = [...many, target, column, skipped];
+    const rank = createPaletteRanker<Searchable>();
+
+    expect(rank(items, parseQuery("users"), "tables").groups[0].items).not.toContain(target);
+    const previousReads = reads;
+    const next = rank(items, parseQuery("/f users_extra"), "all");
+    expect(reads).toBe(previousReads);
+    expect(next.counts).toMatchObject({ all: 2, tables: 1, columns: 1 });
+    expect(next.groups[0].items).toEqual([column]);
+    expect(next).toEqual(rankResults(items, parseQuery("/f users_extra"), "all"));
+  });
+
+  it("rescans after a list change, backspace, an empty term, or a non-prefix case conversion", () => {
+    const items = [item("columns", "users.email"), item("tables", "ΟΣΑ")];
+    const rank = createPaletteRanker<Searchable>();
+    for (const term of ["", "users", "users.email", "users", "", "ΟΣ", "ΟΣΑ", "/", "/t", "/t ΟΣΑ"]) {
+      const query = parseQuery(term);
+      expect(rank(items, query, "all")).toEqual(rankResults(items, query, "all"));
+    }
+    rank(items, parseQuery("missing"), "all");
+    const updated = [...items, item("tabs", "missing item")];
+    expect(rank(updated, parseQuery("missing i"), "all").counts.all).toBe(1);
   });
 });
