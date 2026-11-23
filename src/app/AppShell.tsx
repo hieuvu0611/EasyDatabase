@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { Toolbar } from "./Toolbar";
 import { StatusBar } from "./StatusBar";
 import { ResizableSplit } from "../shared/ui/ResizableSplit";
@@ -58,8 +58,8 @@ export function AppShell() {
     return () => window.removeEventListener("keydown", onZoomKeyDown);
   }, []);
 
-  const paletteOpen = usePaletteStore((s) => s.open);
   const setPaletteOpen = usePaletteStore((s) => s.setOpen);
+  const openPalette = useCallback(() => setPaletteOpen(true), [setPaletteOpen]);
   const {
     explorerWidth,
     setExplorerWidth,
@@ -107,10 +107,12 @@ export function AppShell() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("general");
   const { showConfirm, requestClose, cancelClose } = useAppCloseGuard();
 
-  const openSettingsAt = (tab: SettingsTabId = "general") => {
+  const openNewConnection = useCallback(() => setDialog({ open: true }), []);
+  const openSettingsAt = useCallback((tab: SettingsTabId) => {
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
-  };
+  }, []);
+  const openGeneralSettings = useCallback(() => openSettingsAt("general"), [openSettingsAt]);
 
   const erPopoutParams = useMemo(() => {
     if (typeof window === "undefined") return null;
@@ -190,9 +192,9 @@ export function AppShell() {
     <div className="flex flex-col h-screen select-none overflow-hidden" style={SHELL_STYLE}>
       <McpApprovalDialog />
       <Toolbar
-        onNewConnection={() => setDialog({ open: true })}
-        onOpenSettings={() => openSettingsAt("general")}
-        onOpenPalette={() => setPaletteOpen(true)}
+        onNewConnection={openNewConnection}
+        onOpenSettings={openGeneralSettings}
+        onOpenPalette={openPalette}
         explorerOpen={explorerOpen}
         onToggleExplorer={handleToggleExplorer}
       />
@@ -213,8 +215,8 @@ export function AppShell() {
                 >
                   <ExplorerTree
                     onEdit={(config) => setDialog({ open: true, initial: config })}
-                    onNewConnection={() => setDialog({ open: true })}
-                    onOpenPalette={() => setPaletteOpen(true)}
+                    onNewConnection={openNewConnection}
+                    onOpenPalette={openPalette}
                   />
                 </div>
               </div>
@@ -231,8 +233,8 @@ export function AppShell() {
             left={
               <ExplorerTree
                 onEdit={(config) => setDialog({ open: true, initial: config })}
-                onNewConnection={() => setDialog({ open: true })}
-                onOpenPalette={() => setPaletteOpen(true)}
+                onNewConnection={openNewConnection}
+                onOpenPalette={openPalette}
               />
             }
             right={<Workspace />}
@@ -250,13 +252,11 @@ export function AppShell() {
           onClose={() => setSettingsOpen(false)}
         />
       )}
-      {paletteOpen && (
-        <CommandPalette
-          onNewConnection={() => setDialog({ open: true })}
-          onOpenSettings={() => openSettingsAt("general")}
-          onRequestExit={requestClose}
-        />
-      )}
+      <CommandPalette
+        onNewConnection={openNewConnection}
+        onOpenSettings={openGeneralSettings}
+        onRequestExit={requestClose}
+      />
       <BackupProgressWidget />
       {showConfirm && <ConfirmCloseModal onClose={cancelClose} />}
     </div>

@@ -573,6 +573,23 @@ impl PostgresDriver {
         output_path: &std::path::Path,
         cancellation: &crate::backup_cancellation::BackupCancellation,
     ) -> Result<(), AppError> {
+        self.driver_backup_to_path_cancellable_with_progress_in(
+            namespace,
+            output_path,
+            cancellation,
+            &|_| {},
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn driver_backup_to_path_cancellable_with_progress_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+        cancellation: &crate::backup_cancellation::BackupCancellation,
+        on_progress: &(dyn Fn(crate::drivers::BackupProgress) + Send + Sync),
+    ) -> Result<(), AppError> {
         let schema = self.effective_schema(namespace);
         let schemas: Vec<String> = if schema.is_empty() || schema == "*" {
             let all = self.list_schemas().await?;
@@ -588,10 +605,17 @@ impl PostgresDriver {
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
         let mut writer = crate::backup_cancellation::CancellableWriter::new(
-            tokio::io::BufWriter::new(file),
+            tokio::io::BufWriter::with_capacity(1 << 20, file),
             cancellation,
         );
-        postgres_backup::generate_dump_to_writer(&self.pool, &schemas, &mut writer).await?;
+        postgres_backup::generate_dump_to_writer_with_options(
+            &self.pool,
+            &schemas,
+            &mut writer,
+            Some(cancellation),
+            on_progress,
+        )
+        .await?;
         tokio::io::AsyncWriteExt::flush(&mut writer)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
@@ -620,6 +644,32 @@ impl PostgresDriver {
     ) -> Result<ScriptOutcome, AppError> {
         let schema = self.effective_schema(namespace);
         let outcome = postgres_backup::execute_script(
+            &self.pool,
+            &schema,
+            statements,
+            continue_on_error,
+            on_progress,
+            cancellation,
+        )
+        .await?;
+        // Restored tables may have new column types.
+        if let Ok(mut cache) = self.type_cache.write() {
+            cache.clear();
+        }
+        Ok(outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn driver_execute_script_stream_in(
+        &self,
+        namespace: Option<&str>,
+        statements: crate::drivers::RestoreStatementRx,
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize, u64) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
+    ) -> Result<ScriptOutcome, AppError> {
+        let schema = self.effective_schema(namespace);
+        let outcome = postgres_backup::execute_script_stream(
             &self.pool,
             &schema,
             statements,

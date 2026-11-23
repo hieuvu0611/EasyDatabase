@@ -235,3 +235,157 @@ async fn import_live_mongo() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+/// Round-trips real BSON types through the same paths the UI uses: database backup → restore,
+/// and table export (JSON / CSV) → import.
+#[tokio::test]
+#[ignore = "requires TOOLSQL_IMPORT_TEST_MONGO pointing to a disposable MongoDB server"]
+async fn import_live_mongo_round_trip() {
+    use crate::export::job::{run_export, ExportRequest};
+    use crate::export::{ExportFormat, ExportOptions};
+    use mongodb::bson::oid::ObjectId;
+
+    let url = std::env::var("TOOLSQL_IMPORT_TEST_MONGO").expect("disposable MongoDB URL");
+    let client = mongodb::Client::with_uri_str(url).await.unwrap();
+    let source = format!("ed_rt_src_{}", uuid::Uuid::new_v4().simple());
+    let target = format!("ed_rt_dst_{}", uuid::Uuid::new_v4().simple());
+    let driver: Arc<dyn Driver> = Arc::new(MongoDriver::new(client.clone(), source.clone()));
+    let oid = ObjectId::new();
+    client
+        .database(&source)
+        .collection::<Document>("users")
+        .insert_many([
+            doc! {"_id": oid, "name": "An; \"quoted\"", "age": 30_i32, "tags": ["a", "b"],
+            "addr": {"city": "HN"}, "createdAt": mongodb::bson::DateTime::now(),
+            "score": "1.5".parse::<mongodb::bson::Decimal128>().unwrap(), "big": 9_007_199_254_740_993_i64},
+            doc! {"name": "Binh", "age": Bson::Null, "active": true},
+        ])
+        .await
+        .unwrap();
+
+    // 1) Backup → restore into another database.
+    let dump = std::env::temp_dir().join(format!("ed-rt-{}.json", uuid::Uuid::new_v4()));
+    driver
+        .backup_to_path_cancellable_in(
+            Some(&source),
+            &dump,
+            &crate::backup_cancellation::BackupCancellation::default(),
+        )
+        .await
+        .unwrap();
+    let statements = crate::commands::backup_import::parse_backup_statements_from_reader(
+        std::fs::File::open(&dump).unwrap(),
+    )
+    .unwrap();
+    let outcome = driver
+        .execute_script_in(Some(&target), &statements, false, &|_| {}, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.error_count, 0,
+        "restore errors: {:?}",
+        outcome.first_error
+    );
+    let restored = client
+        .database(&target)
+        .collection::<Document>("users")
+        .find_one(doc! {"_id": oid})
+        .await
+        .unwrap()
+        .expect("restored doc with same ObjectId");
+    assert!(matches!(restored.get("createdAt"), Some(Bson::DateTime(_))));
+    assert!(matches!(restored.get("big"), Some(Bson::Int64(_))));
+
+    // 2) Export users → JSON / CSV, then import each into a fresh collection.
+    for (format, coll) in [
+        (ExportFormat::Json, "from_json"),
+        (ExportFormat::Csv, "from_csv"),
+    ] {
+        let out = std::env::temp_dir().join(format!(
+            "ed-rt-{}.{}",
+            uuid::Uuid::new_v4(),
+            format.extension()
+        ));
+        run_export(
+            Arc::clone(&driver),
+            ExportRequest {
+                namespace: Some(source.clone()),
+                tables: vec!["users".into()],
+                options: ExportOptions {
+                    format,
+                    delimiter: ',',
+                    include_header: true,
+                    utf8_bom: false,
+                },
+                output_path: out.clone(),
+            },
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        )
+        .await
+        .unwrap();
+        let path = out.to_string_lossy().into_owned();
+        let keys = if format == ExportFormat::Json {
+            crate::commands::backup_import::get_json_keys(path.clone())
+                .await
+                .unwrap()
+        } else {
+            crate::commands::backup_import::get_csv_headers(path.clone())
+                .await
+                .unwrap()
+        };
+        let cols: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let fmt = if format == ExportFormat::Json {
+            Format::Json
+        } else {
+            Format::Csv(CsvOptions::default())
+        };
+        import_file(
+            Arc::clone(&driver),
+            Some(target.clone()),
+            coll.into(),
+            path,
+            mapping(&cols),
+            fmt,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{format:?} import failed: {}", e.0));
+        let n = client
+            .database(&target)
+            .collection::<Document>(coll)
+            .count_documents(doc! {})
+            .await
+            .unwrap();
+        assert_eq!(n, 2, "{format:?} import row count");
+        let first = client
+            .database(&target)
+            .collection::<Document>(coll)
+            .find_one(doc! {"name": "An; \"quoted\""})
+            .await
+            .unwrap()
+            .expect("imported doc");
+        assert_eq!(
+            first.get("_id"),
+            Some(&Bson::ObjectId(oid)),
+            "{format:?} _id"
+        );
+        assert!(
+            matches!(first.get("createdAt"), Some(Bson::DateTime(_))),
+            "{format:?} createdAt: {:?}",
+            first.get("createdAt")
+        );
+        assert!(
+            matches!(first.get("addr"), Some(Bson::Document(_))),
+            "{format:?} addr"
+        );
+        assert!(
+            matches!(first.get("tags"), Some(Bson::Array(_))),
+            "{format:?} tags"
+        );
+        std::fs::remove_file(out).unwrap();
+    }
+
+    client.database(&source).drop().await.unwrap();
+    client.database(&target).drop().await.unwrap();
+    std::fs::remove_file(dump).unwrap();
+}

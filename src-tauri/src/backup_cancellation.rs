@@ -68,6 +68,10 @@ impl BackupCancellation {
         self.interrupted.load(Ordering::Acquire)
     }
 
+    pub(crate) fn mark_interrupted(&self) {
+        self.interrupted.store(true, Ordering::Release);
+    }
+
     fn check_write(&self) -> std::io::Result<()> {
         if self.is_cancelled() {
             self.interrupted.store(true, Ordering::Release);

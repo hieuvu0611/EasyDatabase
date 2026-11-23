@@ -1,6 +1,7 @@
 mod agent_actions;
 mod backup_cancellation;
 mod backup_file;
+mod backup_parser;
 mod checkpoint;
 mod cloud;
 mod commands;

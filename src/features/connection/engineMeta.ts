@@ -8,13 +8,15 @@ export interface EngineMeta {
   supportsMockData: boolean;
   /** Connection root lists databases/schemas before tables/collections/keys. */
   hasDatabaseLevel: boolean;
+  /** Collections have no fixed columns: any field may be written (import maps every source field). */
+  isFlexibleSchema: boolean;
 }
 
 export const ENGINE_META: Record<DbType, EngineMeta> = {
-  postgres: { label: "PostgreSQL", supportsSqlExport: true, supportsMockData: true, hasDatabaseLevel: true },
-  mysql: { label: "MySQL", supportsSqlExport: true, supportsMockData: true, hasDatabaseLevel: false },
-  mongodb: { label: "MongoDB", supportsSqlExport: false, supportsMockData: true, hasDatabaseLevel: true },
-  redis: { label: "Redis", supportsSqlExport: false, supportsMockData: false, hasDatabaseLevel: true },
+  postgres: { label: "PostgreSQL", supportsSqlExport: true, supportsMockData: true, hasDatabaseLevel: true, isFlexibleSchema: false },
+  mysql: { label: "MySQL", supportsSqlExport: true, supportsMockData: true, hasDatabaseLevel: false, isFlexibleSchema: false },
+  mongodb: { label: "MongoDB", supportsSqlExport: false, supportsMockData: true, hasDatabaseLevel: true, isFlexibleSchema: true },
+  redis: { label: "Redis", supportsSqlExport: false, supportsMockData: false, hasDatabaseLevel: true, isFlexibleSchema: false },
 };
 
 /** Engines whose connection root lists databases/schemas before tables. */

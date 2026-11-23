@@ -51,6 +51,12 @@ export function BackupJobsModal({ onClose }: Props) {
           error={warning ? [t(warning), job.error].filter(Boolean).join(" ") : job.error}
         />
         {kind === "export" && <ExportJobDetails job={job} />}
+        {kind === "backup" && job.status === "running" && (job.table || job.rows !== undefined) && (
+          <span className="ed-t-caption truncate font-mono text-[var(--text-secondary)]">
+            {t("backupProgressRows").replace("{count}", (job.rows ?? 0).toLocaleString())}
+            {job.table ? `, ${job.table}` : ""}
+          </span>
+        )}
         {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction job={job} />}
       </div>
     );

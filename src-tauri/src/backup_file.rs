@@ -58,15 +58,32 @@ where
         .map(|_| ())
 }
 
+#[cfg(test)]
 pub(crate) async fn write_backup_cancellable(
     driver: &dyn Driver,
     namespace: Option<&str>,
     destination: &Path,
     cancellation: &BackupCancellation,
 ) -> Result<BackupOutcome, AppError> {
+    write_backup_cancellable_with_progress(driver, namespace, destination, cancellation, &|_| {})
+        .await
+}
+
+pub(crate) async fn write_backup_cancellable_with_progress(
+    driver: &dyn Driver,
+    namespace: Option<&str>,
+    destination: &Path,
+    cancellation: &BackupCancellation,
+    on_progress: &(dyn Fn(crate::drivers::BackupProgress) + Send + Sync),
+) -> Result<BackupOutcome, AppError> {
     write_staged_cancellable(destination, cancellation, |path| async move {
         driver
-            .backup_to_path_cancellable_in(namespace, &path, cancellation)
+            .backup_to_path_cancellable_with_progress_in(
+                namespace,
+                &path,
+                cancellation,
+                on_progress,
+            )
             .await
     })
     .await

@@ -229,6 +229,8 @@ fn emit(
             progress: Some(progress),
             current: None,
             total: None,
+            rows: None,
+            table: None,
             error,
         },
     );

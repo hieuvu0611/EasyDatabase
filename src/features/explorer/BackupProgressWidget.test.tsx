@@ -26,4 +26,25 @@ describe("backup progress", () => {
     expect(await screen.findByText("backup.sql")).toBeInTheDocument();
     expect(screen.queryByText(/Some uploaded parts may remain/)).not.toBeInTheDocument();
   });
+
+  it("displays live row count and current table while a backup is running", async () => {
+    useBackupStore.setState({
+      jobs: [{
+        id: "bk-1",
+        type: "backup",
+        connId: "conn",
+        outputPath: "/tmp/app.sql",
+        status: "running",
+        progress: 40,
+        current: 2,
+        total: 5,
+        rows: 125000,
+        table: "public.matches",
+        startTime: 0,
+      }],
+    });
+    render(<BackupProgressWidget />);
+    expect(await screen.findByText("app.sql")).toBeInTheDocument();
+    expect(screen.getByText(/125,000 rows written, public\.matches/)).toBeInTheDocument();
+  });
 });

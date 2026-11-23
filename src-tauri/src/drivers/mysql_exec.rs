@@ -159,7 +159,21 @@ impl MysqlDriver {
         namespace: Option<&str>,
         writer: &mut W,
     ) -> Result<(), AppError> {
+        self.write_logical_dump_to_writer_with_progress_in(namespace, writer, &|_| {})
+            .await
+    }
+
+    pub(crate) async fn write_logical_dump_to_writer_with_progress_in<
+        W: tokio::io::AsyncWrite + Send + Unpin,
+    >(
+        &self,
+        namespace: Option<&str>,
+        writer: &mut W,
+        on_progress: &(dyn Fn(crate::drivers::BackupProgress) + Send + Sync),
+    ) -> Result<(), AppError> {
         use tokio::io::AsyncWriteExt;
+
+        const MYSQL_DUMP_CHUNK_MAX_BYTES: usize = 1 << 20;
 
         let header = format!(
             "-- EasyDatabase MySQL Logical Backup\n-- Date: {}\n\n",
@@ -171,6 +185,8 @@ impl MysqlDriver {
             .map_err(|e| AppError::new(e.to_string()))?;
 
         let tables = self.list_tables_in(namespace).await?;
+        let table_count = tables.len();
+        let mut total_rows = 0u64;
         let mut conn = self.pool.acquire().await?.detach();
         if let Some(db) = self.effective_database(namespace) {
             select_schema_on_connection(&mut conn, &db).await?;
@@ -179,8 +195,14 @@ impl MysqlDriver {
             .execute(&mut conn)
             .await;
 
-        for table_info in tables {
+        for (table_index, table_info) in tables.iter().enumerate() {
             let table = &table_info.name;
+            on_progress(crate::drivers::BackupProgress {
+                table_index,
+                table_count,
+                table: table.clone(),
+                rows: total_rows,
+            });
             let table_quoted = format!("`{}`", table.replace('`', "``"));
 
             let struct_header = format!("-- Structure for table {}\n", table_quoted);
@@ -290,14 +312,21 @@ impl MysqlDriver {
                         values.join(", ")
                     ));
                     rows_in_chunk += 1;
+                    total_rows += 1;
 
-                    if rows_in_chunk >= 200 {
+                    if rows_in_chunk >= 200 || chunk_buf.len() >= MYSQL_DUMP_CHUNK_MAX_BYTES {
                         writer
                             .write_all(chunk_buf.as_bytes())
                             .await
                             .map_err(|e| AppError::new(e.to_string()))?;
                         chunk_buf.clear();
                         rows_in_chunk = 0;
+                        on_progress(crate::drivers::BackupProgress {
+                            table_index,
+                            table_count,
+                            table: table.clone(),
+                            rows: total_rows,
+                        });
                     }
                 }
                 drop(stream);
@@ -307,6 +336,12 @@ impl MysqlDriver {
                         .write_all(chunk_buf.as_bytes())
                         .await
                         .map_err(|e| AppError::new(e.to_string()))?;
+                    on_progress(crate::drivers::BackupProgress {
+                        table_index,
+                        table_count,
+                        table: table.clone(),
+                        rows: total_rows,
+                    });
                 }
             }
             writer

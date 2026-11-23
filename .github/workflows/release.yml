@@ -7,6 +7,13 @@ on:
 
 permissions:
   contents: write
+  id-token: write # OIDC for the optional S3 downloads mirror
+
+# Optional downloads mirror (website installers while the repo is private).
+# Enabled only when the repository variables DOWNLOADS_BUCKET, DOWNLOADS_ROLE_ARN,
+# DOWNLOADS_REGION and DOWNLOADS_BASE_URL are set (outputs of webeasydatabase infra/downloads.yaml).
+# NOTE: once enabled, pushing a tag makes the installers publicly downloadable from the mirror,
+# even though the GitHub release itself stays a draft.
 
 jobs:
   release:
@@ -51,6 +58,7 @@ jobs:
       - run: bun install --frozen-lockfile
 
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        id: tauri
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -60,3 +68,47 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Configure AWS for downloads mirror
+        if: vars.DOWNLOADS_BUCKET != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DOWNLOADS_ROLE_ARN }}
+          aws-region: ${{ vars.DOWNLOADS_REGION }}
+
+      - name: Upload installers to downloads mirror
+        if: vars.DOWNLOADS_BUCKET != ''
+        shell: bash
+        env:
+          ARTIFACTS: ${{ steps.tauri.outputs.artifactPaths }}
+          DEST: s3://${{ vars.DOWNLOADS_BUCKET }}/releases/${{ github.ref_name }}/
+        run: |
+          set -euo pipefail
+          echo "$ARTIFACTS" | jq -r '.[]' | grep -E '(\.dmg|\.msi|-setup\.exe|\.AppImage|\.deb)$' | while IFS= read -r file; do
+            aws s3 cp "$file" "$DEST"
+          done
+
+  # Points the website at this release only after every platform uploaded successfully.
+  publish-downloads-manifest:
+    needs: release
+    if: vars.DOWNLOADS_BUCKET != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DOWNLOADS_ROLE_ARN }}
+          aws-region: ${{ vars.DOWNLOADS_REGION }}
+
+      - name: Write latest.json
+        env:
+          BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+          BASE_URL: ${{ vars.DOWNLOADS_BASE_URL }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "releases/$TAG/" --query 'Contents[].{key:Key,size:Size}' --output json \
+            | jq --arg tag "$TAG" --arg base "$BASE_URL" \
+              '{tag_name: $tag, assets: map({name: (.key | split("/") | last), size, browser_download_url: ($base + "/" + .key)})}' \
+            > latest.json
+          jq -e '.assets | length > 0' latest.json
+          aws s3 cp latest.json "s3://$BUCKET/latest.json" --content-type application/json --cache-control "max-age=60"

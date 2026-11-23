@@ -87,4 +87,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions require agreeing to the CL
 
 ## License
 
-[GNU AGPL-3.0](LICENSE).
+Copyright © 2026 hieuvu0611 (the Maintainer) and EasyDatabase contributors.
+
+EasyDatabase is free software licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). If you run a modified version as a network service, the AGPL requires you to offer its source to that service's users. Contributions are accepted under the [CLA in CONTRIBUTING.md](CONTRIBUTING.md); the Maintainer may also offer the software under separate commercial licenses. Third-party code keeps its own license (for example `src-tauri/vendor/sqlx-postgres`).

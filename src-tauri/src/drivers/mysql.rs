@@ -701,6 +701,22 @@ impl Driver for MysqlDriver {
             .await
     }
 
+    async fn backup_to_path_cancellable_with_progress_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+        cancellation: &crate::backup_cancellation::BackupCancellation,
+        on_progress: &(dyn Fn(crate::drivers::BackupProgress) + Send + Sync),
+    ) -> Result<(), AppError> {
+        self.driver_backup_to_path_cancellable_with_progress_in(
+            namespace,
+            output_path,
+            cancellation,
+            on_progress,
+        )
+        .await
+    }
+
     async fn execute_script(
         &self,
         statements: &[String],
@@ -720,6 +736,24 @@ impl Driver for MysqlDriver {
         cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
     ) -> Result<ScriptOutcome, AppError> {
         self.driver_execute_script_in(
+            namespace,
+            statements,
+            continue_on_error,
+            on_progress,
+            cancellation,
+        )
+        .await
+    }
+
+    async fn execute_script_stream_in(
+        &self,
+        namespace: Option<&str>,
+        statements: crate::drivers::RestoreStatementRx,
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize, u64) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
+    ) -> Result<ScriptOutcome, AppError> {
+        self.driver_execute_script_stream_in(
             namespace,
             statements,
             continue_on_error,

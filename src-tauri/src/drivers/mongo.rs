@@ -62,6 +62,8 @@ impl MongoDriver {
     }
 }
 
+#[path = "mongo_backup.rs"]
+mod mongo_backup;
 #[path = "mongo_mql.rs"]
 mod mongo_mql;
 #[path = "mongo_ops.rs"]
@@ -684,6 +686,22 @@ impl Driver for MongoDriver {
             .await
     }
 
+    async fn backup_to_path_cancellable_with_progress_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+        cancellation: &crate::backup_cancellation::BackupCancellation,
+        on_progress: &(dyn Fn(crate::drivers::BackupProgress) + Send + Sync),
+    ) -> Result<(), AppError> {
+        self.driver_backup_to_path_cancellable_with_progress_in(
+            namespace,
+            output_path,
+            cancellation,
+            on_progress,
+        )
+        .await
+    }
+
     async fn execute_script(
         &self,
         statements: &[String],
@@ -705,6 +723,42 @@ impl Driver for MongoDriver {
         self.driver_execute_script_in(
             namespace,
             statements,
+            continue_on_error,
+            on_progress,
+            cancellation,
+        )
+        .await
+    }
+
+    async fn execute_script_stream_in(
+        &self,
+        namespace: Option<&str>,
+        statements: crate::drivers::RestoreStatementRx,
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize, u64) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
+    ) -> Result<ScriptOutcome, AppError> {
+        self.driver_execute_script_stream_in(
+            namespace,
+            statements,
+            continue_on_error,
+            on_progress,
+            cancellation,
+        )
+        .await
+    }
+
+    async fn restore_from_path_in(
+        &self,
+        namespace: Option<&str>,
+        file_path: &std::path::Path,
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize, u64) + Send + Sync),
+        cancellation: Option<std::sync::Arc<crate::restore_cancellation::RestoreCancellation>>,
+    ) -> Result<ScriptOutcome, AppError> {
+        self.driver_restore_from_path_in(
+            namespace,
+            file_path,
             continue_on_error,
             on_progress,
             cancellation,
@@ -735,19 +789,7 @@ impl Driver for MongoDriver {
     }
 }
 
-pub(crate) fn parse_mongo_insert_statement(stmt: &str) -> Option<(String, String)> {
-    let (collection, calls) = parse_mql_chain(stmt)?;
-    if calls.len() != 1 {
-        return None;
-    }
-    let call = &calls[0];
-    if call.method == "insert" || call.method == "insertOne" || call.method == "insertMany" {
-        let payload = split_top_level_comma(&call.args).into_iter().next()?;
-        Some((collection, payload))
-    } else {
-        None
-    }
-}
+pub(crate) use self::mongo_backup::parse_mongo_insert_statement;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

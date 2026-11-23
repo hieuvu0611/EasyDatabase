@@ -407,14 +407,31 @@ impl MysqlDriver {
         output_path: &std::path::Path,
         cancellation: &crate::backup_cancellation::BackupCancellation,
     ) -> Result<(), AppError> {
+        self.driver_backup_to_path_cancellable_with_progress_in(
+            namespace,
+            output_path,
+            cancellation,
+            &|_| {},
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn driver_backup_to_path_cancellable_with_progress_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+        cancellation: &crate::backup_cancellation::BackupCancellation,
+        on_progress: &(dyn Fn(crate::drivers::BackupProgress) + Send + Sync),
+    ) -> Result<(), AppError> {
         let file = tokio::fs::File::create(output_path)
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
         let mut writer = crate::backup_cancellation::CancellableWriter::new(
-            tokio::io::BufWriter::new(file),
+            tokio::io::BufWriter::with_capacity(1 << 20, file),
             cancellation,
         );
-        self.write_logical_dump_to_writer_in(namespace, &mut writer)
+        self.write_logical_dump_to_writer_with_progress_in(namespace, &mut writer, on_progress)
             .await?;
         tokio::io::AsyncWriteExt::flush(&mut writer)
             .await
@@ -507,6 +524,44 @@ impl MysqlDriver {
                 outcome = outcome.with_error(message);
             }
             on_progress(i + 1);
+        }
+        if !crate::restore_cancellation::begin_finish(cancellation) {
+            return Ok(outcome.cancelled());
+        }
+        Ok(outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn driver_execute_script_stream_in(
+        &self,
+        namespace: Option<&str>,
+        mut statements: crate::drivers::RestoreStatementRx,
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize, u64) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
+    ) -> Result<ScriptOutcome, AppError> {
+        let mut outcome = ScriptOutcome::default();
+        if crate::restore_cancellation::cancelled(cancellation) {
+            return Ok(outcome.cancelled());
+        }
+        let mut conn = self.script_connection().await?;
+        if let Some(database) = self.effective_database(namespace) {
+            select_schema_on_connection(&mut conn, &database).await?;
+        }
+        let mut count = 0usize;
+        while let Some(stmt) = statements.recv().await {
+            if crate::restore_cancellation::cancelled(cancellation) {
+                return Ok(outcome.cancelled());
+            }
+            count += 1;
+            if let Err(error) = sqlx::query(&stmt.sql).execute(&mut conn).await {
+                let message = format!("Error at statement {count}: {error}");
+                if !continue_on_error {
+                    return Err(AppError::new(message));
+                }
+                outcome = outcome.with_error(message);
+            }
+            on_progress(count, stmt.bytes_read);
         }
         if !crate::restore_cancellation::begin_finish(cancellation) {
             return Ok(outcome.cancelled());

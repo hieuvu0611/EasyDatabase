@@ -1,16 +1,8 @@
+import { compileSearch, narrows, scoreItem, type CompiledSearch } from "./searchScore";
 import { CATEGORY_ORDER, CATEGORY_PREFIX, type PaletteCategory, type SearchCategory, type Searchable } from "./paletteTypes";
 
 export const PER_GROUP_LIMIT = 8;
 export const FLAT_LIMIT = 200;
-const KEYWORD_WEIGHT = 0.8;
-const DESCRIPTION_WEIGHT = 0.5;
-const SCORE_EXACT = 1000;
-const SCORE_PREFIX = 900;
-const SCORE_BOUNDARY = 700;
-const SCORE_SUBSTRING = 500;
-const SCORE_SUBSTRING_MIN = 400;
-const SCORE_FUZZY_BASE = 100;
-const SCORE_FUZZY_MAX_BONUS = 200;
 
 export interface ParsedQuery { category: PaletteCategory | null; term: string }
 
@@ -21,42 +13,7 @@ export function parseQuery(raw: string): ParsedQuery {
   return { category: null, term: raw.trim() };
 }
 
-const isBoundary = (ch: string) => !/[a-z0-9]/.test(ch);
-
-function subsequenceScore(q: string, s: string): number | null {
-  let qi = 0;
-  let streak = 0;
-  let bonus = 0;
-  for (let i = 0; i < s.length && qi < q.length; i++) {
-    if (s[i] === q[qi]) { qi++; streak++; bonus += streak; } else { streak = 0; }
-  }
-  return qi === q.length ? SCORE_FUZZY_BASE + Math.min(bonus, SCORE_FUZZY_MAX_BONUS) : null;
-}
-
-/** Relevance of `text` for `term`; null = no match. */
-export function scoreText(term: string, text: string, allowFuzzy = true): number | null {
-  const q = term.toLowerCase();
-  const s = text.toLowerCase();
-  if (!q || !s) return null;
-  if (s === q) return SCORE_EXACT;
-  if (s.startsWith(q)) return SCORE_PREFIX;
-  const idx = s.indexOf(q);
-  if (idx > 0) return isBoundary(s[idx - 1]) ? SCORE_BOUNDARY : Math.max(SCORE_SUBSTRING_MIN, SCORE_SUBSTRING - idx);
-  return allowFuzzy ? subsequenceScore(q, s) : null;
-}
-
-const weighted = (score: number | null, weight: number) => (score === null ? null : score * weight);
-
-export function scoreItem(term: string, item: Searchable): number | null {
-  if (!term) return 0;
-  const fuzzy = item.fuzzy !== false;
-  const scores = [
-    scoreText(term, item.label, fuzzy),
-    weighted(scoreText(term, item.keywords ?? "", fuzzy), KEYWORD_WEIGHT),
-    weighted(scoreText(term, item.description ?? "", false), DESCRIPTION_WEIGHT),
-  ].filter((s): s is number => s !== null);
-  return scores.length > 0 ? Math.max(...scores) : null;
-}
+export { scoreText } from "./searchScore";
 
 export interface RankedGroup<T> { category: PaletteCategory; items: T[]; total: number; best: number }
 export interface RankedResults<T> { groups: RankedGroup<T>[]; counts: Record<SearchCategory, number> }
@@ -64,8 +21,50 @@ export interface RankedResults<T> { groups: RankedGroup<T>[]; counts: Record<Sea
 interface Scored<T> { item: T; score: number; order: number }
 
 export function rankResults<T extends Searchable>(items: readonly T[], query: ParsedQuery, selected: SearchCategory): RankedResults<T> {
-  const effective: SearchCategory = query.category ?? selected;
-  const hasTerm = query.term.length > 0;
+  return rankCandidates(items, compileSearch(query.term), query.category ?? selected);
+}
+
+interface PreviousSearch<T> {
+  search: CompiledSearch;
+  category: SearchCategory;
+  matches: readonly T[];
+  results: RankedResults<T>;
+}
+
+/** Recent searches kept per item list, so backspace and re-typing reuse earlier work. */
+const SEARCH_HISTORY_LIMIT = 16;
+
+export function createPaletteRanker<T extends Searchable>() {
+  const historyByItems = new WeakMap<readonly T[], PreviousSearch<T>[]>();
+
+  return (items: readonly T[], query: ParsedQuery, selected: SearchCategory): RankedResults<T> => {
+    const search = compileSearch(query.term);
+    const category = query.category ?? selected;
+    const history = historyByItems.get(items) ?? [];
+    const hit = history.find((h) => h.search.key === search.key && h.search.mode === search.mode && h.category === category);
+    if (hit) return hit.results;
+
+    // Rescan the smallest earlier match set that provably contains every match of the new query.
+    // Matches are kept in source order so category counts and score ties stay exact.
+    const candidates = history.reduce<readonly T[]>(
+      (best, h) => (narrows(h.search, search) && h.matches.length < best.length ? h.matches : best),
+      items,
+    );
+    const matches: T[] | undefined = search.mode !== "empty" ? [] : undefined;
+    const results = rankCandidates(candidates, search, category, matches);
+    const entry = { search, category, matches: matches ?? items, results };
+    historyByItems.set(items, [entry, ...history].slice(0, SEARCH_HISTORY_LIMIT));
+    return results;
+  };
+}
+
+function rankCandidates<T extends Searchable>(
+  items: readonly T[],
+  search: CompiledSearch,
+  effective: SearchCategory,
+  matchedItems?: T[],
+): RankedResults<T> {
+  const hasTerm = search.mode !== "empty";
   const compare = (a: Scored<T>, b: Scored<T>) =>
     hasTerm ? b.score - a.score || a.item.label.length - b.item.label.length || a.order - b.order : a.order - b.order;
   const limit = effective === "all" ? PER_GROUP_LIMIT : FLAT_LIMIT;
@@ -75,8 +74,9 @@ export function rankResults<T extends Searchable>(items: readonly T[], query: Pa
 
   items.forEach((item, order) => {
     if (item.category === "columns" && !hasTerm) return;
-    const score = scoreItem(query.term, item);
+    const score = scoreItem(search, item);
     if (score === null) return;
+    matchedItems?.push(item);
     counts[item.category]++;
     total++;
     if (effective !== "all" && effective !== item.category) return;

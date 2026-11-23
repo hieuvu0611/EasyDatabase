@@ -19,6 +19,8 @@ import type { ColumnInfo, DbType } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ImportSourceStep, type ImportFileType, type ImportSource } from "./ImportSourceStep";
 import { ImportMappingStep } from "./ImportMappingStep";
+import { ENGINE_META } from "../connection/engineMeta";
+import { autoMapColumns, importTargetColumns } from "./importColumns";
 
 type Step = "source" | "mapping" | "confirm";
 const STEPS: Step[] = ["source", "mapping", "confirm"];
@@ -49,6 +51,8 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
   const { toast } = useToast();
+  const isFlexibleSchema = engine ? ENGINE_META[engine].isFlexibleSchema : false;
+  const targetColumns = importTargetColumns(dbColumns, fileHeaders, isFlexibleSchema);
 
   // Load DB columns on mount
   useEffect(() => {
@@ -127,16 +131,7 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
 
   // Auto-map matching names (case-insensitive)
   const autoMap = (headers: string[]) => {
-    setMappings((prev) => {
-      const next = { ...prev };
-      dbColumns.forEach((col) => {
-        const match = headers.find((h) => h.toLowerCase() === col.name.toLowerCase());
-        if (match) {
-          next[col.name] = match;
-        }
-      });
-      return next;
-    });
+    setMappings((prev) => autoMapColumns(importTargetColumns(dbColumns, headers, isFlexibleSchema), headers, prev));
   };
 
   const handleMapChange = (dbCol: string, fileCol: string) => {
@@ -150,13 +145,12 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
     setImporting(true);
     setError("");
 
-    // Filter out columns with no mapping configured
-    const activeMappings: Record<string, string> = {};
-    Object.keys(mappings).forEach((k) => {
-      if (mappings[k]) {
-        activeMappings[k] = mappings[k];
-      }
-    });
+    // Only columns that are current targets and mapped to a field of the current source
+    const activeMappings = Object.fromEntries(
+      targetColumns
+        .filter((c) => mappings[c.name] && fileHeaders.includes(mappings[c.name]))
+        .map((c) => [c.name, mappings[c.name]]),
+    );
 
     if (Object.keys(activeMappings).length === 0) {
       setError(t("toastMapAtLeastOne"));
@@ -194,8 +188,10 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
 
   const stepIndex = STEPS.indexOf(step);
   const hasSource = importSource === "file" ? Boolean(filePath) : Boolean(directContent.trim());
-  const mappedEntries = dbColumns.filter((c) => mappings[c.name]).map((c) => [c.name, mappings[c.name]] as const);
-  const unmappedCount = dbColumns.length - mappedEntries.length;
+  const mappedEntries = targetColumns
+    .filter((c) => mappings[c.name] && fileHeaders.includes(mappings[c.name]))
+    .map((c) => [c.name, mappings[c.name]] as const);
+  const unmappedCount = targetColumns.length - mappedEntries.length;
 
   const nextReason =
     step === "source"
@@ -288,7 +284,7 @@ export function ImportModal({ connId, table, database, engine, onClose, onSucces
           (loadingSchema ? (
             <Skeleton height={160} />
           ) : (
-            <ImportMappingStep dbColumns={dbColumns} fileHeaders={fileHeaders} mappings={mappings} onChange={handleMapChange} />
+            <ImportMappingStep dbColumns={targetColumns} fileHeaders={fileHeaders} mappings={mappings} onChange={handleMapChange} />
           ))}
 
         {step === "confirm" && (

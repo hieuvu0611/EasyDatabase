@@ -393,6 +393,59 @@ async fn restore_rejects_cancel_when_the_last_operation_has_started() {
     assert!(!result.cancelled);
 }
 
+#[tokio::test]
+async fn restore_from_path_streams_statements_reports_bytes_and_honors_cancellation() {
+    let dir = std::env::temp_dir().join(format!("ed-stream-restore-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("backup.sql");
+    let content = "SELECT 1;\nSELECT 2;\nSELECT 3;\n";
+    std::fs::write(&file, content).unwrap();
+
+    let driver = ReadOnlyTrackingDriver {
+        read_only_called: std::sync::atomic::AtomicBool::new(false),
+        write_called: std::sync::atomic::AtomicBool::new(false),
+    };
+    let seen = std::sync::Mutex::new(Vec::new());
+    let outcome = driver
+        .restore_from_path_in(
+            None,
+            &file,
+            false,
+            &|count, bytes| seen.lock().unwrap().push((count, bytes)),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!outcome.cancelled);
+    assert_eq!(outcome.error_count, 0);
+    let recorded = seen.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].0, 1);
+    assert_eq!(recorded[2].0, 3);
+    assert!(recorded[0].1 < recorded[1].1 && recorded[1].1 < recorded[2].1);
+
+    let cancel = std::sync::Arc::new(crate::restore_cancellation::RestoreCancellation::default());
+    let cancelled_seen = std::sync::Mutex::new(Vec::new());
+    let cancel_for_cb = cancel.clone();
+    let cancelled = driver
+        .restore_from_path_in(
+            None,
+            &file,
+            false,
+            &|count, _| {
+                cancelled_seen.lock().unwrap().push(count);
+                assert!(cancel_for_cb.cancel());
+            },
+            Some(cancel),
+        )
+        .await
+        .unwrap();
+    assert!(cancelled.cancelled);
+    assert_eq!(*cancelled_seen.lock().unwrap(), vec![1]);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[async_trait]
 impl Driver for ReadOnlyTrackingDriver {
     async fn ping(&self) -> Result<(), AppError> {

@@ -198,6 +198,23 @@ fn bson_to_dump_json(bson: &mongodb::bson::Bson) -> Value {
     }
 }
 
+/// Convert one imported cell to BSON. CSV import carries every value as text, so a cell holding
+/// Extended JSON or a JSON object/array (what CSV export writes for `_id`, dates, nested fields)
+/// is parsed back into its typed BSON value. Text that is not valid JSON stays a string.
+pub fn import_cell_to_bson(value: &Value) -> Result<mongodb::bson::Bson, AppError> {
+    if let Value::String(text) = value {
+        let trimmed = text.trim_start();
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                if let Ok(bson) = crate::drivers::mongo_bson::try_json_to_bson(&parsed) {
+                    return Ok(bson);
+                }
+            }
+        }
+    }
+    crate::drivers::mongo_bson::try_json_to_bson(value)
+}
+
 /// Format a logical dump `insert` statement using Extended JSON v2 (`bson_to_dump_json`, preserving
 /// `Int32` via `$numberInt`) and escaping non-identifier collection names via `db.getCollection(...)`.
 #[must_use]

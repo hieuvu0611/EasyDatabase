@@ -6,8 +6,23 @@ impl MongoDriver {
         namespace: Option<&str>,
         writer: &mut W,
     ) -> Result<(), AppError> {
+        self.write_logical_dump_to_writer_with_progress(namespace, writer, &|_| {})
+            .await
+    }
+
+    pub(crate) async fn write_logical_dump_to_writer_with_progress<
+        W: tokio::io::AsyncWrite + Send + Unpin,
+    >(
+        &self,
+        namespace: Option<&str>,
+        writer: &mut W,
+        on_progress: &(dyn Fn(crate::drivers::BackupProgress) + Send + Sync),
+    ) -> Result<(), AppError> {
         use futures_util::TryStreamExt;
+        use mongodb::results::CollectionType;
         use tokio::io::AsyncWriteExt;
+
+        const MONGO_DUMP_CHUNK_MAX_BYTES: usize = 1 << 20;
 
         let header = format!(
             "// EasyDatabase MongoDB Logical Backup\n// Date: {}\n\n",
@@ -30,6 +45,9 @@ impl MongoDriver {
             vec![current_db_name]
         };
 
+        let mut total_rows = 0u64;
+        let mut coll_index = 0usize;
+
         for db_name in &target_dbs {
             let db_header = format!(
                 "// -----------------------------------------------------\n\
@@ -42,12 +60,35 @@ impl MongoDriver {
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
             let db = self.client.database(db_name);
-            let coll_names = db
-                .list_collection_names()
-                .await
-                .map_err(|e| AppError::new(e.to_string()))?;
+            let mut collections_cursor = db.list_collections().await?;
+            let mut specs = Vec::new();
+            while let Some(spec) = collections_cursor.try_next().await? {
+                if !spec.name.starts_with("system.") {
+                    specs.push(spec);
+                }
+            }
+            let coll_count = specs
+                .iter()
+                .filter(|s| s.collection_type != CollectionType::View)
+                .count();
+            let mut views = Vec::new();
 
-            for coll in coll_names {
+            for spec in specs {
+                let coll = spec.name;
+                if spec.collection_type == CollectionType::View {
+                    views.push(super::mongo_backup::format_view_creation(
+                        &coll,
+                        &spec.options,
+                    )?);
+                    continue;
+                }
+                let display_table = format!("{db_name}.{coll}");
+                on_progress(crate::drivers::BackupProgress {
+                    table_index: coll_index,
+                    table_count: coll_count,
+                    table: display_table.clone(),
+                    rows: total_rows,
+                });
                 let coll_header = format!("// Collection: {}.{}\n", db_name, coll);
                 writer
                     .write_all(coll_header.as_bytes())
@@ -71,14 +112,21 @@ impl MongoDriver {
                 {
                     chunk_buf.push_str(&format_mongo_dump_insert(&coll, &doc));
                     docs_in_chunk += 1;
+                    total_rows += 1;
 
-                    if docs_in_chunk >= 200 {
+                    if docs_in_chunk >= 200 || chunk_buf.len() >= MONGO_DUMP_CHUNK_MAX_BYTES {
                         writer
                             .write_all(chunk_buf.as_bytes())
                             .await
                             .map_err(|e| AppError::new(e.to_string()))?;
                         chunk_buf.clear();
                         docs_in_chunk = 0;
+                        on_progress(crate::drivers::BackupProgress {
+                            table_index: coll_index,
+                            table_count: coll_count,
+                            table: display_table.clone(),
+                            rows: total_rows,
+                        });
                     }
                 }
 
@@ -87,10 +135,23 @@ impl MongoDriver {
                         .write_all(chunk_buf.as_bytes())
                         .await
                         .map_err(|e| AppError::new(e.to_string()))?;
+                    on_progress(crate::drivers::BackupProgress {
+                        table_index: coll_index,
+                        table_count: coll_count,
+                        table: display_table,
+                        rows: total_rows,
+                    });
                 }
 
                 writer
                     .write_all(b"\n")
+                    .await
+                    .map_err(|e| AppError::new(e.to_string()))?;
+                coll_index += 1;
+            }
+            for statement in views {
+                writer
+                    .write_all(statement.as_bytes())
                     .await
                     .map_err(|e| AppError::new(e.to_string()))?;
             }

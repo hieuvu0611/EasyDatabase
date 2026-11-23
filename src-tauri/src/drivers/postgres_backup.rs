@@ -2,46 +2,79 @@
 //!
 //! The dump is plain SQL that a fresh database can replay:
 //! - column types come from `format_type()` (keeps `varchar(50)`, `text[]`, enums, ...),
-//! - data is read as `col::text` so every type round-trips losslessly,
+//! - data is read as `col::text` with pinned ISO/UTC/hex session settings so every type
+//!   round-trips deterministically,
 //! - a single-schema dump uses unqualified names so it can be restored into any schema
-//!   (restore sets `search_path` to the target schema).
-//!
-//! Restore runs every statement on ONE connection inside ONE transaction, so a failure
-//! rolls everything back instead of leaving half-dropped tables behind.
+//!   (restore sets `search_path` to the target schema),
+//! - backup and restore run on a detached connection with `SET LOCAL statement_timeout = 0`
+//!   so large tables/indexes never hit the pool's interactive query timeout and cancellation
+//!   closes the socket promptly without draining unread rows into the pool.
 
 use futures_util::StreamExt;
-use sqlx::{Executor, PgConnection, PgPool, Row};
+use sqlx::{Connection, Executor, PgConnection, PgPool, Row};
 
-use crate::drivers::ScriptOutcome;
+use crate::backup_cancellation::BackupCancellation;
+use crate::drivers::BackupProgress;
 use crate::error::AppError;
 
-const INSERT_CHUNK_ROWS: usize = 1000;
-const SAVEPOINT: &str = "SAVEPOINT ed_restore_stmt";
-const RELEASE_SAVEPOINT: &str = "RELEASE SAVEPOINT ed_restore_stmt";
-const ROLLBACK_TO_SAVEPOINT: &str = "ROLLBACK TO SAVEPOINT ed_restore_stmt";
+pub(crate) const INSERT_CHUNK_ROWS: usize = 1000;
+/// Cap each generated `INSERT` statement at 1 MiB so wide text/jsonb/bytea rows never spike RAM.
+pub(crate) const INSERT_CHUNK_MAX_BYTES: usize = 1 << 20;
 
 /// Run one statement over the simple query protocol (no prepared-statement caching,
 /// which matters for multi-megabyte INSERTs).
-async fn exec(conn: &mut PgConnection, sql: &str) -> Result<(), sqlx::Error> {
+pub(super) async fn exec(conn: &mut PgConnection, sql: &str) -> Result<(), sqlx::Error> {
     conn.execute(sql).await.map(|_| ())
 }
 
+#[must_use]
+pub(crate) fn should_flush_chunk(rows_in_chunk: usize, buf_bytes: usize) -> bool {
+    rows_in_chunk >= INSERT_CHUNK_ROWS || buf_bytes >= INSERT_CHUNK_MAX_BYTES
+}
+
 /// Quote a PostgreSQL identifier (`"` doubled).
+#[must_use]
 pub(crate) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// Render a text value as a PostgreSQL literal. Values containing a backslash use an
-/// `E'...'` escape string so the statement splitter and the server agree on where the
-/// literal ends (a plain `'C:\'` would otherwise swallow the closing quote).
-pub(crate) fn text_literal(value: Option<&str>) -> String {
+/// Append a PostgreSQL text literal directly into `buf` without extra allocations.
+/// Values containing a backslash use `E'...'` so the statement splitter and server agree
+/// on where the literal ends.
+pub(crate) fn push_text_literal(buf: &mut String, value: Option<&str>) {
     match value {
-        None => "NULL".to_string(),
+        None => buf.push_str("NULL"),
         Some(s) if s.contains('\\') => {
-            format!("E'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
+            buf.push_str("E'");
+            for ch in s.chars() {
+                match ch {
+                    '\\' => buf.push_str("\\\\"),
+                    '\'' => buf.push_str("''"),
+                    c => buf.push(c),
+                }
+            }
+            buf.push('\'');
         }
-        Some(s) => format!("'{}'", s.replace('\'', "''")),
+        Some(s) => {
+            buf.push('\'');
+            for ch in s.chars() {
+                if ch == '\'' {
+                    buf.push_str("''");
+                } else {
+                    buf.push(ch);
+                }
+            }
+            buf.push('\'');
+        }
     }
+}
+
+/// Render a text value as a PostgreSQL literal.
+#[must_use]
+pub(crate) fn text_literal(value: Option<&str>) -> String {
+    let mut buf = String::new();
+    push_text_literal(&mut buf, value);
+    buf
 }
 
 struct DumpColumn {
@@ -188,16 +221,47 @@ pub(crate) async fn generate_dump_to_writer<W: tokio::io::AsyncWrite + Send + Un
     schemas: &[String],
     writer: &mut W,
 ) -> Result<(), AppError> {
+    generate_dump_to_writer_with_options(pool, schemas, writer, None, &|_| {}).await
+}
+
+pub(crate) async fn generate_dump_to_writer_with_options<
+    W: tokio::io::AsyncWrite + Send + Unpin,
+>(
+    pool: &PgPool,
+    schemas: &[String],
+    writer: &mut W,
+    cancellation: Option<&BackupCancellation>,
+    on_progress: &(dyn Fn(BackupProgress) + Send + Sync),
+) -> Result<(), AppError> {
     use tokio::io::AsyncWriteExt;
 
     let is_portable = schemas.len() == 1;
-    let mut tx = pool.begin().await?;
+    // Dedicated detached connection: timeout changes cannot leak into the pool, and
+    // dropping on cancel closes the socket immediately instead of draining unread rows.
+    let mut conn = pool.acquire().await?.detach();
+    let cancel_token = conn.cancel_token((*pool.connect_options()).clone());
+    // Best-effort on the detached connection before BEGIN so restricted roles or older
+    // servers never abort the snapshot transaction.
+    let _ = exec(&mut conn, "SET idle_in_transaction_session_timeout = 0").await;
+
+    let mut tx = conn.begin().await?;
     // Consistent snapshot of every table, like pg_dump.
     exec(
         &mut tx,
         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
     )
     .await?;
+    // Transaction-local settings work with transaction poolers and never leak.
+    for setting in [
+        "SET LOCAL statement_timeout = 0",
+        "SET LOCAL DateStyle = 'ISO, YMD'",
+        "SET LOCAL IntervalStyle = 'postgres'",
+        "SET LOCAL TimeZone = 'UTC'",
+        "SET LOCAL extra_float_digits = 3",
+        "SET LOCAL bytea_output = 'hex'",
+    ] {
+        exec(&mut tx, setting).await?;
+    }
     if let [only] = schemas {
         // Makes format_type / pg_get_expr / pg_get_constraintdef render objects of this
         // schema unqualified. SET LOCAL ends with the transaction.
@@ -209,7 +273,12 @@ pub(crate) async fn generate_dump_to_writer<W: tokio::io::AsyncWrite + Send + Un
     }
 
     let header = format!(
-        "-- EasyDatabase Logical Backup (PostgreSQL)\n-- Date: {}\n-- Schema(s): {}\n\n",
+        "-- EasyDatabase Logical Backup (PostgreSQL)\n\
+         -- Date: {}\n\
+         -- Schema(s): {}\n\n\
+         SET standard_conforming_strings = on;\n\
+         SET DateStyle = 'ISO, YMD';\n\
+         SET TimeZone = 'UTC';\n\n",
         chrono::Utc::now(),
         schemas.join(", ")
     );
@@ -217,9 +286,21 @@ pub(crate) async fn generate_dump_to_writer<W: tokio::io::AsyncWrite + Send + Un
         .write_all(header.as_bytes())
         .await
         .map_err(|e| AppError::new(e.to_string()))?;
-    let mut deferred = Vec::new();
 
+    // Collect table lists up front inside the consistent snapshot so progress knows total tables.
+    let mut schema_tables = Vec::with_capacity(schemas.len());
+    let mut total_tables = 0usize;
     for schema in schemas {
+        let tables = list_tables(&mut tx, schema).await?;
+        total_tables += tables.len();
+        schema_tables.push((schema, tables));
+    }
+
+    let mut deferred = Vec::with_capacity(total_tables);
+    let mut table_index = 0usize;
+    let mut total_rows = 0u64;
+
+    for (schema, tables) in schema_tables {
         let schema_header = format!("-- Schema: {schema}\n");
         writer
             .write_all(schema_header.as_bytes())
@@ -238,7 +319,14 @@ pub(crate) async fn generate_dump_to_writer<W: tokio::io::AsyncWrite + Send + Un
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
 
-        for table in list_tables(&mut tx, schema).await? {
+        for table in tables {
+            let display_table = format!("{schema}.{table}");
+            on_progress(BackupProgress {
+                table_index,
+                table_count: total_tables,
+                table: display_table.clone(),
+                rows: total_rows,
+            });
             let info = load_table(&mut tx, schema, &table, is_portable)
                 .await
                 .map_err(|e| {
@@ -254,7 +342,16 @@ pub(crate) async fn generate_dump_to_writer<W: tokio::io::AsyncWrite + Send + Un
                 .write_all(tbl_header.as_bytes())
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
-            dump_rows(&mut tx, schema, &table, &info, writer)
+            let mut row_ctx = DumpRowContext {
+                table_index,
+                table_count: total_tables,
+                display_table: &display_table,
+                total_rows: &mut total_rows,
+                cancellation,
+                cancel_token: cancel_token.as_ref(),
+                on_progress,
+            };
+            dump_rows(&mut tx, schema, &table, &info, writer, &mut row_ctx)
                 .await
                 .map_err(|e| {
                     AppError::new(format!("failed to read data of \"{schema}.{table}\": {e}"))
@@ -266,6 +363,7 @@ pub(crate) async fn generate_dump_to_writer<W: tokio::io::AsyncWrite + Send + Un
                     .map_err(|e| AppError::new(e.to_string()))?;
             }
             deferred.push(info);
+            table_index += 1;
         }
     }
 
@@ -306,6 +404,7 @@ pub(crate) async fn generate_dump_to_writer<W: tokio::io::AsyncWrite + Send + Un
         .await
         .map_err(|e| AppError::new(e.to_string()))?;
     tx.commit().await?;
+    sqlx::Connection::close(conn).await?;
     Ok(())
 }
 
@@ -445,12 +544,23 @@ async fn load_table(
     })
 }
 
+struct DumpRowContext<'a> {
+    table_index: usize,
+    table_count: usize,
+    display_table: &'a str,
+    total_rows: &'a mut u64,
+    cancellation: Option<&'a BackupCancellation>,
+    cancel_token: Option<&'a sqlx::postgres::PgCancelToken>,
+    on_progress: &'a (dyn Fn(BackupProgress) + Send + Sync),
+}
+
 async fn dump_rows<W: tokio::io::AsyncWrite + Send + Unpin>(
     conn: &mut PgConnection,
     schema: &str,
     table: &str,
     info: &DumpTable,
     writer: &mut W,
+    ctx: &mut DumpRowContext<'_>,
 ) -> Result<(), AppError> {
     use tokio::io::AsyncWriteExt;
 
@@ -471,292 +581,89 @@ async fn dump_rows<W: tokio::io::AsyncWrite + Send + Unpin>(
         quote_ident(table)
     );
     let prefix = info.insert_prefix();
-    let mut chunk: Vec<String> = Vec::with_capacity(INSERT_CHUNK_ROWS);
+    let mut chunk_buf = String::with_capacity(64 * 1024);
+    let mut rows_in_chunk = 0usize;
     let mut stream = sqlx::query(&sql).fetch(&mut *conn);
-    while let Some(row) = stream.next().await {
+
+    loop {
+        let next_row = match ctx.cancellation {
+            Some(cancel) => tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    cancel.mark_interrupted();
+                    if let Some(token) = ctx.cancel_token {
+                        // Best-effort server abort before dropping the detached socket.
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            token.cancel(),
+                        )
+                        .await;
+                    }
+                    return Err(AppError::new("Backup cancellation requested"));
+                }
+                item = stream.next() => item,
+            },
+            None => stream.next().await,
+        };
+        let Some(row) = next_row else {
+            break;
+        };
         let row = row?;
-        let values = (0..data_columns.len())
-            .map(|i| {
-                row.try_get::<Option<String>, _>(i)
-                    .map(|v| text_literal(v.as_deref()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        chunk.push(format!("({})", values.join(", ")));
-        if chunk.len() >= INSERT_CHUNK_ROWS {
-            let chunk_sql = format!("{prefix}{};\n", chunk.join(",\n  "));
+        if rows_in_chunk == 0 {
+            chunk_buf.push_str(&prefix);
+        } else {
+            chunk_buf.push_str(",\n  ");
+        }
+        chunk_buf.push('(');
+        for i in 0..data_columns.len() {
+            if i > 0 {
+                chunk_buf.push_str(", ");
+            }
+            let val = row.try_get::<Option<String>, _>(i)?;
+            push_text_literal(&mut chunk_buf, val.as_deref());
+        }
+        chunk_buf.push(')');
+        rows_in_chunk += 1;
+        *ctx.total_rows += 1;
+
+        if should_flush_chunk(rows_in_chunk, chunk_buf.len()) {
+            chunk_buf.push_str(";\n");
             writer
-                .write_all(chunk_sql.as_bytes())
+                .write_all(chunk_buf.as_bytes())
                 .await
                 .map_err(|e| AppError::new(e.to_string()))?;
-            chunk.clear();
+            chunk_buf.clear();
+            rows_in_chunk = 0;
+            (ctx.on_progress)(BackupProgress {
+                table_index: ctx.table_index,
+                table_count: ctx.table_count,
+                table: ctx.display_table.to_string(),
+                rows: *ctx.total_rows,
+            });
         }
     }
-    if !chunk.is_empty() {
-        let chunk_sql = format!("{prefix}{};\n", chunk.join(",\n  "));
+
+    if rows_in_chunk > 0 {
+        chunk_buf.push_str(";\n");
         writer
-            .write_all(chunk_sql.as_bytes())
+            .write_all(chunk_buf.as_bytes())
             .await
             .map_err(|e| AppError::new(e.to_string()))?;
+        (ctx.on_progress)(BackupProgress {
+            table_index: ctx.table_index,
+            table_count: ctx.table_count,
+            table: ctx.display_table.to_string(),
+            rows: *ctx.total_rows,
+        });
     }
     Ok(())
 }
 
-/// Replay `statements` on one connection in one transaction.
-///
-/// `target_schema` (if set) becomes the `search_path`, so schema-relative dumps land in
-/// the schema the user picked. With `continue_on_error`, each statement runs under a
-/// savepoint so one failure does not abort the rest; otherwise the first failure rolls
-/// the whole restore back.
-pub(crate) async fn execute_script(
-    pool: &PgPool,
-    target_schema: &str,
-    statements: &[String],
-    continue_on_error: bool,
-    on_progress: &(dyn Fn(usize) + Send + Sync),
-    cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
-) -> Result<ScriptOutcome, AppError> {
-    let total = statements.len();
-    let mut tx = pool.begin().await?;
-    if !target_schema.is_empty() && target_schema != "*" {
-        exec(
-            &mut tx,
-            &format!(
-                "SET LOCAL search_path TO {}, public",
-                quote_ident(target_schema)
-            ),
-        )
-        .await?;
-    }
+#[path = "postgres_restore.rs"]
+mod restore;
 
-    let mut outcome = ScriptOutcome::default();
-    for (i, stmt) in statements.iter().enumerate() {
-        if crate::restore_cancellation::cancelled(cancellation) {
-            tx.rollback().await?;
-            return Ok(outcome.cancelled());
-        }
-        if continue_on_error {
-            exec(&mut tx, SAVEPOINT).await?;
-        }
-        match exec(&mut tx, stmt).await {
-            Ok(_) if continue_on_error => {
-                exec(&mut tx, RELEASE_SAVEPOINT).await?;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                let message = format!("Error at statement {}/{}: {}", i + 1, total, e);
-                if !continue_on_error {
-                    // Dropping the transaction would also roll back; do it explicitly so a
-                    // rollback failure is reported rather than hidden.
-                    tx.rollback().await?;
-                    return Err(AppError::new(format!(
-                        "{message}. All changes were rolled back."
-                    )));
-                }
-                exec(&mut tx, ROLLBACK_TO_SAVEPOINT).await?;
-                exec(&mut tx, RELEASE_SAVEPOINT).await?;
-                outcome = outcome.with_error(message);
-            }
-        }
-        on_progress(i + 1);
-    }
-    if !crate::restore_cancellation::begin_finish(cancellation) {
-        tx.rollback().await?;
-        return Ok(outcome.cancelled());
-    }
-    tx.commit().await?;
-    Ok(outcome)
-}
+pub(crate) use restore::{execute_script, execute_script_stream};
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    use super::*;
-
-    fn column(name: &str, type_sql: &str) -> DumpColumn {
-        DumpColumn {
-            name: name.into(),
-            type_sql: type_sql.into(),
-            not_null: false,
-            default_expr: None,
-            identity: String::new(),
-            generated: String::new(),
-        }
-    }
-
-    #[test]
-    fn text_literal_uses_escape_string_for_backslashes() {
-        assert_eq!(text_literal(None), "NULL");
-        assert_eq!(text_literal(Some("it's")), "'it''s'");
-        assert_eq!(text_literal(Some("C:\\path\\")), "E'C:\\\\path\\\\'");
-        assert_eq!(text_literal(Some("Nguyễn")), "'Nguyễn'");
-    }
-
-    #[test]
-    fn nextval_integer_default_becomes_serial() {
-        let col = DumpColumn {
-            not_null: true,
-            default_expr: Some("nextval('users_id_seq'::regclass)".into()),
-            ..column("id", "integer")
-        };
-        assert_eq!(col.definition(), "\"id\" serial NOT NULL");
-        assert!(col.has_sequence());
-    }
-
-    #[test]
-    fn identity_and_generated_columns_render_their_clause() {
-        let identity = DumpColumn {
-            not_null: true,
-            identity: "a".into(),
-            ..column("id", "bigint")
-        };
-        assert_eq!(
-            identity.definition(),
-            "\"id\" bigint GENERATED ALWAYS AS IDENTITY"
-        );
-
-        let generated = DumpColumn {
-            generated: "s".into(),
-            default_expr: Some("(a * 2)".into()),
-            ..column("double_a", "integer")
-        };
-        assert_eq!(
-            generated.definition(),
-            "\"double_a\" integer GENERATED ALWAYS AS ((a * 2)) STORED"
-        );
-    }
-
-    #[test]
-    fn table_renders_composite_primary_key_once_and_skips_generated_in_insert() {
-        let table = DumpTable {
-            name_sql: "\"pair\"".into(),
-            columns: vec![
-                column("a", "integer"),
-                column("b", "text[]"),
-                DumpColumn {
-                    generated: "s".into(),
-                    default_expr: Some("(a + 1)".into()),
-                    ..column("c", "integer")
-                },
-            ],
-            primary_key: Some(("pair_pkey".into(), "PRIMARY KEY (a, b)".into())),
-            constraints: vec![],
-            indexes: vec![],
-        };
-        let create = table.create_statement();
-        assert_eq!(create.matches("PRIMARY KEY").count(), 1);
-        assert!(create.contains("\"b\" text[]"));
-        assert_eq!(
-            table.insert_prefix(),
-            "INSERT INTO \"pair\" (\"a\", \"b\") VALUES\n  "
-        );
-    }
-
-    /// End-to-end round trip against a live server. Run with:
-    /// `ED_TEST_PG_URL=postgres://... cargo test --lib pg_backup_round_trip -- --ignored`
-    #[tokio::test]
-    #[ignore = "needs a live PostgreSQL (ED_TEST_PG_URL)"]
-    async fn pg_backup_round_trip_into_other_schema() {
-        use crate::commands::backup_import::parse_backup_statements;
-
-        let url = std::env::var("ED_TEST_PG_URL").expect("ED_TEST_PG_URL");
-        let pool = PgPool::connect(&url).await.unwrap();
-        sqlx::raw_sql(
-            r#"DROP SCHEMA IF EXISTS src CASCADE; DROP SCHEMA IF EXISTS dst CASCADE;
-             CREATE SCHEMA src; CREATE SCHEMA dst;
-             CREATE TYPE src.mood AS ENUM ('vui', 'buồn');
-             CREATE TABLE src.users (id serial PRIMARY KEY, name varchar(50) NOT NULL UNIQUE,
-                 tags text[], m src.mood, data jsonb, raw bytea, price numeric(10,2) DEFAULT 0,
-                 name_len int GENERATED ALWAYS AS (length(name)) STORED);
-             CREATE TABLE src.orders (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                 user_id int REFERENCES src.users(id), note text);
-             CREATE INDEX orders_note_idx ON src.orders (note);
-             CREATE TABLE src.pair (a int, b int, PRIMARY KEY (a, b));
-             INSERT INTO src.users (name, tags, m, data, raw, price) VALUES
-               ('Nguyễn Văn Á; ''x''', '{x,"y z"}', 'buồn', '{"k": "v"}', '\x0102', 12.5),
-               ('C:\path\', NULL, NULL, NULL, NULL, NULL);
-             INSERT INTO src.orders (user_id, note) VALUES (1, 'một'), (2, NULL);
-             INSERT INTO src.pair VALUES (1, 2);"#,
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let dump = generate_dump(&pool, &["src".to_string()]).await.unwrap();
-        let statements = parse_backup_statements(&dump);
-        let outcome = execute_script(&pool, "dst", &statements, false, &|_| {}, None)
-            .await
-            .unwrap_or_else(|e| panic!("{e}\n---\n{dump}"));
-        assert_eq!(outcome.error_count, 0);
-
-        let snapshot = |schema: &'static str| {
-            let pool = pool.clone();
-            async move {
-                sqlx::query_as::<_, (String,)>(&format!(
-                    "SELECT concat_ws('|', (SELECT string_agg(u::text, ',' ORDER BY id) FROM {schema}.users u), \
-                     (SELECT string_agg(o::text, ',' ORDER BY id) FROM {schema}.orders o), \
-                     (SELECT string_agg(p::text, ',') FROM {schema}.pair p))"
-                ))
-                .fetch_one(&pool)
-                .await
-                .unwrap()
-                .0
-            }
-        };
-        assert_eq!(snapshot("src").await, snapshot("dst").await);
-
-        // Sequences continue after the restored ids; constraints and indexes exist.
-        let (next_id,): (i32,) =
-            sqlx::query_as("INSERT INTO dst.users (name) VALUES ('new') RETURNING id")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(next_id, 3);
-        let (objects,): (i64,) = sqlx::query_as(
-            "SELECT count(*) FROM pg_indexes WHERE schemaname = 'dst' \
-             AND indexname IN ('orders_note_idx', 'users_name_key')",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(objects, 2);
-        let fk_violation = sqlx::raw_sql("INSERT INTO dst.orders (user_id) VALUES (999)")
-            .execute(&pool)
-            .await;
-        assert!(fk_violation.is_err());
-
-        // A failing restore must leave existing tables untouched.
-        let broken = vec![
-            "DROP TABLE IF EXISTS \"pair\" CASCADE".to_string(),
-            "CREATE TABLE \"pair\" (x nonexistent_type)".to_string(),
-        ];
-        assert!(execute_script(&pool, "dst", &broken, false, &|_| {}, None)
-            .await
-            .is_err());
-        let (pairs,): (i64,) = sqlx::query_as("SELECT count(*) FROM dst.pair")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(pairs, 1);
-
-        // continue_on_error keeps going past a failure and reports it.
-        let partial = vec![
-            "INSERT INTO \"pair\" VALUES (5, 5)".to_string(),
-            "INSERT INTO \"pair\" VALUES (1, 2)".to_string(),
-            "INSERT INTO \"pair\" VALUES (6, 6)".to_string(),
-        ];
-        let outcome = execute_script(&pool, "dst", &partial, true, &|_| {}, None)
-            .await
-            .unwrap();
-        assert_eq!(outcome.error_count, 1);
-        let (pairs,): (i64,) = sqlx::query_as("SELECT count(*) FROM dst.pair")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(pairs, 3);
-
-        sqlx::raw_sql("DROP SCHEMA src CASCADE; DROP SCHEMA dst CASCADE")
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-}
+#[path = "postgres_backup_tests.rs"]
+mod tests;

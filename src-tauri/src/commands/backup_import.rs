@@ -84,6 +84,10 @@ pub struct BackupStatusPayload {
     pub current: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
     pub error: Option<String>,
 }
 
@@ -114,16 +118,50 @@ pub fn start_database_backup(
                 progress: Some(0),
                 current: None,
                 total: None,
+                rows: None,
+                table: None,
                 error: None,
             },
         );
 
+        let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
+        let on_progress = |p: crate::drivers::BackupProgress| {
+            let now = Instant::now();
+            {
+                let mut last = last_emit.lock().unwrap_or_else(PoisonError::into_inner);
+                if !should_emit_restore_progress(*last, now, false) {
+                    return;
+                }
+                *last = Some(now);
+            }
+            let pct = if p.table_count > 0 {
+                ((p.table_index * 100) / p.table_count).min(99) as u32
+            } else {
+                0
+            };
+            let _ = app_handle_clone.emit(
+                "backup-status",
+                BackupStatusPayload {
+                    id: backup_id_clone.clone(),
+                    job_type: "backup".to_string(),
+                    status: "running".to_string(),
+                    progress: Some(pct),
+                    current: (p.table_count > 0).then_some(p.table_index + 1),
+                    total: (p.table_count > 0).then_some(p.table_count),
+                    rows: Some(p.rows),
+                    table: Some(p.table),
+                    error: None,
+                },
+            );
+        };
+
         // Run backup in the requested namespace without mutating connection-wide driver state.
-        let result = crate::backup_file::write_backup_cancellable(
+        let result = crate::backup_file::write_backup_cancellable_with_progress(
             driver.as_ref(),
             db_name.as_deref(),
             &validated,
             &cancel,
+            &on_progress,
         )
         .await;
         state.finish_backup(&backup_id_clone);
@@ -138,6 +176,8 @@ pub fn start_database_backup(
                         progress: Some(100),
                         current: None,
                         total: None,
+                        rows: None,
+                        table: None,
                         error: None,
                     },
                 );
@@ -152,6 +192,8 @@ pub fn start_database_backup(
                         progress: Some(0),
                         current: None,
                         total: None,
+                        rows: None,
+                        table: None,
                         error: None,
                     },
                 );
@@ -166,6 +208,8 @@ pub fn start_database_backup(
                         progress: Some(0),
                         current: None,
                         total: None,
+                        rows: None,
+                        table: None,
                         error: Some(e.0),
                     },
                 );
@@ -194,173 +238,13 @@ pub fn parse_backup_statements(content: &str) -> Vec<String> {
 pub fn parse_backup_statements_from_reader<R: std::io::Read>(
     reader: R,
 ) -> Result<Vec<String>, std::io::Error> {
-    use std::io::BufRead;
-
-    let mut buf_reader = std::io::BufReader::new(reader);
+    let mut parser =
+        crate::backup_parser::BackupStatementReader::new(std::io::BufReader::new(reader));
     let mut statements = Vec::new();
-    let mut current: Vec<u8> = Vec::new();
-
-    let mut in_single_quote = false;
-    let mut in_double_quote = false;
-    let mut in_backtick = false;
-    let mut in_block_comment = false;
-    let mut dollar_quote_tag: Option<Vec<u8>> = None;
-    let mut dollar_quote_min_len: usize = 0;
-
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = buf_reader.read_line(&mut line)?;
-        if n == 0 {
-            break;
-        }
-        let bytes = line.as_bytes();
-        let len = bytes.len();
-        let mut i = 0;
-
-        while i < len {
-            let b = bytes[i];
-
-            if in_block_comment {
-                if b == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
-                    in_block_comment = false;
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-                continue;
-            }
-
-            if in_single_quote {
-                current.push(b);
-                if b == b'\\' && i + 1 < len {
-                    i += 1;
-                    current.push(bytes[i]);
-                } else if b == b'\'' {
-                    if i + 1 < len && bytes[i + 1] == b'\'' {
-                        i += 1;
-                        current.push(bytes[i]);
-                    } else {
-                        in_single_quote = false;
-                    }
-                }
-                i += 1;
-                continue;
-            }
-
-            if in_double_quote {
-                current.push(b);
-                if b == b'\\' && i + 1 < len {
-                    i += 1;
-                    current.push(bytes[i]);
-                } else if b == b'"' {
-                    if i + 1 < len && bytes[i + 1] == b'"' {
-                        i += 1;
-                        current.push(bytes[i]);
-                    } else {
-                        in_double_quote = false;
-                    }
-                }
-                i += 1;
-                continue;
-            }
-
-            if in_backtick {
-                current.push(b);
-                if b == b'`' {
-                    if i + 1 < len && bytes[i + 1] == b'`' {
-                        i += 1;
-                        current.push(bytes[i]);
-                    } else {
-                        in_backtick = false;
-                    }
-                }
-                i += 1;
-                continue;
-            }
-
-            if let Some(ref tag) = dollar_quote_tag {
-                current.push(b);
-                if b == b'$' && current.len() >= dollar_quote_min_len && current.ends_with(tag) {
-                    dollar_quote_tag = None;
-                }
-                i += 1;
-                continue;
-            }
-
-            if (b == b'-' && i + 1 < len && bytes[i + 1] == b'-')
-                || (b == b'/' && i + 1 < len && bytes[i + 1] == b'/')
-            {
-                while i < len && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-
-            if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-                in_block_comment = true;
-                i += 2;
-                continue;
-            }
-
-            if b == b'\'' {
-                in_single_quote = true;
-                current.push(b'\'');
-                i += 1;
-                continue;
-            }
-
-            if b == b'"' {
-                in_double_quote = true;
-                current.push(b'"');
-                i += 1;
-                continue;
-            }
-
-            if b == b'`' {
-                in_backtick = true;
-                current.push(b'`');
-                i += 1;
-                continue;
-            }
-
-            if b == b'$' {
-                let mut j = i + 1;
-                while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                if j < len && bytes[j] == b'$' {
-                    let tag = &bytes[i..=j];
-                    dollar_quote_tag = Some(tag.to_vec());
-                    current.extend_from_slice(tag);
-                    dollar_quote_min_len = current.len() + tag.len();
-                    i = j + 1;
-                    continue;
-                }
-            }
-
-            if b == b';' {
-                push_statement(&mut statements, &current);
-                current.clear();
-                i += 1;
-                continue;
-            }
-
-            current.push(b);
-            i += 1;
-        }
+    while let Some(stmt) = parser.next_statement()? {
+        statements.push(stmt.sql);
     }
-
-    push_statement(&mut statements, &current);
     Ok(statements)
-}
-
-fn push_statement(statements: &mut Vec<String>, bytes: &[u8]) {
-    let stmt = String::from_utf8_lossy(bytes);
-    let stmt = stmt.trim();
-    if !stmt.is_empty() {
-        statements.push(stmt.to_string());
-    }
 }
 
 #[tauri::command]
@@ -395,7 +279,9 @@ pub fn start_database_restore(
                 status: "running".to_string(),
                 progress: Some(0),
                 current: Some(0),
-                total: Some(0),
+                total: None,
+                rows: None,
+                table: None,
                 error: None,
             },
         );
@@ -404,46 +290,29 @@ pub fn start_database_restore(
             if cancellation.is_cancelled() {
                 return Ok(crate::drivers::ScriptOutcome::default().cancelled());
             }
-            // Read and parse statements
-            let file = match std::fs::File::open(&file_path) {
-                Ok(f) => f,
-                Err(e) => {
-                    return Err(AppError::new(format!("Failed to open backup file: {e}")));
-                }
-            };
-
-            let statements =
-                match parse_backup_statements_from_reader(std::io::BufReader::new(file)) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        return Err(AppError::new(format!("Failed to parse backup file: {e}")));
-                    }
-                };
-            if cancellation.is_cancelled() {
-                return Ok(crate::drivers::ScriptOutcome::default().cancelled());
-            }
-            let total = statements.len();
-            if total == 0 {
-                let outcome = crate::drivers::ScriptOutcome::default();
-                return Ok(if cancellation.begin_finish() {
-                    outcome
-                } else {
-                    outcome.cancelled()
-                });
-            }
+            let path = std::path::PathBuf::from(&file_path);
+            let total_bytes = tokio::fs::metadata(&path)
+                .await
+                .map_err(|e| AppError::new(format!("Failed to open backup file: {e}")))?
+                .len();
 
             // Throttle progress events by time so fast restores don't flood the UI.
             let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
-            let on_progress = |current: usize| {
+            let on_progress = |current: usize, bytes_read: u64| {
                 let now = Instant::now();
+                let is_final = total_bytes > 0 && bytes_read >= total_bytes;
                 {
                     let mut last = last_emit.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !should_emit_restore_progress(*last, now, current == total) {
+                    if !should_emit_restore_progress(*last, now, is_final) {
                         return;
                     }
                     *last = Some(now);
                 }
-                let current_pct = ((current * 100) / total).min(99) as u32;
+                let current_pct = if total_bytes > 0 {
+                    ((bytes_read.saturating_mul(100)) / total_bytes).min(99) as u32
+                } else {
+                    0
+                };
                 // Progress events are best-effort; a dropped one is harmless.
                 let _ = app_handle_clone.emit(
                     "backup-status",
@@ -453,19 +322,21 @@ pub fn start_database_restore(
                         status: "running".to_string(),
                         progress: Some(current_pct),
                         current: Some(current),
-                        total: Some(total),
+                        total: None,
+                        rows: None,
+                        table: None,
                         error: None,
                     },
                 );
             };
 
             driver
-                .execute_script_in(
+                .restore_from_path_in(
                     db_name.as_deref(),
-                    &statements,
+                    &path,
                     cont_on_err,
                     &on_progress,
-                    Some(&cancellation),
+                    Some(cancellation.clone()),
                 )
                 .await
         }
@@ -494,6 +365,8 @@ pub fn start_database_restore(
                 progress: (final_status == "completed").then_some(100),
                 current: None,
                 total: None,
+                rows: None,
+                table: None,
                 error: final_error,
             },
         );
@@ -524,12 +397,10 @@ pub async fn restore_database_backup(
         ));
     }
     let driver = state.driver(&conn_id)?;
-    let file = fs::File::open(&file_path).map_err(|e| AppError::new(e.to_string()))?;
-    let statements = parse_backup_statements_from_reader(std::io::BufReader::new(file))
-        .map_err(|e| AppError::new(e.to_string()))?;
+    let path = std::path::PathBuf::from(&file_path);
 
     driver
-        .execute_script_in(namespace.as_deref(), &statements, false, &|_| {}, None)
+        .restore_from_path_in(namespace.as_deref(), &path, false, &|_, _| {}, None)
         .await?;
     Ok(())
 }

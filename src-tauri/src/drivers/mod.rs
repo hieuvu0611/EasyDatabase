@@ -563,6 +563,18 @@ pub trait Driver: Send + Sync {
         self.backup_to_path_in(namespace, output_path).await
     }
 
+    /// Stream with cooperative cancellation and live table/row progress when supported.
+    async fn backup_to_path_cancellable_with_progress_in(
+        &self,
+        namespace: Option<&str>,
+        output_path: &std::path::Path,
+        cancellation: &crate::backup_cancellation::BackupCancellation,
+        _on_progress: &(dyn Fn(BackupProgress) + Send + Sync),
+    ) -> Result<(), AppError> {
+        self.backup_to_path_cancellable_in(namespace, output_path, cancellation)
+            .await
+    }
+
     async fn execute_script_in(
         &self,
         namespace: Option<&str>,
@@ -593,6 +605,129 @@ pub trait Driver: Send + Sync {
             return Ok(outcome.cancelled());
         }
         Ok(outcome)
+    }
+
+    /// Replay a stream of statements from a bounded channel so multi-GB restores run in O(1) RAM.
+    /// `on_progress` receives `(statements_executed, bytes_read)`.
+    async fn execute_script_stream_in(
+        &self,
+        namespace: Option<&str>,
+        mut statements: RestoreStatementRx,
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize, u64) + Send + Sync),
+        cancellation: Option<&crate::restore_cancellation::RestoreCancellation>,
+    ) -> Result<ScriptOutcome, AppError> {
+        let mut outcome = ScriptOutcome::default();
+        let mut index = 0usize;
+        while let Some(stmt) = statements.recv().await {
+            if crate::restore_cancellation::cancelled(cancellation) {
+                return Ok(outcome.cancelled());
+            }
+            index += 1;
+            if let Err(e) = self.run_query_in(namespace, &stmt.sql).await {
+                let message = format!("Error at statement {index}: {e}");
+                if !continue_on_error {
+                    return Err(AppError::new(message));
+                }
+                outcome = outcome.with_error(message);
+            }
+            on_progress(index, stmt.bytes_read);
+        }
+        if !crate::restore_cancellation::begin_finish(cancellation) {
+            return Ok(outcome.cancelled());
+        }
+        Ok(outcome)
+    }
+
+    /// Stream statements directly from `file_path` on a blocking thread with bounded backpressure.
+    /// `on_progress` receives `(statements_executed, bytes_read)`.
+    async fn restore_from_path_in(
+        &self,
+        namespace: Option<&str>,
+        file_path: &std::path::Path,
+        continue_on_error: bool,
+        on_progress: &(dyn Fn(usize, u64) + Send + Sync),
+        cancellation: Option<std::sync::Arc<crate::restore_cancellation::RestoreCancellation>>,
+    ) -> Result<ScriptOutcome, AppError> {
+        let (rx, producer) = spawn_backup_statement_stream(file_path, cancellation.clone())?;
+        let outcome = self
+            .execute_script_stream_in(
+                namespace,
+                rx,
+                continue_on_error,
+                on_progress,
+                cancellation.as_deref(),
+            )
+            .await;
+        join_backup_statement_stream(producer, outcome).await
+    }
+}
+
+/// Bounded channel capacity between the blocking backup parser thread and the async DB writer.
+pub const RESTORE_STREAM_CHANNEL_CAPACITY: usize = 64;
+
+pub type RestoreStatementRx = tokio::sync::mpsc::Receiver<crate::backup_parser::ParsedStatement>;
+
+/// Live backup progress reported while streaming tables/collections to disk.
+#[derive(Debug, Clone)]
+pub struct BackupProgress {
+    pub table_index: usize,
+    pub table_count: usize,
+    pub table: String,
+    pub rows: u64,
+}
+
+/// Spawn a blocking reader that streams parsed statements into a bounded channel.
+pub(crate) fn spawn_backup_statement_stream(
+    file_path: &std::path::Path,
+    cancellation: Option<std::sync::Arc<crate::restore_cancellation::RestoreCancellation>>,
+) -> Result<
+    (
+        RestoreStatementRx,
+        tokio::task::JoinHandle<Result<(), AppError>>,
+    ),
+    AppError,
+> {
+    let file = std::fs::File::open(file_path)
+        .map_err(|e| AppError::new(format!("Failed to open backup file: {e}")))?;
+    let (tx, rx) = tokio::sync::mpsc::channel(RESTORE_STREAM_CHANNEL_CAPACITY);
+    let handle = tokio::task::spawn_blocking(move || {
+        let mut reader = crate::backup_parser::BackupStatementReader::new(
+            std::io::BufReader::with_capacity(1 << 20, file),
+        );
+        while let Some(stmt) = reader
+            .next_statement()
+            .map_err(|e| AppError::new(format!("Failed to parse backup file: {e}")))?
+        {
+            if cancellation
+                .as_deref()
+                .is_some_and(crate::restore_cancellation::RestoreCancellation::is_cancelled)
+            {
+                break;
+            }
+            if tx.blocking_send(stmt).is_err() {
+                break;
+            }
+        }
+        Ok(())
+    });
+    Ok((rx, handle))
+}
+
+/// Join the blocking parser thread after the consumer finishes so read/parse errors never vanish.
+pub(crate) async fn join_backup_statement_stream(
+    producer: tokio::task::JoinHandle<Result<(), AppError>>,
+    consumer_result: Result<ScriptOutcome, AppError>,
+) -> Result<ScriptOutcome, AppError> {
+    let producer_result = producer
+        .await
+        .map_err(|e| AppError::new(format!("Backup reader task failed: {e}")))
+        .and_then(|res| res);
+    match (consumer_result, producer_result) {
+        (Err(err), _) => Err(err),
+        (Ok(outcome), _) if outcome.cancelled => Ok(outcome),
+        (Ok(_), Err(err)) => Err(err),
+        (Ok(outcome), Ok(())) => Ok(outcome),
     }
 }
 

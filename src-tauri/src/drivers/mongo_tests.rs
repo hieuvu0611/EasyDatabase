@@ -2,6 +2,7 @@ use super::*;
 use crate::db;
 use crate::drivers::Driver;
 use crate::model::ConnectionConfig;
+use mongodb::bson::Bson;
 
 #[test]
 fn test_parse_mongo_insert_statement() {
@@ -144,4 +145,43 @@ async fn mongo_live_connection() {
     }
 
     eprintln!("[OK] All MongoDB tests passed!");
+}
+
+#[test]
+fn import_cell_parses_extended_json_text_from_csv() {
+    let oid = "6afdab35980da8c9288a05fb";
+    let cell = serde_json::json!(format!("{{\"$oid\":\"{oid}\"}}"));
+    assert_eq!(
+        import_cell_to_bson(&cell).unwrap(),
+        Bson::ObjectId(mongodb::bson::oid::ObjectId::parse_str(oid).unwrap())
+    );
+    let date = serde_json::json!("{\"$date\":\"2026-11-18T13:42:13.557Z\"}");
+    assert!(matches!(
+        import_cell_to_bson(&date).unwrap(),
+        Bson::DateTime(_)
+    ));
+    let nested = serde_json::json!("{\"city\":\"HN\"}");
+    assert!(matches!(
+        import_cell_to_bson(&nested).unwrap(),
+        Bson::Document(_)
+    ));
+    let list = serde_json::json!("[\"a\",\"b\"]");
+    assert!(matches!(
+        import_cell_to_bson(&list).unwrap(),
+        Bson::Array(_)
+    ));
+}
+
+#[test]
+fn import_cell_keeps_plain_and_invalid_json_text_as_string() {
+    for text in ["An; \"quoted\"", "{not json", "[1, 2", "  plain  "] {
+        assert_eq!(
+            import_cell_to_bson(&serde_json::json!(text)).unwrap(),
+            Bson::String(text.into())
+        );
+    }
+    assert_eq!(
+        import_cell_to_bson(&serde_json::json!(5)).unwrap(),
+        Bson::Int64(5)
+    );
 }

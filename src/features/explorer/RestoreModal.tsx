@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, Button, Checkbox, ConfirmDialog, FormField, Modal } from "../../shared/ds";
+import { Alert, Button, Checkbox, ConfirmDialog, FormField, Input, Modal } from "../../shared/ds";
 import { open as nativeOpen } from "@tauri-apps/plugin-dialog";
 import { useToast } from "../../shared/ui/Toast";
 import { startDatabaseRestore } from "./backupApi";
@@ -32,7 +32,11 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
   const isS3 = storage === "s3";
   const [continueOnError, setContinueOnError] = useState(false);
   const [error, setError] = useState("");
-  const isProduction = useConnectionStore((c) => c.savedConnections.find((x) => x.id === connId)?.advanced?.environment_tag === "production");
+  const connection = useConnectionStore((c) => c.savedConnections.find((x) => x.id === connId));
+  const chooseMongoTarget = engine === "mongodb" && !dbName;
+  const [mongoTarget, setMongoTarget] = useState(connection?.database ?? "");
+  const target = chooseMongoTarget ? mongoTarget.trim() : dbName;
+  const isProduction = connection?.advanced?.environment_tag === "production";
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const { toast } = useToast();
   const addJob = useBackupStore((s) => s.addJob);
@@ -75,12 +79,16 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
       setError(t("fileNotFound"));
       return;
     }
+    if (chooseMongoTarget && !target) {
+      setError(t("bkRestoreMongoTargetRequired"));
+      return;
+    }
     setError("");
     try {
       const restoreId = await startDatabaseRestore(
         connId,
         filePath.trim(),
-        dbName,
+        target,
         continueOnError
       );
 
@@ -88,7 +96,7 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
         id: restoreId,
         type: "restore",
         connId,
-        dbName,
+        dbName: target,
         filePath: filePath.trim(),
         outputPath: filePath.trim(),
         status: "running",
@@ -110,7 +118,8 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
     : t("restoreTitleConn");
   const disabledReason = isS3
     ? (s3Key ? undefined : t("s3SelectObject"))
-    : (filePath.trim() ? undefined : t("bkNeedRestoreFile"));
+    : !filePath.trim() ? t("bkNeedRestoreFile")
+      : chooseMongoTarget && !target ? t("bkRestoreMongoTargetRequired") : undefined;
   const source = isS3 ? (s3Key ?? "") : filePath.trim();
 
   return (
@@ -134,6 +143,11 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
         <div className="flex flex-col gap-4">
           {error && <Alert tone="destructive" details={error} onDismiss={() => setError("")}>{t("restoreStartFailed")}</Alert>}
           <OperationContext connId={connId} engine={engine} namespace={dbName} />
+          {chooseMongoTarget && (
+            <FormField label={t("bkRestoreMongoTarget")} required>
+              <Input mono value={mongoTarget} onChange={(e) => setMongoTarget(e.target.value)} />
+            </FormField>
+          )}
           <Alert tone="warning" title={t("warningLabel")}>{t("restoreWarningDesc")}</Alert>
           <StorageField value={storage} isS3Available={isS3Configured && Boolean(dbName)} onChange={setStorage} />
           {isS3 && dbName ? (
@@ -163,8 +177,8 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
         confirmLabel={t("startRestoreBtn")}
         confirmIcon="upload"
         variant="destructive-primary"
-        confirmText={isProduction && dbName ? dbName : undefined}
-        impact={[{ label: t("operationTarget"), value: dbName ?? t("restoreTitleConn"), tone: "destructive" }]}
+        confirmText={isProduction ? target : undefined}
+        impact={[{ label: t("operationTarget"), value: target || t("restoreTitleConn"), tone: "destructive" }]}
         alert={{ body: t("restoreWarningDesc") }}
         onConfirm={() => void handleStartRestore()}
         onCancel={() => setIsConfirmOpen(false)}

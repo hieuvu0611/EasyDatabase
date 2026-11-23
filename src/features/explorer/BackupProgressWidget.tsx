@@ -72,6 +72,12 @@ export function BackupProgressWidget() {
           <IconButton icon="x" label={t("dismiss")} onClick={() => setVisible(false)} />
         </div>
         {kind === "export" && <ExportJobDetails job={latestJob} />}
+        {kind === "backup" && latestJob.status === "running" && (latestJob.table || latestJob.rows !== undefined) && (
+          <span className="ed-t-caption truncate font-mono text-[var(--text-secondary)]">
+            {t("backupProgressRows").replace("{count}", (latestJob.rows ?? 0).toLocaleString())}
+            {latestJob.table ? `, ${latestJob.table}` : ""}
+          </span>
+        )}
         {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction key={latestJob.id} job={latestJob} />}
       </div>
 
