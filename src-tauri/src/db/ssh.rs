@@ -284,28 +284,37 @@ pub async fn start_ssh_tunnel(
             }
         }
         "agent" => {
-            let mut agent = russh::keys::agent::client::AgentClient::connect_env()
-                .await
-                .map_err(|e| AppError::new(format!("SSH agent connection failed: {}", e)))?;
-            let identities = agent
-                .request_identities()
-                .await
-                .map_err(|e| AppError::new(format!("Failed to query SSH agent: {}", e)))?;
-            let mut authenticated = false;
-            for identity in identities {
-                let pubkey = identity.public_key().into_owned();
-                let auth_res = handle
-                    .authenticate_publickey_with(&config.username, pubkey, None, &mut agent)
+            #[cfg(unix)]
+            {
+                let mut agent = russh::keys::agent::client::AgentClient::connect_env()
                     .await
-                    .map_err(|e| AppError::new(format!("SSH agent auth error: {}", e)))?;
-                if auth_res.success() {
-                    authenticated = true;
-                    break;
+                    .map_err(|e| AppError::new(format!("SSH agent connection failed: {}", e)))?;
+                let identities = agent
+                    .request_identities()
+                    .await
+                    .map_err(|e| AppError::new(format!("Failed to query SSH agent: {}", e)))?;
+                let mut authenticated = false;
+                for identity in identities {
+                    let pubkey = identity.public_key().into_owned();
+                    let auth_res = handle
+                        .authenticate_publickey_with(&config.username, pubkey, None, &mut agent)
+                        .await
+                        .map_err(|e| AppError::new(format!("SSH agent auth error: {}", e)))?;
+                    if auth_res.success() {
+                        authenticated = true;
+                        break;
+                    }
+                }
+                if !authenticated {
+                    return Err(AppError::new(
+                        "SSH agent authentication failed: no accepted keys found",
+                    ));
                 }
             }
-            if !authenticated {
+            #[cfg(not(unix))]
+            {
                 return Err(AppError::new(
-                    "SSH agent authentication failed: no accepted keys found",
+                    "SSH agent authentication is not supported on this platform; use private key or password authentication",
                 ));
             }
         }
