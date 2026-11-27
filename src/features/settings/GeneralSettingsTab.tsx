@@ -1,8 +1,9 @@
 import type { Settings } from "../../stores/settingsStore";
-import { FormField, Input, SegmentedControl, Select } from "../../shared/ds";
+import { Button, FormField, Input, SegmentedControl, Select, Switch } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { BackupDirSetting } from "../checkpoint/BackupDirSetting";
 import { S3Setting } from "../cloud/S3Setting";
+import { useUpdaterStore } from "../updater/updaterStore";
 import { SettingsGroup, SettingsPage } from "./SettingsSection";
 
 interface GeneralSettingsTabProps {
@@ -41,6 +42,40 @@ export function GeneralSettingsTab({
   setThemePref,
 }: GeneralSettingsTabProps) {
   const { t } = useTranslation();
+  const updaterStatus = useUpdaterStore((s) => s.status);
+  const currentVersion = useUpdaterStore((s) => s.currentVersion);
+  const availableUpdate = useUpdaterStore((s) => s.available);
+  const updaterError = useUpdaterStore((s) => s.error);
+  const lastCheckedAt = useUpdaterStore((s) => s.lastCheckedAt);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
+  const openUpdateModal = useUpdaterStore((s) => s.openModal);
+
+  const isCheckingOrBusy =
+    updaterStatus === "checking" ||
+    updaterStatus === "downloading" ||
+    updaterStatus === "installing";
+
+  const statusText = (() => {
+    if (updaterStatus === "checking") return t("stCheckingUpdates");
+    if (updaterStatus === "up-to-date") {
+      return t("stUpToDate").replace("{version}", currentVersion);
+    }
+    if (updaterStatus === "available" && availableUpdate) {
+      return t("stUpdateAvailableBadge").replace("{version}", availableUpdate.version);
+    }
+    if (updaterStatus === "ready" && availableUpdate) {
+      return t("stUpdateReadyBadge").replace("{version}", availableUpdate.version);
+    }
+    if (updaterStatus === "unconfigured") return t("stUpdateUnconfigured");
+    if (updaterStatus === "error" && updaterError) return updaterError;
+    if (lastCheckedAt) {
+      return t("stUpdateLastChecked").replace(
+        "{time}",
+        new Date(lastCheckedAt).toLocaleTimeString()
+      );
+    }
+    return null;
+  })();
 
   return (
     <SettingsPage title={t("generalSettingsTab")} description={t("stGeneralDesc")}>
@@ -161,6 +196,50 @@ export function GeneralSettingsTab({
             }))
           }
         />
+      </SettingsGroup>
+
+      <SettingsGroup title={t("stUpdates")}>
+        <Switch
+          checked={draft.auto_check_updates ?? true}
+          onChange={(next) => set("auto_check_updates", next)}
+          label={t("stAutoCheckUpdates")}
+          description={t("stAutoCheckUpdatesDesc")}
+        />
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex flex-col gap-0.5 text-xs">
+            <span className="text-[var(--text-primary)]">
+              {`${t("stCurrentVersion")}: v${currentVersion}`}
+            </span>
+            {statusText ? (
+              <span
+                className={
+                  updaterStatus === "error"
+                    ? "text-[var(--danger)]"
+                    : "text-[var(--text-secondary)]"
+                }
+              >
+                {statusText}
+              </span>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-2">
+            {availableUpdate &&
+            (updaterStatus === "available" || updaterStatus === "ready") ? (
+              <Button variant="primary" size="sm" icon="download" onClick={openUpdateModal}>
+                {t("stUpdateViewDetails")}
+              </Button>
+            ) : null}
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="refresh"
+              disabled={isCheckingOrBusy}
+              onClick={() => void checkForUpdates({ silent: false })}
+            >
+              {updaterStatus === "checking" ? t("stCheckingUpdates") : t("stCheckForUpdates")}
+            </Button>
+          </div>
+        </div>
       </SettingsGroup>
     </SettingsPage>
   );

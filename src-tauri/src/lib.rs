@@ -37,10 +37,16 @@ pub fn run() {
         mcp::serve(mcp_state, port).await;
     });
 
+    let context = app_context();
+
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init());
+
+    if commands::app_lifecycle::has_updater_config(context.config()) {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
 
     #[cfg(debug_assertions)]
     {
@@ -168,9 +174,12 @@ pub fn run() {
             commands::cloud_backup::delete_s3_backup,
             commands::cloud_backup::discard_staging_file,
             commands::mock::generate_mock_data,
+            commands::app_lifecycle::is_updater_configured,
+            commands::app_lifecycle::set_update_exit_bypass,
+            commands::app_lifecycle::restart_app,
             commands::app_lifecycle::exit_app,
         ])
-        .build(app_context())
+        .build(context)
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {

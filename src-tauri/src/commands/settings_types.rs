@@ -318,6 +318,8 @@ pub struct Settings {
     pub editor_font_family: String,
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 
     // ── Sub-Configurations ────────────────────────────────────
     #[serde(default)]
@@ -436,6 +438,7 @@ impl Default for Settings {
             system_font_family: default_system_font_family(),
             editor_font_family: default_editor_font_family(),
             language: default_language(),
+            auto_check_updates: true,
             editor: EditorConfig::default(),
             query: QueryConfig::default(),
             security: SecurityConfig::default(),

@@ -6,7 +6,11 @@ $ErrorActionPreference = "Stop"
 
 $Repo = "hieuvu0611/EasyDatabase"
 $Version = if ($env:EASYDATABASE_VERSION) { $env:EASYDATABASE_VERSION } else { "latest" }
-$Api = if ($Version -eq "latest") {
+$DefaultBaseUrl = ""
+$BaseUrl = if ($env:EASYDATABASE_DOWNLOADS_BASE_URL) { $env:EASYDATABASE_DOWNLOADS_BASE_URL.TrimEnd("/") } else { $DefaultBaseUrl.TrimEnd("/") }
+$Api = if ($Version -eq "latest" -and $BaseUrl) {
+    "$BaseUrl/latest.json"
+} elseif ($Version -eq "latest") {
     "https://api.github.com/repos/$Repo/releases/latest"
 } else {
     "https://api.github.com/repos/$Repo/releases/tags/$Version"

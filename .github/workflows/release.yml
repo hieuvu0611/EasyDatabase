@@ -7,24 +7,54 @@ on:
 
 permissions:
   contents: write
+  id-token: write # OIDC for the optional S3 downloads mirror
+
+# Optional downloads mirror (website installers while the repo is private).
+# Enabled only when the repository variables DOWNLOADS_BUCKET, DOWNLOADS_ROLE_ARN,
+# DOWNLOADS_REGION and DOWNLOADS_BASE_URL are set (outputs of webeasydatabase infra/downloads.yaml).
+# In-app updater artifacts are additionally signed and published to
+# `releases/updater-latest.json` when TAURI_SIGNING_PRIVATE_KEY and TAURI_UPDATER_PUBKEY are set.
+# NOTE: once enabled, pushing a tag makes the installers publicly downloadable from the mirror,
+# even though the GitHub release itself stays a draft.
 
 jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Verify release tag matches app version
+        run: node scripts/verify-release-version.mjs "${GITHUB_REF_NAME}"
+
   release:
+    needs: verify-version
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-latest # Apple Silicon
             args: --target aarch64-apple-darwin
+            updater_platform: darwin-aarch64
           - platform: macos-15-intel # Intel
             args: --target x86_64-apple-darwin
+            updater_platform: darwin-x86_64
           - platform: ubuntu-22.04
             args: ""
+            updater_platform: linux-x86_64
           - platform: windows-latest
             args: ""
+            updater_platform: windows-x86_64
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Free disk space
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -50,13 +80,162 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      - name: Prepare updater config overlay
+        id: updater_config
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          BASE_URL: ${{ vars.DOWNLOADS_BASE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SIGNING_KEY" ] && [ -n "$UPDATER_PUBKEY" ] && [ -n "$BASE_URL" ]; then
+            CLEAN_BASE="${BASE_URL%/}"
+            jq -n \
+              --arg pubkey "$UPDATER_PUBKEY" \
+              --arg endpoint "$CLEAN_BASE/releases/updater-latest.json" \
+              '{
+                bundle: { createUpdaterArtifacts: true },
+                plugins: {
+                  updater: {
+                    pubkey: $pubkey,
+                    endpoints: [$endpoint]
+                  }
+                }
+              }' > src-tauri/tauri.updater.generated.json
+            echo "updater_enabled=true" >> "$GITHUB_OUTPUT"
+            echo "extra_args=--config src-tauri/tauri.updater.generated.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "updater_enabled=false" >> "$GITHUB_OUTPUT"
+            echo "extra_args=" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        id: tauri
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "EasyDatabase ${{ github.ref_name }}"
           releaseBody: "See the README for install instructions. Builds are unsigned."
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} ${{ steps.updater_config.outputs.extra_args }}
+
+      - name: Configure AWS for downloads mirror
+        if: vars.DOWNLOADS_BUCKET != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DOWNLOADS_ROLE_ARN }}
+          aws-region: ${{ vars.DOWNLOADS_REGION }}
+
+      - name: Upload installers to downloads mirror
+        if: vars.DOWNLOADS_BUCKET != ''
+        shell: bash
+        env:
+          ARTIFACTS: ${{ steps.tauri.outputs.artifactPaths }}
+          DEST: s3://${{ vars.DOWNLOADS_BUCKET }}/releases/${{ github.ref_name }}/
+        run: |
+          set -euo pipefail
+          echo "$ARTIFACTS" | jq -r '.[]' | grep -E '(\.dmg|\.msi|-setup\.exe|\.AppImage|\.deb)$' | while IFS= read -r file; do
+            aws s3 cp "$file" "$DEST"
+          done
+
+      - name: Upload signed updater artifacts and collect signatures
+        if: vars.DOWNLOADS_BUCKET != '' && steps.updater_config.outputs.updater_enabled == 'true'
+        shell: bash
+        env:
+          UPDATER_DEST: s3://${{ vars.DOWNLOADS_BUCKET }}/releases/${{ github.ref_name }}/updater/${{ matrix.updater_platform }}/
+          SIG_STAGE: updater-sigs/${{ matrix.updater_platform }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$SIG_STAGE"
+          while IFS= read -r sig_file; do
+            artifact_file="${sig_file%.sig}"
+            if [ -f "$artifact_file" ]; then
+              aws s3 cp "$artifact_file" "$UPDATER_DEST"
+              aws s3 cp "$sig_file" "$UPDATER_DEST"
+              cp "$sig_file" "$SIG_STAGE/"
+            fi
+          done < <(find src-tauri/target -type f \( -name '*.app.tar.gz.sig' -o -name '*.AppImage.sig' -o -name '*.msi.sig' -o -name '*-setup.exe.sig' \) ! -path '*/debug/*')
+
+      - name: Upload updater signature artifact
+        if: vars.DOWNLOADS_BUCKET != '' && steps.updater_config.outputs.updater_enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: updater-sigs-${{ matrix.updater_platform }}
+          path: updater-sigs/
+          if-no-files-found: ignore
+
+  # Points the website (and optional updater) at this release only after every platform uploaded successfully.
+  publish-downloads-manifest:
+    needs: release
+    if: vars.DOWNLOADS_BUCKET != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - uses: actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DOWNLOADS_ROLE_ARN }}
+          aws-region: ${{ vars.DOWNLOADS_REGION }}
+
+      - name: Write latest.json
+        env:
+          BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+          BASE_URL: ${{ vars.DOWNLOADS_BASE_URL }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          CLEAN_BASE="${BASE_URL%/}"
+          aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "releases/$TAG/" --query 'Contents[].{key:Key,size:Size}' --output json \
+            | jq --arg tag "$TAG" --arg base "$CLEAN_BASE" \
+              '{tag_name: $tag, assets: [.[] | select(.key | test("(\\.dmg|\\.msi|-setup\\.exe|\\.AppImage|\\.deb)$")) | select(.key | contains("/updater/") | not) | {name: (.key | split("/") | last), size, browser_download_url: ($base + "/" + .key)}]}' \
+            > latest.json
+          jq -e '.assets | length > 0' latest.json
+          aws s3 cp latest.json "s3://$BUCKET/latest.json" --content-type application/json --cache-control "max-age=60"
+
+      - name: Publish mirror install scripts
+        env:
+          BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+          BASE_URL: ${{ vars.DOWNLOADS_BASE_URL }}
+        run: |
+          set -euo pipefail
+          CLEAN_BASE="${BASE_URL%/}"
+          mkdir -p staged-scripts
+          sed "s|EASYDATABASE_DOWNLOADS_BASE_URL=\"\${EASYDATABASE_DOWNLOADS_BASE_URL:-}\"|EASYDATABASE_DOWNLOADS_BASE_URL=\"\${EASYDATABASE_DOWNLOADS_BASE_URL:-$CLEAN_BASE}\"|" scripts/install.sh > staged-scripts/install.sh
+          sed "s|\$DefaultBaseUrl = \"\"|\$DefaultBaseUrl = \"$CLEAN_BASE\"|" scripts/install.ps1 > staged-scripts/install.ps1
+          aws s3 cp staged-scripts/install.sh "s3://$BUCKET/releases/install.sh" --content-type "text/x-shellscript" --cache-control "max-age=300"
+          aws s3 cp staged-scripts/install.ps1 "s3://$BUCKET/releases/install.ps1" --content-type "text/plain; charset=utf-8" --cache-control "max-age=300"
+
+      - name: Download updater signatures
+        if: vars.TAURI_UPDATER_PUBKEY != ''
+        uses: actions/download-artifact@v4
+        with:
+          pattern: updater-sigs-*
+          path: collected-sigs
+          merge-multiple: true
+
+      - name: Write releases/updater-latest.json
+        if: vars.TAURI_UPDATER_PUBKEY != ''
+        env:
+          BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+          BASE_URL: ${{ vars.DOWNLOADS_BASE_URL }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -d collected-sigs ] && [ -n "$(find collected-sigs -name '*.sig' -print -quit)" ]; then
+            node scripts/build-updater-manifest.mjs \
+              --tag "$TAG" \
+              --base-url "$BASE_URL" \
+              --sigs-dir collected-sigs \
+              --out updater-latest.json
+            aws s3 cp updater-latest.json "s3://$BUCKET/releases/updater-latest.json" \
+              --content-type application/json --cache-control "max-age=60"
+          fi

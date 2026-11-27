@@ -3,9 +3,11 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, fireEvent, cleanup, renderHook } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { EditorSettingsTab } from "./EditorSettingsTab";
+import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { SecuritySettingsTab } from "./SecurityAuditTabs";
 import { SettingsShell, sanitize } from "./SettingsShell";
 import { useExplorerGroups } from "../explorer/useExplorerGroups";
+import { useUpdaterStore } from "../updater/updaterStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/settingsStore";
 import { ToastProvider } from "../../shared/ui/Toast";
 import type { ConnectionConfig } from "../../shared/types";
@@ -142,5 +144,32 @@ describe("settings tabs", () => {
         }),
       })
     );
+  });
+
+  it("toggles auto_check_updates and runs manual check from GeneralSettingsTab", () => {
+    const set = vi.fn();
+    const checkSpy = vi.fn(async () => {});
+    useUpdaterStore.setState({
+      currentVersion: "0.1.0",
+      status: "up-to-date",
+      checkForUpdates: checkSpy,
+    });
+
+    render(
+      <GeneralSettingsTab
+        draft={structuredClone(DEFAULT_SETTINGS)}
+        setDraft={vi.fn()}
+        set={set}
+        themePref="system"
+        setThemePref={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Current version: v0\.1\.0/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: /Automatically check for updates/i }));
+    expect(set).toHaveBeenCalledWith("auto_check_updates", false);
+
+    fireEvent.click(screen.getByRole("button", { name: /Check for Updates/i }));
+    expect(checkSpy).toHaveBeenCalledWith({ silent: false });
   });
 });
