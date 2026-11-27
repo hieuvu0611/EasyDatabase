@@ -8,6 +8,7 @@
     "opener:default",
     "dialog:allow-save",
     "dialog:allow-open",
+    "updater:default",
     "wdio:default"
   ]
 }

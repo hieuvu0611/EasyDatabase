@@ -5,6 +5,7 @@ EasyDatabase is a desktop database GUI built with Tauri, React and Rust. It supp
 - [Getting started](guides/getting-started.md): connect to a database and work with data.
 - [Security and privacy](guides/security-and-privacy.md): credentials, AI data sharing and the local MCP server.
 - [Development and testing](guides/development.md): prerequisites, commands and live-database tests.
+- [Release and auto-update](guides/release-and-updates.md): S3/CloudFront mirror, updater signing keys and release checklist.
 - [Contributing](CONTRIBUTING.md): contribution process and CLA.
 
 ## Install

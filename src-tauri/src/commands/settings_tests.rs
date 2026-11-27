@@ -263,3 +263,12 @@ fn synthesize_legacy_models_migrates_existing_keys() {
     assert_eq!(ai.default_model_id.as_deref(), Some("legacy-claude"));
     assert_eq!(ai.agent_model_id.as_deref(), Some("legacy-claude"));
 }
+
+#[test]
+fn auto_check_updates_defaults_true_and_preserves_false() {
+    let legacy: Settings = serde_json::from_str("{}").unwrap();
+    assert!(legacy.auto_check_updates);
+
+    let disabled: Settings = serde_json::from_str(r#"{"auto_check_updates": false}"#).unwrap();
+    assert!(!disabled.auto_check_updates);
+}

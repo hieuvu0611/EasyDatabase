@@ -21,6 +21,9 @@ import { useAppCloseGuard } from "../features/app-lifecycle/useAppCloseGuard";
 import { ConfirmCloseModal } from "../features/app-lifecycle/ConfirmCloseModal";
 import { AgentChatPanel } from "../features/agent/AgentChatPanel";
 import { McpApprovalDialog } from "../features/mcp-approval/McpApprovalDialog";
+import { UpdateBanner } from "../features/updater/UpdateBanner";
+import { UpdateModal } from "../features/updater/UpdateModal";
+import { useAppUpdater } from "../features/updater/useAppUpdater";
 import type { ConnectionConfig } from "../shared/types";
 
 const SHELL_STYLE = { background: "var(--canvas)", color: "var(--text-primary)" } as const;
@@ -135,6 +138,8 @@ export function AppShell() {
     return params.get("agent_popout") === "1";
   }, []);
 
+  useAppUpdater(!erPopoutParams && !isAgentPopout);
+
   usePaletteHotkey(!erPopoutParams && !isAgentPopout && !dialog.open && !settingsOpen && !showConfirm);
 
   useEffect(() => {
@@ -198,6 +203,7 @@ export function AppShell() {
         explorerOpen={explorerOpen}
         onToggleExplorer={handleToggleExplorer}
       />
+      <UpdateBanner />
       <div className="flex-1 flex overflow-hidden min-h-0 relative">
         {isCompactViewport ? (
           <>
@@ -258,6 +264,7 @@ export function AppShell() {
         onRequestExit={requestClose}
       />
       <BackupProgressWidget />
+      <UpdateModal />
       {showConfirm && <ConfirmCloseModal onClose={cancelClose} />}
     </div>
   );

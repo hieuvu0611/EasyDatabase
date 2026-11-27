@@ -7,11 +7,14 @@ set -eu
 REPO="hieuvu0611/EasyDatabase"
 API="https://api.github.com/repos/$REPO/releases"
 VERSION="${EASYDATABASE_VERSION:-latest}"
+EASYDATABASE_DOWNLOADS_BASE_URL="${EASYDATABASE_DOWNLOADS_BASE_URL:-}"
 
 fail() { echo "error: $*" >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || fail "curl is required"
 
-if [ "$VERSION" = "latest" ]; then
+if [ "$VERSION" = "latest" ] && [ -n "$EASYDATABASE_DOWNLOADS_BASE_URL" ]; then
+  RELEASE_URL="${EASYDATABASE_DOWNLOADS_BASE_URL%/}/latest.json"
+elif [ "$VERSION" = "latest" ]; then
   RELEASE_URL="$API/latest"
 else
   RELEASE_URL="$API/tags/$VERSION"

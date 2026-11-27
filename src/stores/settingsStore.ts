@@ -117,6 +117,7 @@ export interface Settings {
   system_font_family: string;
   editor_font_family: string;
   language: "en" | "vi";
+  auto_check_updates: boolean;
 
   editor: EditorConfig;
   query: QueryConfig;
@@ -149,6 +150,7 @@ export const DEFAULT_SETTINGS: Settings = {
   system_font_family: "",
   editor_font_family: "",
   language: "en",
+  auto_check_updates: true,
   editor: {
     keymap: "default",
     tab_size: 4,

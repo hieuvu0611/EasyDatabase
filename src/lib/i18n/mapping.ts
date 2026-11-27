@@ -8,6 +8,7 @@ import { erEn, erVi } from "./strings.er";
 import { compareEn, compareVi } from "./strings.compare";
 import { agentEn, agentVi } from "./strings.agent";
 import { settingsEn, settingsVi } from "./strings.settings";
+import { updaterEn, updaterVi } from "./strings.updater";
 import { enPart1 } from "./mapping.en.part1";
 import { enPart2 } from "./mapping.en.part2";
 import { viPart1 } from "./mapping.vi.part1";
@@ -25,6 +26,7 @@ export const translations = {
     ...compareEn,
     ...agentEn,
     ...settingsEn,
+    ...updaterEn,
     ...enPart1,
     ...enPart2,
   },
@@ -39,6 +41,7 @@ export const translations = {
     ...compareVi,
     ...agentVi,
     ...settingsVi,
+    ...updaterVi,
     ...viPart1,
     ...viPart2,
   },

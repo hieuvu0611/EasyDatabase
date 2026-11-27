@@ -12,7 +12,13 @@ describe("Unix installer", () => {
     if (directory) rmSync(directory, { recursive: true, force: true });
   });
 
-  function runInstaller(os: "Linux" | "Darwin", sudoFails = false, copyFails = false, moveFails = false) {
+  function runInstaller(
+    os: "Linux" | "Darwin",
+    sudoFails = false,
+    copyFails = false,
+    moveFails = false,
+    downloadsBaseUrl = ""
+  ) {
     directory = mkdtempSync(join(tmpdir(), "ed-installer-test-"));
     const stub = (name: string, body: string) =>
       writeFileSync(join(directory, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -22,7 +28,7 @@ describe("Unix installer", () => {
     stub("sudo", sudoFails ? 'if [ "$1" = "dpkg" ]; then exit 1; fi; if [ "$1" = "apt-get" ] && [ "$2" = "install" ] && [ "$3" = "-f" ]; then exit 0; fi; exit 1' : "exit 0");
     stub("curl", `
       case "$*" in
-        *api.github.com*) printf '%s\\n' '{"assets":[{"browser_download_url":"https://example.test/EasyDatabase_0.1.0_${os === "Linux" ? "amd64.deb" : "aarch64.dmg"}"}]}' ;;
+        *api.github.com*|*downloads.easydatabase.app/latest.json*) printf '%s\\n' '{"assets":[{"browser_download_url":"https://example.test/EasyDatabase_0.1.0_${os === "Linux" ? "amd64.deb" : "aarch64.dmg"}"}]}' ;;
         *) while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then shift; : > "$1"; break; fi; shift; done ;;
       esac`);
     if (os === "Darwin") {
@@ -37,7 +43,7 @@ describe("Unix installer", () => {
     }
     return spawnSync("sh", [resolve("scripts/install.sh")], {
       encoding: "utf8",
-      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, TMPDIR: directory, EASYDATABASE_VERSION: "latest", EASYDATABASE_MAC_INSTALL_DIR: join(directory, "Applications"), INSTALLER_TEST_MARKER: join(directory, "quarantine-removed"), INSTALLER_TEST_DELETE_MARKER: join(directory, "existing-app-removed") },
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, TMPDIR: directory, EASYDATABASE_VERSION: "latest", EASYDATABASE_DOWNLOADS_BASE_URL: downloadsBaseUrl, EASYDATABASE_MAC_INSTALL_DIR: join(directory, "Applications"), INSTALLER_TEST_MARKER: join(directory, "quarantine-removed"), INSTALLER_TEST_DELETE_MARKER: join(directory, "existing-app-removed") },
     });
   }
 
@@ -69,5 +75,11 @@ describe("Unix installer", () => {
     const result = runInstaller("Darwin", false, false, true);
     expect(result.status).not.toBe(0);
     expect(readFileSync(join(directory, "Applications", "EasyDatabase.app", "old"), "utf8")).toBe("existing app");
+  });
+
+  it("uses the downloads mirror latest.json when EASYDATABASE_DOWNLOADS_BASE_URL is set", () => {
+    const result = runInstaller("Linux", false, false, false, "https://downloads.easydatabase.app/");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Installed. Launch EasyDatabase");
   });
 });
