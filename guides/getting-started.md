@@ -4,7 +4,7 @@
 
 Download the appropriate installer from [easydatabase.app](https://easydatabase.app/#download) or [GitHub Releases](https://github.com/hieuvu0611/EasyDatabase/releases). For an unreleased build, follow [Build from source](../README.md#build-from-source). The app is a desktop application; the frontend-only development server does not provide database access on its own.
 
-Current automated release targets are macOS on Apple Silicon and Intel, Windows x64, and Linux x64. Release builds are unsigned. See [Security and privacy](security-and-privacy.md) before using an installer or connecting to sensitive data.
+Current automated release targets are macOS on Apple Silicon and Intel, Windows x64, and Linux x64. Release installers are not yet OS code-signed or notarized (in-app auto-updates are verified with a minisign signature). See [Security and privacy](security-and-privacy.md) before using an installer or connecting to sensitive data.
 
 ## 2. Add a connection
 

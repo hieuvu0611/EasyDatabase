@@ -74,7 +74,8 @@ In **GitHub -> EasyDatabase -> Settings -> Secrets and variables -> Actions**:
 3. Verify the `Release` GitHub Actions workflow passes on all 4 platforms and check:
    - `https://downloads.easydatabase.app/latest.json`
    - `https://downloads.easydatabase.app/releases/updater-latest.json`
-4. To test in-app auto-update end-to-end:
+4. **Publish the Draft GitHub Release:** Open the draft on GitHub Releases, verify the attached platform installers, and publish it. Pushing a tag updates `downloads.easydatabase.app/latest.json` and `updater-latest.json` immediately, whereas GitHub Releases stays a draft until published. Pinned version installs (`EASYDATABASE_VERSION=vX.Y.Z`) and the GitHub Releases page require the release to be published.
+5. To test in-app auto-update end-to-end:
    - Install `v0.1.0` from `downloads.easydatabase.app`.
    - Bump to `0.1.1` and push tag `v0.1.1`.
    - Open `v0.1.0`: confirm the update notification appears in the status bar, download `v0.1.1`, click **Install & Restart**, and verify the app restarts into `v0.1.1` without being blocked by the exit confirmation dialog.

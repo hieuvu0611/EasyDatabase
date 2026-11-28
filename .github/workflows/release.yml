@@ -9,7 +9,7 @@ permissions:
   contents: write
   id-token: write # OIDC for the optional S3 downloads mirror
 
-# Optional downloads mirror (website installers while the repo is private).
+# Optional downloads mirror (website installers and CDN mirror).
 # Enabled only when the repository variables DOWNLOADS_BUCKET, DOWNLOADS_ROLE_ARN,
 # DOWNLOADS_REGION and DOWNLOADS_BASE_URL are set (outputs of webeasydatabase infra/downloads.yaml).
 # In-app updater artifacts are additionally signed and published to
@@ -120,7 +120,14 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "EasyDatabase ${{ github.ref_name }}"
-          releaseBody: "See the README for install instructions. Builds are unsigned."
+          releaseBody: |
+            Install instructions: https://github.com/hieuvu0611/EasyDatabase#install
+
+            - macOS: `aarch64.dmg` for Apple Silicon, `x64.dmg` for Intel
+            - Windows x64: `.msi` (per-machine) or `-setup.exe` (per-user)
+            - Linux x64: `.deb` (Debian/Ubuntu) or `.AppImage` (supports in-app auto-updates)
+
+            Release installers are not yet OS code-signed or notarized. In-app auto-updates are signed and verified with minisign.
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }} ${{ steps.updater_config.outputs.extra_args }}
