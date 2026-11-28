@@ -44,11 +44,12 @@ The installer detects your OS and CPU architecture, downloads the matching packa
 | Debian / Ubuntu (`x86_64`) | `.deb` package via `apt-get` (asks for `sudo`) |
 | Other Linux (`x86_64`) | `~/.local/bin/easydatabase.AppImage` |
 
-- Pin a specific version using the GitHub script:
+- Pin a specific version (fetched from GitHub Releases):
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/hieuvu0611/EasyDatabase/main/scripts/install.sh | EASYDATABASE_VERSION=v0.1.0 sh
+  curl -fsSL https://easydatabase.app/install | EASYDATABASE_VERSION=v0.1.0 sh
   ```
-- On macOS, set `EASYDATABASE_MAC_INSTALL_DIR` to an existing writable directory to install outside `/Applications`. The installer stages the replacement and restores the previous app if the final move fails.
+- On macOS, set `EASYDATABASE_MAC_INSTALL_DIR` to an existing writable directory (for example, `$HOME/Applications`) to install outside `/Applications`. The installer stages the replacement and restores the previous app if the final move fails.
+- On Linux with `.AppImage`, run `~/.local/bin/easydatabase.AppImage`. On Ubuntu 22.04, Ubuntu 24.04, or systems without FUSE 2, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04) or run `~/.local/bin/easydatabase.AppImage --appimage-extract-and-run`.
 
 ### Windows (PowerShell)
 
@@ -56,12 +57,16 @@ The installer detects your OS and CPU architecture, downloads the matching packa
 irm https://easydatabase.app/install.ps1 | iex
 ```
 
-This downloads and installs the latest x64 `.msi` ([`scripts/install.ps1`](scripts/install.ps1)). You can also download `.msi` or `-setup.exe` directly from **[easydatabase.app](https://easydatabase.app/#download)** or [Releases](https://github.com/hieuvu0611/EasyDatabase/releases).
+- Pin a specific version (fetched from GitHub Releases):
+  ```powershell
+  $env:EASYDATABASE_VERSION = "v0.1.0"; irm https://easydatabase.app/install.ps1 | iex
+  ```
+- The PowerShell script ([`scripts/install.ps1`](scripts/install.ps1)) installs the latest x64 `.msi` per-machine and prompts for administrator permission. You can also download `.msi` (per-machine) or `-setup.exe` (per-user, no administrator permission required) from **[easydatabase.app](https://easydatabase.app/#download)** or [Releases](https://github.com/hieuvu0611/EasyDatabase/releases). Avoid installing both `.msi` and `-setup.exe` side by side.
 
 ### First launch & signing notes
 
 - **OS code signing:** Release installers are **not OS code-signed or notarized** yet (no Apple Developer ID or Microsoft Authenticode certificate). Browser downloads may show a security prompt on first launch:
-  - **macOS (Gatekeeper):** Right-click `EasyDatabase.app` → **Open** (or open **System Settings → Privacy & Security → Open Anyway**). Note: the `curl` installer above downloads without setting the browser quarantine attribute.
+  - **macOS (Gatekeeper):** On **macOS 15 Sequoia and newer**, try to open `EasyDatabase.app`, dismiss the dialog, then go to **System Settings -> Privacy & Security -> Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/EasyDatabase.app`). On macOS 14 and earlier, right-click `EasyDatabase.app` -> **Open** also works. Note: the `curl` installer above downloads without setting the browser quarantine attribute.
   - **Windows (SmartScreen):** Click **More info → Run anyway** when opening a downloaded installer for the first time. Windows SmartScreen behavior for the scripted `.msi` install has not been verified.
 - **Scripted installers:** The one-line install scripts do not verify checksums or signatures before installing; download only from sources you trust.
 - **In-app auto-updates:** Updates fetched inside EasyDatabase **are cryptographically signed and verified** using the embedded minisign public key before installation (on macOS, Windows, and Linux `.AppImage`; `.deb` users upgrade by installing the newer `.deb`).
@@ -82,7 +87,7 @@ On Debian/Ubuntu, install the required system libraries:
 
 ```bash
 sudo apt-get install -y build-essential curl wget file libwebkit2gtk-4.1-dev \
-  libxdo-dev libssl-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
 ```
 
 Clone and run locally:
