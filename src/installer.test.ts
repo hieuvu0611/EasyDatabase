@@ -29,6 +29,7 @@ describe("Unix installer", () => {
     stub("uname", `if [ "$1" = "-s" ]; then echo ${os}; else echo ${os === "Linux" ? "x86_64" : "arm64"}; fi`);
     stub("dpkg", "exit 0");
     stub("apt-get", "exit 0");
+    stub("id", "echo 1000");
     stub("sudo", sudoFails ? 'if [ "$1" = "dpkg" ]; then exit 1; fi; if [ "$1" = "apt-get" ] && [ "$2" = "install" ] && [ "$3" = "-f" ]; then exit 0; fi; exit 1' : "exit 0");
     stub("curl", `
       case "$*" in
@@ -184,29 +185,49 @@ describe("Unix installer", () => {
     expect(existsSync(aptMarker)).toBe(true);
   });
 
-  it("fails with an EASYDATABASE_MAC_INSTALL_DIR hint when the macOS target directory is not writable", () => {
-    directory = mkdtempSync(join(tmpdir(), "ed-installer-mac-ro-"));
-    const readOnlyApps = join(directory, "ReadOnlyApps");
-    mkdirSync(readOnlyApps, { mode: 0o755 });
+  it.skipIf(process.getuid?.() === 0)(
+    "fails fast with mkdir-p and EASYDATABASE_MAC_INSTALL_DIR hints when the macOS target directory is not writable",
+    () => {
+      directory = mkdtempSync(join(tmpdir(), "ed-installer-mac-ro-"));
+      const readOnlyApps = join(directory, "ReadOnlyApps");
+      const curlMarker = join(directory, "curl-called");
+      mkdirSync(readOnlyApps, { mode: 0o755 });
+      const stub = (name: string, body: string) =>
+        writeFileSync(join(directory, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      stub("uname", 'if [ "$1" = "-s" ]; then echo Darwin; else echo arm64; fi');
+      stub("curl", `: > "$CURL_CALLED_MARKER"\nexit 1`);
+
+      chmodSync(readOnlyApps, 0o555);
+      readOnlyDirs.push(readOnlyApps);
+
+      const result = spawnSync("sh", [resolve("scripts/install.sh")], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, TMPDIR: directory, EASYDATABASE_VERSION: "latest", EASYDATABASE_DOWNLOADS_BASE_URL: "", EASYDATABASE_MAC_INSTALL_DIR: readOnlyApps, CURL_CALLED_MARKER: curlMarker },
+      });
+
+      expect(result.status).not.toBe(0);
+      expect(existsSync(curlMarker)).toBe(false);
+      expect(result.stderr).toContain("EASYDATABASE_MAC_INSTALL_DIR");
+      expect(result.stderr).toContain("mkdir -p");
+    }
+  );
+
+  it("fails fast with a mkdir-p hint when EASYDATABASE_MAC_INSTALL_DIR does not exist", () => {
+    directory = mkdtempSync(join(tmpdir(), "ed-installer-mac-missing-"));
+    const missingApps = join(directory, "MissingApps");
+    const curlMarker = join(directory, "curl-called");
     const stub = (name: string, body: string) =>
       writeFileSync(join(directory, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     stub("uname", 'if [ "$1" = "-s" ]; then echo Darwin; else echo arm64; fi');
-    stub("curl", `
-      case "$*" in
-        *api.github.com*|*latest.json*) printf '%s\\n' '{"assets":[{"browser_download_url":"https://example.test/EasyDatabase_0.1.0_aarch64.dmg"}]}' ;;
-        *) while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then shift; : > "$1"; break; fi; shift; done ;;
-      esac`);
-    stub("hdiutil", 'while [ "$#" -gt 0 ]; do if [ "$1" = -mountpoint ]; then shift; mkdir -p "$1/EasyDatabase.app"; break; fi; shift; done');
-
-    chmodSync(readOnlyApps, 0o555);
-    readOnlyDirs.push(readOnlyApps);
+    stub("curl", `: > "$CURL_CALLED_MARKER"\nexit 1`);
 
     const result = spawnSync("sh", [resolve("scripts/install.sh")], {
       encoding: "utf8",
-      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, TMPDIR: directory, EASYDATABASE_VERSION: "latest", EASYDATABASE_DOWNLOADS_BASE_URL: "", EASYDATABASE_MAC_INSTALL_DIR: readOnlyApps },
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, TMPDIR: directory, EASYDATABASE_VERSION: "latest", EASYDATABASE_DOWNLOADS_BASE_URL: "", EASYDATABASE_MAC_INSTALL_DIR: missingApps, CURL_CALLED_MARKER: curlMarker },
     });
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("EASYDATABASE_MAC_INSTALL_DIR");
+    expect(existsSync(curlMarker)).toBe(false);
+    expect(result.stderr).toContain("mkdir -p");
   });
 });

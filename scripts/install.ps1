@@ -43,7 +43,7 @@ try {
     Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $Msi
     $ProgressPreference = $PrevProgressPreference
     Write-Host "Installing (Windows may ask for permission)..."
-    $Proc = Start-Process msiexec.exe -ArgumentList "/i `"$Msi`" /passive" -Wait -PassThru
+    $Proc = Start-Process msiexec.exe -ArgumentList "/i `"$Msi`" /passive /norestart" -Wait -PassThru
     if ($Proc.ExitCode -ne 0 -and $Proc.ExitCode -ne 3010) {
         throw "Installer exited with code $($Proc.ExitCode)"
     }

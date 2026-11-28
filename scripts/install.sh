@@ -22,9 +22,13 @@ fi
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
+INSTALL_DIR=""
 
 case "$OS" in
   Darwin)
+    INSTALL_DIR="${EASYDATABASE_MAC_INSTALL_DIR:-/Applications}"
+    [ -d "$INSTALL_DIR" ] || fail "macOS installation directory does not exist: $INSTALL_DIR (create it first, e.g. mkdir -p \"\$HOME/Applications\")"
+    [ -w "$INSTALL_DIR" ] || fail "macOS installation directory is not writable: $INSTALL_DIR (run: mkdir -p \"\$HOME/Applications\" && EASYDATABASE_MAC_INSTALL_DIR=\"\$HOME/Applications\")"
     case "$ARCH" in
       arm64) PATTERN='aarch64\.dmg$' ;;
       x86_64) PATTERN='x64\.dmg$' ;;
@@ -67,9 +71,6 @@ case "$FILE" in
     hdiutil attach -nobrowse -quiet -mountpoint "$MOUNT" "$FILE" || { MOUNT=""; fail "could not mount installer"; }
     APP="$(find "$MOUNT" -maxdepth 1 -name '*.app' | head -n 1)"
     [ -n "$APP" ] || fail "no .app found in dmg"
-    INSTALL_DIR="${EASYDATABASE_MAC_INSTALL_DIR:-/Applications}"
-    [ -d "$INSTALL_DIR" ] || fail "macOS installation directory does not exist: $INSTALL_DIR"
-    [ -w "$INSTALL_DIR" ] || fail "macOS installation directory is not writable: $INSTALL_DIR (set EASYDATABASE_MAC_INSTALL_DIR=\"\$HOME/Applications\" or run with write access)"
     INSTALL_STAGE="$(mktemp -d "$INSTALL_DIR/.easydatabase-install.XXXXXX")"
     DEST="$INSTALL_DIR/$(basename "$APP")"
     cp -R "$APP" "$INSTALL_STAGE/new.app"
