@@ -10,7 +10,7 @@ EasyDatabase is a desktop database GUI built with Tauri, React and Rust. It supp
 
 ## Install
 
-> These links require access to this repository and a published release. While the repository is private, the unauthenticated one-line installers do not have access; clone with your authorized GitHub account and build from source. If no release exists yet, use the source-build instructions below.
+> Prebuilt installers require a published release. If no release is available for your platform yet, use the source-build instructions below.
 
 ### macOS and Linux (one line)
 
