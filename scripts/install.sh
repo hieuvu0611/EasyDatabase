@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
-# Install the latest EasyDatabase release from GitHub (macOS and Linux).
-#   curl -fsSL https://raw.githubusercontent.com/hieuvu0611/EasyDatabase/main/scripts/install.sh | sh
+# Install EasyDatabase on macOS and Linux.
+#   curl -fsSL https://easydatabase.app/install | sh
 # Set EASYDATABASE_VERSION=v0.1.0 to pin a version.
 set -eu
 
@@ -35,8 +35,8 @@ case "$OS" in
       x86_64) ;;
       *) fail "unsupported Linux architecture: $ARCH (only x86_64 is published)" ;;
     esac
-    if command -v dpkg >/dev/null 2>&1; then PATTERN='amd64\.deb$'; else PATTERN='amd64\.AppImage$'; fi ;;
-  *) fail "unsupported OS: $OS (on Windows, download the .msi from the Releases page)" ;;
+    if command -v dpkg >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then PATTERN='amd64\.deb$'; else PATTERN='amd64\.AppImage$'; fi ;;
+  *) fail "unsupported OS: $OS (on Windows PowerShell, run: irm https://easydatabase.app/install.ps1 | iex)" ;;
 esac
 
 echo "Looking up release ($VERSION)..."
@@ -69,6 +69,7 @@ case "$FILE" in
     [ -n "$APP" ] || fail "no .app found in dmg"
     INSTALL_DIR="${EASYDATABASE_MAC_INSTALL_DIR:-/Applications}"
     [ -d "$INSTALL_DIR" ] || fail "macOS installation directory does not exist: $INSTALL_DIR"
+    [ -w "$INSTALL_DIR" ] || fail "macOS installation directory is not writable: $INSTALL_DIR (set EASYDATABASE_MAC_INSTALL_DIR=\"\$HOME/Applications\" or run with write access)"
     INSTALL_STAGE="$(mktemp -d "$INSTALL_DIR/.easydatabase-install.XXXXXX")"
     DEST="$INSTALL_DIR/$(basename "$APP")"
     cp -R "$APP" "$INSTALL_STAGE/new.app"
@@ -85,12 +86,20 @@ case "$FILE" in
     echo "Installed to $DEST" ;;
   *.deb)
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required to install the Debian package"
-    sudo apt-get install -y "$FILE"
+    chmod 755 "$TMP"
+    chmod 644 "$FILE"
+    if [ "$(id -u)" -eq 0 ]; then
+      apt-get install -y "$FILE"
+    else
+      command -v sudo >/dev/null 2>&1 || fail "sudo is required to install the Debian package"
+      sudo apt-get install -y "$FILE"
+    fi
     echo "Installed. Launch EasyDatabase from your app menu." ;;
   *.AppImage)
     DEST="${HOME}/.local/bin"
     mkdir -p "$DEST"
     cp "$FILE" "$DEST/easydatabase.AppImage"
     chmod +x "$DEST/easydatabase.AppImage"
-    echo "Installed to $DEST/easydatabase.AppImage" ;;
+    echo "Installed to $DEST/easydatabase.AppImage"
+    echo "Run it with: $DEST/easydatabase.AppImage" ;;
 esac

@@ -1,5 +1,5 @@
-# Install the latest EasyDatabase release from GitHub (Windows).
-#   irm https://raw.githubusercontent.com/hieuvu0611/EasyDatabase/main/scripts/install.ps1 | iex
+# Install EasyDatabase on Windows (x64).
+#   irm https://easydatabase.app/install.ps1 | iex
 # Set $env:EASYDATABASE_VERSION = "v0.1.0" before running to pin a version.
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -16,7 +16,8 @@ $Api = if ($Version -eq "latest" -and $BaseUrl) {
     "https://api.github.com/repos/$Repo/releases/tags/$Version"
 }
 
-if ($env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
+$IsAmd64 = ($env:PROCESSOR_ARCHITECTURE -eq "AMD64") -or ($env:PROCESSOR_ARCHITEW6432 -eq "AMD64")
+if (-not $IsAmd64) {
     throw "Unsupported architecture: $($env:PROCESSOR_ARCHITECTURE) (only x64 is published)"
 }
 
@@ -35,13 +36,23 @@ if ($AssetName -ne $Asset.name) { throw "Release asset has an invalid filename."
 $TempDir = Join-Path ([IO.Path]::GetTempPath()) ("EasyDatabase-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $TempDir | Out-Null
 $Msi = Join-Path $TempDir $AssetName
+$PrevProgressPreference = $ProgressPreference
 try {
     Write-Host "Downloading $($Asset.browser_download_url)"
+    $ProgressPreference = "SilentlyContinue"
     Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $Msi
+    $ProgressPreference = $PrevProgressPreference
     Write-Host "Installing (Windows may ask for permission)..."
     $Proc = Start-Process msiexec.exe -ArgumentList "/i `"$Msi`" /passive" -Wait -PassThru
-    if ($Proc.ExitCode -ne 0) { throw "Installer exited with code $($Proc.ExitCode)" }
-    Write-Host "Installed. Launch EasyDatabase from the Start menu."
+    if ($Proc.ExitCode -ne 0 -and $Proc.ExitCode -ne 3010) {
+        throw "Installer exited with code $($Proc.ExitCode)"
+    }
+    if ($Proc.ExitCode -eq 3010) {
+        Write-Host "Installed. Restart Windows to finish setup, then launch EasyDatabase from the Start menu."
+    } else {
+        Write-Host "Installed. Launch EasyDatabase from the Start menu."
+    }
 } finally {
+    $ProgressPreference = $PrevProgressPreference
     Remove-Item $TempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
