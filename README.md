@@ -1,91 +1,115 @@
 # EasyDatabase
 
-EasyDatabase is a desktop database GUI built with Tauri, React and Rust. It supports PostgreSQL, MySQL, MongoDB and Redis, with a SQL editor, database explorer, data views, import/export, and optional AI and MCP integrations. Capabilities vary by engine; in particular, Redis TLS (`rediss://`) is not supported yet.
+A fast, cross-platform desktop database GUI for **PostgreSQL**, **MySQL**, **MongoDB**, and **Redis** — built with **Tauri**, **React**, and **Rust**.
 
-- [Getting started](guides/getting-started.md): connect to a database and work with data.
-- [Security and privacy](guides/security-and-privacy.md): credentials, AI data sharing and the local MCP server.
-- [Development and testing](guides/development.md): prerequisites, commands and live-database tests.
-- [Release and auto-update](guides/release-and-updates.md): S3/CloudFront mirror, updater signing keys and release checklist.
-- [Contributing](CONTRIBUTING.md): contribution process and CLA.
+[Website & Downloads](https://easydatabase.app) · [Releases](https://github.com/hieuvu0611/EasyDatabase/releases) · [Getting Started](guides/getting-started.md) · [Security & Privacy](guides/security-and-privacy.md) · [Contributing](CONTRIBUTING.md)
+
+![EasyDatabase ER Diagram & AI Workspace](https://easydatabase.app/shots/er-ai.png)
+
+## Features
+
+- **Multi-engine connections:** PostgreSQL, MySQL, MongoDB, and Redis with SSH tunneling, TLS/SSL verification, read-only connection mode, and OS keychain secret storage. *(Redis TLS `rediss://` is not supported yet.)*
+- **Fast Data Grid & Safe Editing:** Browse large tables and collections with virtualized scrolling, inspect/edit nested cells, stage edits safely, and review generated statements before applying changes.
+- **SQL Console & MongoDB Filters:** CodeMirror 6 SQL editor with schema-aware autocompletion and formatting for PostgreSQL/MySQL, plus MongoDB JSON and shell-literal query filters (`ObjectId`, `NumberLong`).
+- **Schema Tools & Visual Diff:** Interactive ER diagrams, schema structure inspection, index/FK views, and side-by-side schema/data comparison.
+- **Backups, Checkpoints & Exports:** Local and Amazon S3 streaming backups, restore workflows, safety checkpoints, and CSV/JSON/SQL exports.
+- **Signed In-App Auto-Updates:** Background update checks with cryptographically verified (minisign) in-app updates on macOS, Windows, and Linux `.AppImage`.
+- **Optional AI & Local MCP Server:** Bring your own AI provider or local model, plus a loopback MCP server (`http://127.0.0.1:3456/mcp`) with read-only defaults and granular per-connection permissions.
+
+<details>
+<summary>More screenshots</summary>
+
+![Database Explorer & Data Grid](https://easydatabase.app/shots/explorer.png)
+
+![Schema & Data Compare](https://easydatabase.app/shots/compare.png)
+
+</details>
 
 ## Install
 
-> Prebuilt installers require a published release. If no release is available for your platform yet, use the source-build instructions below.
+Download installers directly from **[easydatabase.app](https://easydatabase.app/#download)** or **[GitHub Releases](https://github.com/hieuvu0611/EasyDatabase/releases)**:
+`.dmg` (macOS Apple Silicon & Intel), `.msi` / `-setup.exe` (Windows x64), `.deb` / `.AppImage` (Linux x64).
 
 ### macOS and Linux (one line)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hieuvu0611/EasyDatabase/main/scripts/install.sh | sh
+curl -fsSL https://easydatabase.app/install | sh
 ```
 
-The script detects your OS and CPU, downloads the matching installer from the latest [GitHub Release](https://github.com/hieuvu0611/EasyDatabase/releases/latest) and installs it:
+The installer detects your OS and CPU architecture, downloads the matching package, and installs it:
 
 | System | Installed as |
 |--------|--------------|
 | macOS (Apple Silicon / Intel) | `/Applications/EasyDatabase.app` |
-| Debian / Ubuntu (x86_64) | `.deb` package via `apt-get` (asks for `sudo`) |
-| Other Linux (x86_64) | `~/.local/bin/easydatabase.AppImage` |
+| Debian / Ubuntu (`x86_64`) | `.deb` package via `apt-get` (asks for `sudo`) |
+| Other Linux (`x86_64`) | `~/.local/bin/easydatabase.AppImage` |
 
-Pin a version with `curl -fsSL https://raw.githubusercontent.com/hieuvu0611/EasyDatabase/main/scripts/install.sh | EASYDATABASE_VERSION=v0.1.0 sh`. You can read the script first by opening the link in a browser.
-
-On macOS, set `EASYDATABASE_MAC_INSTALL_DIR` to an existing writable directory to install outside `/Applications`. The installer stages the replacement and restores the previous app if the final move fails.
+- Pin a specific version using the GitHub script:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/hieuvu0611/EasyDatabase/main/scripts/install.sh | EASYDATABASE_VERSION=v0.1.0 sh
+  ```
+- On macOS, set `EASYDATABASE_MAC_INSTALL_DIR` to an existing writable directory to install outside `/Applications`. The installer stages the replacement and restores the previous app if the final move fails.
 
 ### Windows (PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/hieuvu0611/EasyDatabase/main/scripts/install.ps1 | iex
+irm https://easydatabase.app/install.ps1 | iex
 ```
 
-This downloads and installs the latest `.msi` ([`scripts/install.ps1`](scripts/install.ps1)). You can also download the `.msi` yourself from the [Releases page](https://github.com/hieuvu0611/EasyDatabase/releases/latest).
+This downloads and installs the latest x64 `.msi` ([`scripts/install.ps1`](scripts/install.ps1)). You can also download `.msi` or `-setup.exe` directly from **[easydatabase.app](https://easydatabase.app/#download)** or [Releases](https://github.com/hieuvu0611/EasyDatabase/releases).
 
-### Manual download
+### First launch & signing notes
 
-Pick the file for your system from the [Releases page](https://github.com/hieuvu0611/EasyDatabase/releases/latest): `.dmg` (macOS), `.msi` (Windows), `.deb` or `.AppImage` (Linux).
+- **OS code signing:** Release installers are **not OS code-signed or notarized** yet (no Apple Developer ID or Microsoft Authenticode certificate). Browser downloads may show a security prompt on first launch:
+  - **macOS (Gatekeeper):** Right-click `EasyDatabase.app` → **Open** (or open **System Settings → Privacy & Security → Open Anyway**). Note: the `curl` installer above downloads without setting the browser quarantine attribute.
+  - **Windows (SmartScreen):** Click **More info → Run anyway** when opening a downloaded installer for the first time. Windows SmartScreen behavior for the scripted `.msi` install has not been verified.
+- **Scripted installers:** The one-line install scripts do not verify checksums or signatures before installing; download only from sources you trust.
+- **In-app auto-updates:** Updates fetched inside EasyDatabase **are cryptographically signed and verified** using the embedded minisign public key before installation (on macOS, Windows, and Linux `.AppImage`; `.deb` users upgrade by installing the newer `.deb`).
 
-### Unsigned builds
+## Documentation
 
-Release builds are **not code-signed or notarized** yet. Downloads through a browser may trigger macOS Gatekeeper or Windows SmartScreen warnings. The scripted installers do not verify checksums or signatures; the macOS script downloads with curl without setting quarantine, so Gatekeeper will not assess the app on first launch. Windows SmartScreen behavior for the scripted install has not been verified. Verify the source and your organization's software policy before running an unsigned build.
+- [Getting Started](guides/getting-started.md) — connections, querying, MongoDB syntax, and known limitations.
+- [Security & Privacy](guides/security-and-privacy.md) — keychain storage, local MCP trust boundaries, AI context controls, and known advisories.
+- [Development & Testing](guides/development.md) — local setup, test suites, and live-database tests.
+- [Release & Auto-Update Guide](guides/release-and-updates.md) — S3/CloudFront mirror, minisign keys, and maintainer release checklist.
+- [Contributing](CONTRIBUTING.md) — contribution workflow and Contributor License Agreement (CLA).
 
 ## Build from source
 
-Requirements: [Bun](https://bun.sh), [Node.js](https://nodejs.org/) 24, [Rust](https://rustup.rs) (stable) and the [Tauri 2 system prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS. On Debian/Ubuntu, install the system packages required by Tauri and this project:
+Requirements: [Bun](https://bun.sh), [Node.js](https://nodejs.org/) 24, [Rust](https://rustup.rs) (stable), and the [Tauri 2 system prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
+
+On Debian/Ubuntu, install the required system libraries:
 
 ```bash
 sudo apt-get install -y build-essential curl wget file libwebkit2gtk-4.1-dev \
   libxdo-dev libssl-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
 ```
 
+Clone and run locally:
+
 ```bash
 git clone https://github.com/hieuvu0611/EasyDatabase.git
 cd EasyDatabase
 bun install
 
-bun run tauri dev     # run with hot reload
-bun run tauri build   # production installer, output in src-tauri/target/release/bundle/
+bun run tauri dev     # run desktop app with hot reload
+bun run tauri build   # build production installer in src-tauri/target/release/bundle/
 ```
 
-Other useful commands:
+Other development commands:
 
 ```bash
 bun run dev           # frontend only (Vite, port 1420)
 bun run typecheck     # tsc --noEmit
 bun run lint          # eslint
-bun run test:run      # frontend tests
+bun run test:run      # frontend unit tests
 cd src-tauri && cargo test
 ```
 
-## Publishing a release (maintainers)
+> Maintainers cutting a release: see [guides/release-and-updates.md](guides/release-and-updates.md).
 
-```bash
-git tag v0.1.0 && git push origin v0.1.0
-```
+## Contributing & License
 
-The [Release workflow](.github/workflows/release.yml) is configured to build macOS (Apple Silicon and Intel), Windows and Linux installers and attach them to a draft GitHub Release. Verify the workflow and installers on each platform before publishing the draft. Pushing a matching tag triggers the build; do not push one until the release is approved.
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for process details and the CLA.
 
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions require agreeing to the CLA described there.
-
-## License
-
-[GNU AGPL-3.0](LICENSE).
+Licensed under the [GNU AGPL-3.0](LICENSE).

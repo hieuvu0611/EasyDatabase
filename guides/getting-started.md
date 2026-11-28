@@ -2,7 +2,7 @@
 
 ## 1. Install or build
 
-Download the appropriate installer from [Releases](https://github.com/hieuvu0611/EasyDatabase/releases) when a release is available and you have access to the repository. For an unreleased build, follow [Build from source](../README.md#build-from-source). The app is a desktop application; the frontend-only development server does not provide database access on its own.
+Download the appropriate installer from [easydatabase.app](https://easydatabase.app/#download) or [GitHub Releases](https://github.com/hieuvu0611/EasyDatabase/releases). For an unreleased build, follow [Build from source](../README.md#build-from-source). The app is a desktop application; the frontend-only development server does not provide database access on its own.
 
 Current automated release targets are macOS on Apple Silicon and Intel, Windows x64, and Linux x64. Release builds are unsigned. See [Security and privacy](security-and-privacy.md) before using an installer or connecting to sensitive data.
 
@@ -34,5 +34,5 @@ The local MCP endpoint is normally `http://127.0.0.1:3456/mcp` while the applica
 
 - Engine-specific features differ; Redis TLS is not currently supported.
 - SQL transfer rejects some structures containing nested PostgreSQL `money` values when it cannot preserve them safely, including arrays of composites containing `money`.
-- Release installers are not yet signed or notarized. Availability depends on a published release and repository access.
+- Release installers are not yet OS code-signed or notarized (in-app auto-updates are verified with a minisign signature).
 - Report connection errors and the steps needed to reproduce them without posting credentials, connection strings with passwords, query results or private database schemas.
