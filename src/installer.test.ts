@@ -208,6 +208,7 @@ describe("Unix installer", () => {
       expect(result.status).not.toBe(0);
       expect(existsSync(curlMarker)).toBe(false);
       expect(result.stderr).toContain("EASYDATABASE_MAC_INSTALL_DIR");
+      expect(result.stderr).toContain("export EASYDATABASE_MAC_INSTALL_DIR");
       expect(result.stderr).toContain("mkdir -p");
     }
   );

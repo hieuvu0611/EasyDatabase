@@ -28,7 +28,7 @@ case "$OS" in
   Darwin)
     INSTALL_DIR="${EASYDATABASE_MAC_INSTALL_DIR:-/Applications}"
     [ -d "$INSTALL_DIR" ] || fail "macOS installation directory does not exist: $INSTALL_DIR (create it first, e.g. mkdir -p \"\$HOME/Applications\")"
-    [ -w "$INSTALL_DIR" ] || fail "macOS installation directory is not writable: $INSTALL_DIR (run: mkdir -p \"\$HOME/Applications\" && EASYDATABASE_MAC_INSTALL_DIR=\"\$HOME/Applications\")"
+    [ -w "$INSTALL_DIR" ] || fail "macOS installation directory is not writable: $INSTALL_DIR (run: mkdir -p \"\$HOME/Applications\" && export EASYDATABASE_MAC_INSTALL_DIR=\"\$HOME/Applications\" before retrying)"
     case "$ARCH" in
       arm64) PATTERN='aarch64\.dmg$' ;;
       x86_64) PATTERN='x64\.dmg$' ;;
