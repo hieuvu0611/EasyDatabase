@@ -162,7 +162,11 @@ export function CreateGroupModal({ savedConnections, onClose, onCreate }: Create
                 key={conn.id}
                 role="listitem"
                 selected={selectedIds.has(conn.id)}
-                leading={<Checkbox aria-label={conn.name} checked={selectedIds.has(conn.id)} onChange={() => toggleConn(conn.id)} />}
+                leading={
+                  <span onClick={(e) => e.stopPropagation()}>
+                    <Checkbox aria-label={conn.name} checked={selectedIds.has(conn.id)} onChange={() => toggleConn(conn.id)} />
+                  </span>
+                }
                 label={conn.name}
                 badges={<EngineBadge engine={toDsEngine(conn.db_type)} hideLabel />}
                 meta={conn.group}

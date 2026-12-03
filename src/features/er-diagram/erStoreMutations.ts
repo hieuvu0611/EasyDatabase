@@ -73,6 +73,7 @@ export function createErMutationActions(
     set({
       aiArranging: true,
       aiPanelOpen: true,
+      selectedTableId: null,
       error: null,
       aiError: null,
       aiNotice: null,
@@ -301,6 +302,7 @@ export function createErMutationActions(
       currentSchema: updatedSchema,
       nodes: [...state.nodes, newNode],
       selectedTableId: name,
+      aiPanelOpen: false,
     }));
     get().saveLayout();
   },

@@ -14,7 +14,7 @@ import { QueryTabsBar, type QueryTab } from "./QueryTabsBar";
 import { nextQueryTitle } from "./queryTabTitle";
 import { useTabHandlers } from "./useTabHandlers";
 import { useConnectionStore } from "../connection/connectionStore";
-import { useThemeStore } from "../../stores/themeStore";
+import { useResolvedTheme } from "../../shared/ui/useTheme";
 import { useViewStore } from "../../stores/viewStore";
 import { useWorkspaceStore, type ConsoleRunReceipt } from "../../stores/workspaceStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -48,6 +48,8 @@ export type { DocStatement } from "./editorSupport";
 const DEFAULT_RESULTS_HEIGHT = 280;
 const MIN_RESULTS_HEIGHT = 120;
 const MAX_RESULTS_HEIGHT = 640;
+const MIN_EDITOR_HEIGHT = 120;
+const SPLITTER_HEIGHT = 6;
 
 export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: string; objectId?: string }) {
   const { t } = useTranslation();
@@ -70,8 +72,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
     pendingQuery: "",
     pendingRunAll: undefined,
   });
-  const pref = useThemeStore((s) => s.pref);
-  const isDark = pref === "dark" || (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const isDark = useResolvedTheme() === "dark";
   const pushHistory = useViewStore((s) => s.pushHistory);
   const settings = useSettingsStore((s) => s.settings);
   const editorFontSize = editorFontPx(settings.editor_font_size, settings.ui_zoom);
@@ -335,7 +336,27 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   const [resultsHeight, setResultsHeight] = useState(DEFAULT_RESULTS_HEIGHT);
   const [bottomTab, setBottomTab] = useState<BottomTab>("results");
 
+  const splitHostRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startY: number; startH: number } | null>(null);
+
+  const clampResultsHeight = useCallback((wanted: number) => {
+    const hostH = splitHostRef.current?.clientHeight ?? 0;
+    const maxAllowed =
+      hostH > 0
+        ? Math.max(MIN_RESULTS_HEIGHT, Math.min(MAX_RESULTS_HEIGHT, hostH - MIN_EDITOR_HEIGHT - SPLITTER_HEIGHT))
+        : MAX_RESULTS_HEIGHT;
+    return Math.min(maxAllowed, Math.max(MIN_RESULTS_HEIGHT, wanted));
+  }, []);
+
+  useEffect(() => {
+    const el = splitHostRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      setResultsHeight((prev) => clampResultsHeight(prev));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [clampResultsHeight]);
 
   const onDragStart = useCallback((e: PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -345,9 +366,8 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
   const onDragMove = useCallback((e: PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
     const delta = dragRef.current.startY - e.clientY;
-    const next = Math.min(MAX_RESULTS_HEIGHT, Math.max(MIN_RESULTS_HEIGHT, dragRef.current.startH + delta));
-    setResultsHeight(next);
-  }, []);
+    setResultsHeight(clampResultsHeight(dragRef.current.startH + delta));
+  }, [clampResultsHeight]);
 
   const onDragEnd = useCallback(() => { dragRef.current = null; }, []);
 
@@ -394,7 +414,8 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
 
     // Safety Safeguards DML Check
     const conn = savedConnections.find((c) => c.id === connId);
-    const isProd = conn?.advanced?.environment_tag === "production";
+    const envTag = String(conn?.advanced?.environment_tag ?? "");
+    const isProd = envTag === "production" || envTag === "prod";
     const warnNoWhere = settings.query.danger_warning_no_where;
 
     if (!skipSafetyCheck && !readOnly && !isRedisConnection && warnNoWhere && !bypassSafety) {
@@ -638,7 +659,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
       />
 
       {/* Editor over results (vertical split); the snippets/history Drawer overlays the right edge. */}
-      <div className="ed-drawer-host flex-1 min-h-0 flex flex-col">
+      <div ref={splitHostRef} className="ed-drawer-host flex-1 min-h-0 flex flex-col">
         <div className="flex-1 min-h-0 overflow-hidden" style={{ fontSize: `${editorFontSize}px`, fontFamily: editorFontFamily || undefined }}>
           <CodeMirror
             onCreateEditor={(view) => {
@@ -663,10 +684,11 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
           onPointerDown={onDragStart}
           onPointerMove={onDragMove}
           onPointerUp={onDragEnd}
+          onPointerCancel={onDragEnd}
           className="h-1.5 shrink-0 cursor-row-resize bg-[var(--separator)] hover:bg-[var(--accent)] transition-colors"
         />
 
-        <div style={{ height: resultsHeight }} className="flex flex-col shrink-0 overflow-hidden">
+        <div style={{ height: resultsHeight, maxHeight: "calc(100% - 126px)" }} className="flex flex-col shrink-0 overflow-hidden">
           <ConsoleResults
             result={result}
             error={error}
@@ -709,6 +731,7 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
           isOpen={safetyCheck.isOpen}
           isProd={safetyCheck.isProd}
           actionType={safetyCheck.actionType}
+          targetName={currentConnection?.name}
           onConfirm={handleConfirmSafety}
           onCancel={handleCancelSafety}
         />

@@ -254,17 +254,18 @@ describe("ErDiagramWorkspace UI & Features", () => {
     });
 
     const rootEl = container.firstElementChild as HTMLElement;
-    expect(rootEl.className).not.toContain("fixed inset-0");
+    expect(rootEl.dataset.fullscreen).toBeUndefined();
 
     // Press 'f' key to enter Fullscreen mode
     fireEvent.keyDown(window, { key: "f" });
-    expect(rootEl.className).toContain("fixed inset-0");
+    expect(rootEl.dataset.fullscreen).toBe("true");
+    expect(rootEl.className).toContain("ed-fullscreen");
     expect(rootEl.className).toContain("w-screen");
     expect(rootEl.className).toContain("h-screen");
 
     // Press 'Escape' to exit Fullscreen mode
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(rootEl.className).not.toContain("fixed inset-0");
+    expect(rootEl.dataset.fullscreen).toBeUndefined();
 
     // Open Quick Table Navigator
     fireEvent.click(

@@ -24,18 +24,14 @@ export function BackupDirSetting({ value, onChange }: Props) {
   };
 
   return (
-    <div className="flex items-end gap-2">
-      <div className="min-w-0 flex-1">
-        <PathField
-          label={t("backupDirLabel")}
-          value={value ?? ""}
-          placeholder={t("backupDirNotSet")}
-          hint={t("backupDirHint")}
-          onChange={(next) => onChange(next.trim() ? next : null)}
-          onBrowse={() => void handleBrowse()}
-        />
-      </div>
-      {value && <Button variant="borderless" onClick={() => onChange(null)}>{t("clearBtn")}</Button>}
-    </div>
+    <PathField
+      label={t("backupDirLabel")}
+      value={value ?? ""}
+      placeholder={t("backupDirNotSet")}
+      hint={t("backupDirHint")}
+      onChange={(next) => onChange(next.trim() ? next : null)}
+      onBrowse={() => void handleBrowse()}
+      extraTrailing={value ? <Button size="sm" variant="borderless" onClick={() => onChange(null)}>{t("clearBtn")}</Button> : undefined}
+    />
   );
 }

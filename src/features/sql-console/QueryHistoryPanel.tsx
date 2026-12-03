@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Button, ConfirmDialog, EmptyState, ListRow } from "../../shared/ds";
+import { Button, ConfirmDialog, EmptyState, ListRow, MenuButton, type MenuEntry } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { useViewStore } from "../../stores/viewStore";
 import { useConnectionStore } from "../connection/connectionStore";
@@ -50,22 +50,26 @@ export function QueryHistoryPanel({ search, onReplace, onInsert, onRun }: Props)
         </Button>
       </div>
       <div role="listbox" className="flex flex-col">
-        {filtered.map(({ entry, originalIdx }) => (
-          <ListRow
-            key={originalIdx}
-            label={<span className="ed-t-mono truncate">{firstLine(entry.sql)}</span>}
-            description={connName(entry.connId)}
-            onClick={() => onReplace(entry.sql)}
-            contextMenu={[
-              { label: t("sqlInsertAtCursor"), icon: "plus", onSelect: () => onInsert(entry.sql) },
-              { label: t("sqlReplaceEditor"), icon: "terminal", onSelect: () => onReplace(entry.sql) },
-              { label: t("sqlRunSnippet"), icon: "play", onSelect: () => onRun(entry.sql) },
-              { label: t("sqlCopySql"), icon: "copy", onSelect: () => copy(entry.sql) },
-              { separator: true },
-              { label: t("confirmDeleteBtn"), icon: "trash", danger: true, onSelect: () => deleteFromHistory(originalIdx) },
-            ]}
-          />
-        ))}
+        {filtered.map(({ entry, originalIdx }) => {
+          const rowMenu: MenuEntry[] = [
+            { label: t("sqlInsertAtCursor"), icon: "plus", onSelect: () => onInsert(entry.sql) },
+            { label: t("sqlReplaceEditor"), icon: "terminal", onSelect: () => onReplace(entry.sql) },
+            { label: t("sqlRunSnippet"), icon: "play", onSelect: () => onRun(entry.sql) },
+            { label: t("sqlCopySql"), icon: "copy", onSelect: () => copy(entry.sql) },
+            { separator: true },
+            { label: t("confirmDeleteBtn"), icon: "trash", danger: true, onSelect: () => deleteFromHistory(originalIdx) },
+          ];
+          return (
+            <ListRow
+              key={originalIdx}
+              label={<span className="ed-t-mono truncate">{firstLine(entry.sql)}</span>}
+              description={connName(entry.connId)}
+              onClick={() => onReplace(entry.sql)}
+              actions={<MenuButton icon="more-h" label={t("dsActions")} items={rowMenu} />}
+              contextMenu={rowMenu}
+            />
+          );
+        })}
       </div>
       <ConfirmDialog
         open={confirmClear}

@@ -112,6 +112,7 @@ function ErDiagramWorkspaceInner({
   const setFocusDepth = useErStore((s) => s.setFocusDepth);
   const clearRelationFilter = useErStore((s) => s.clearRelationFilter);
 
+  const [canvasWidth, setCanvasWidth] = useState(1200);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const miniMapCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -200,6 +201,18 @@ function ErDiagramWorkspaceInner({
       applyNodesLayerTransform(viewportRef.current, false);
     }, 120);
   }, [applyNodesLayerTransform]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      if (el.clientWidth > 0) setCanvasWidth(el.clientWidth);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(
     () => () => {
@@ -460,14 +473,14 @@ function ErDiagramWorkspaceInner({
 
   return (
     <div
+      data-fullscreen={isFullscreen ? "true" : undefined}
       className={
         isFullscreen
-          ? "fixed inset-0 w-screen h-screen flex flex-col overflow-hidden select-none"
+          ? "ed-fullscreen w-screen h-screen flex flex-col overflow-hidden select-none"
           : "flex-1 flex flex-col overflow-hidden relative select-none"
       }
       style={{
         background: "var(--canvas)",
-        ...(isFullscreen ? { zIndex: "var(--z-navigation)" } : null),
       }}
     >
       {!isToolbarCollapsed && (
@@ -499,7 +512,7 @@ function ErDiagramWorkspaceInner({
         </div>
       )}
 
-      <div className="flex-1 min-h-0 flex">
+      <div className="ed-drawer-host flex-1 min-h-0 flex">
         <SplitView
           startWidth={260}
           startCollapsed={!quickJumpOpen}
@@ -534,13 +547,13 @@ function ErDiagramWorkspaceInner({
           <canvas
             aria-hidden="true"
             ref={sceneCanvasRef}
-            className="absolute inset-0 w-full h-full pointer-events-none z-[1]"
+            className="absolute inset-0 w-full h-full pointer-events-none z-0"
           />
 
           {/* Direct-DOM Transform Layer for All Interactive Table Cards */}
           <div
             ref={nodesLayerRef}
-            className="absolute w-0 h-0 pointer-events-none z-[2]"
+            className="absolute w-0 h-0 pointer-events-none z-0"
             style={{
               left: viewportRef.current.x,
               top: viewportRef.current.y,
@@ -572,6 +585,17 @@ function ErDiagramWorkspaceInner({
             </div>
           </div>
 
+                {!loading && nodes.length === 0 && (
+                  <EmptySchemaOverlay onAddTable={handleAddTable} />
+                )}
+
+                {loading && <LoadingOverlay />}
+              </div>
+
+              <div
+                className="pointer-events-none absolute inset-x-3 top-3 flex flex-col items-center gap-2"
+                style={{ zIndex: "var(--z-canvas-overlay)" }}
+              >
                 {isToolbarCollapsed && (
                   <CollapsedToolbarPill
                     isPopoutWindow={isPopoutWindow}
@@ -613,54 +637,60 @@ function ErDiagramWorkspaceInner({
                   />
                 )}
 
-                {nodes.length > 0 && (
-                  <ZoomDock
-                    isFullscreen={isFullscreen}
-                    isPopoutWindow={isPopoutWindow}
-                    hasExpandedTables={expandedTables.length > 0}
-                    onZoomStep={handleZoomStep}
-                    onFitView={handleFitView}
-                    onToggleExpandAll={() =>
-                      expandedTables.length > 0
-                        ? collapseAllTables()
-                        : expandAllTables()
-                    }
-                    onOpenPopout={handleOpenPopout}
-                    onToggleFullscreen={handleToggleFullscreen}
+                {aiNotice && !aiPanelOpen && !selectedTableId && (
+                  <AiNoticeBar
+                    message={aiNoticeMessage}
+                    onOpen={() => setAiPanelOpen(true)}
+                    onDismiss={clearAiNotice}
                   />
                 )}
-
-                {nodes.length > 0 && (
-                  <MiniMapPanel
-                    isVisible={isMiniMapVisible}
-                    canvasRef={miniMapCanvasRef}
-                    onPointerDownCanvas={handleMiniMapPointerDown}
-                    onSetVisible={setIsMiniMapVisible}
-                  />
-                )}
-
-                {!loading && nodes.length === 0 && (
-                  <EmptySchemaOverlay onAddTable={handleAddTable} />
-                )}
-
-                {loading && <LoadingOverlay />}
               </div>
 
-              {aiNotice && !aiPanelOpen && (
-                <AiNoticeBar
-                  message={aiNoticeMessage}
-                  onOpen={() => setAiPanelOpen(true)}
-                  onDismiss={clearAiNotice}
-                />
-              )}
+              <div
+                className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-col gap-2"
+                style={{ zIndex: "var(--z-canvas-overlay)" }}
+              >
+                {selectedEdge && (
+                  <div className="self-center max-w-full">
+                    <SelectedEdgeBar
+                      edge={selectedEdge}
+                      onDelete={() => deleteEdgeConnection(selectedEdge.id)}
+                      onClose={() => setSelectedEdgeId(null)}
+                    />
+                  </div>
+                )}
 
-              {selectedEdge && (
-                <SelectedEdgeBar
-                  edge={selectedEdge}
-                  onDelete={() => deleteEdgeConnection(selectedEdge.id)}
-                  onClose={() => setSelectedEdgeId(null)}
-                />
-              )}
+                {nodes.length > 0 && (
+                  <div className="flex items-end justify-between gap-2 w-full">
+                    <ZoomDock
+                      isFullscreen={isFullscreen}
+                      isPopoutWindow={isPopoutWindow}
+                      hasExpandedTables={expandedTables.length > 0}
+                      onZoomStep={handleZoomStep}
+                      onFitView={handleFitView}
+                      onToggleExpandAll={() =>
+                        expandedTables.length > 0
+                          ? collapseAllTables()
+                          : expandAllTables()
+                      }
+                      onOpenPopout={handleOpenPopout}
+                      onToggleFullscreen={handleToggleFullscreen}
+                    />
+                    <MiniMapPanel
+                      isVisible={
+                        isMiniMapVisible &&
+                        canvasWidth >= 560 &&
+                        !selectedTableId &&
+                        !aiPanelOpen &&
+                        !aiArranging
+                      }
+                      canvasRef={miniMapCanvasRef}
+                      onPointerDownCanvas={handleMiniMapPointerDown}
+                      onSetVisible={setIsMiniMapVisible}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             {nodes.length > 0 && (
@@ -677,17 +707,17 @@ function ErDiagramWorkspaceInner({
             )}
           </div>
         </SplitView>
+
+        {/* AI Architect prompt drawer */}
+        <ErAiArchitectPanel
+          onFocusDomainRegion={handleFocusDomainRegion}
+          onFocusTable={handleFocusTable}
+          onFitView={handleFitView}
+        />
+
+        {/* Selected table: column details drawer */}
+        <TableDesignerDrawer />
       </div>
-
-      {/* AI Architect prompt drawer */}
-      <ErAiArchitectPanel
-        onFocusDomainRegion={handleFocusDomainRegion}
-        onFocusTable={handleFocusTable}
-        onFitView={handleFitView}
-      />
-
-      {/* Selected table: column details drawer */}
-      <TableDesignerDrawer />
 
       {showSyncModal && (
         <ForwardEngineeringModal onClose={() => setShowSyncModal(false)} />

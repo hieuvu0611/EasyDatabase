@@ -45,13 +45,10 @@ export function CollapsedToolbarPill({
   return (
     <div
       onPointerDown={stop}
-      className="absolute flex items-center"
+      className="pointer-events-auto flex flex-wrap items-center justify-center"
       style={{
         ...floatingStyle,
-        top: "var(--space-3)",
-        left: "50%",
-        transform: "translateX(-50%)",
-        zIndex: "var(--z-canvas-overlay)",
+        maxWidth: "100%",
         gap: "var(--space-1)",
         padding: "var(--space-1)",
       }}
@@ -102,14 +99,10 @@ export function OverviewBanner({
     <div
       data-testid="er-overview-prompt"
       onPointerDown={stop}
-      className="absolute flex flex-wrap items-center justify-center"
+      className="pointer-events-auto flex flex-wrap items-center justify-center"
       style={{
         ...floatingStyle,
-        top: "var(--space-3)",
-        left: "50%",
-        transform: "translateX(-50%)",
-        maxWidth: "92%",
-        zIndex: "var(--z-canvas-overlay)",
+        maxWidth: "100%",
         gap: "var(--space-2)",
         padding: "var(--space-2) var(--space-3)",
       }}
@@ -202,14 +195,10 @@ export function RelationFocusBanner({
     <div
       data-testid="er-relation-focus-banner"
       onPointerDown={stop}
-      className="absolute flex flex-wrap items-center justify-center"
+      className="pointer-events-auto flex flex-wrap items-center justify-center"
       style={{
         ...floatingStyle,
-        top: "var(--space-3)",
-        left: "50%",
-        transform: "translateX(-50%)",
-        maxWidth: "92%",
-        zIndex: "var(--z-canvas-overlay)",
+        maxWidth: "100%",
         gap: "var(--space-2)",
         padding: "var(--space-2) var(--space-3)",
       }}
@@ -286,12 +275,9 @@ export function ZoomDock({
       onPointerDown={stop}
       role="group"
       aria-label={t("erFitViewTooltip")}
-      className="absolute flex items-center"
+      className="pointer-events-auto flex items-center"
       style={{
         ...floatingStyle,
-        bottom: "var(--space-4)",
-        left: "var(--space-4)",
-        zIndex: "var(--z-canvas-overlay)",
         padding: "var(--space-1)",
         gap: "var(--space-1)",
       }}
@@ -338,11 +324,8 @@ export function MiniMapPanel({
   return (
     <div
       onPointerDown={stop}
-      className="absolute flex flex-col items-end"
+      className="pointer-events-auto flex flex-col items-end shrink-0"
       style={{
-        bottom: "var(--space-4)",
-        right: "var(--space-4)",
-        zIndex: "var(--z-canvas-overlay)",
         gap: "var(--space-1)",
       }}
     >
@@ -433,12 +416,10 @@ export function AiNoticeBar({ message, onOpen, onDismiss }: AiNoticeProps) {
   const { t } = useTranslation();
   return (
     <div
-      className="absolute flex items-center"
+      onPointerDown={stop}
+      className="pointer-events-auto flex items-center max-w-full"
       style={{
         ...floatingStyle,
-        top: "var(--space-3)",
-        right: "var(--space-3)",
-        zIndex: "var(--z-canvas-overlay)",
         gap: "var(--space-1)",
         padding: "var(--space-1) var(--space-2)",
       }}
@@ -468,13 +449,10 @@ export function SelectedEdgeBar({ edge, onDelete, onClose }: SelectedEdgeBarProp
     (edge.data?.label as string) || `${edge.source} → ${edge.target}`;
   return (
     <div
-      className="absolute flex items-center"
+      onPointerDown={stop}
+      className="pointer-events-auto flex flex-wrap items-center max-w-full"
       style={{
         ...floatingStyle,
-        bottom: "var(--space-4)",
-        left: "50%",
-        transform: "translateX(-50%)",
-        zIndex: "var(--z-canvas-overlay)",
         gap: "var(--space-3)",
         padding: "var(--space-2) var(--space-3)",
       }}

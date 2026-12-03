@@ -29,6 +29,8 @@ export interface BackupJob extends JobExtra {
 interface BackupState {
   jobs: BackupJob[];
   pendingEvents: Record<string, Partial<BackupJob>>;
+  jobsDrawerOpen: boolean;
+  setJobsDrawerOpen: (open: boolean) => void;
   addJob: (job: BackupJob) => void;
   updateJob: (
     id: string,
@@ -61,6 +63,8 @@ export function capFinishedJobs(jobs: BackupJob[], max: number = MAX_FINISHED_JO
 export const useBackupStore = create<BackupState>((set) => ({
   jobs: [],
   pendingEvents: {},
+  jobsDrawerOpen: false,
+  setJobsDrawerOpen: (jobsDrawerOpen) => set({ jobsDrawerOpen }),
   addJob: (job) => set((state) => {
     const { [job.id]: pending, ...remaining } = state.pendingEvents;
     return {

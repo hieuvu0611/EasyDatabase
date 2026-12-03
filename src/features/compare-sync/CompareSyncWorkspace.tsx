@@ -20,6 +20,7 @@ import {
   Select,
   SplitView,
   Tabs,
+  type Env,
 } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { SchemaDiffTree } from "./SchemaDiffTree";
@@ -104,11 +105,14 @@ export function CompareSyncWorkspace({
 
   const sourceMeta = supportedConnections.find((c) => c.id === sourceId);
   const targetMeta = supportedConnections.find((c) => c.id === targetId);
+  const sourceConfig = savedConnections.find((c) => c.id === sourceId);
   const targetConfig = savedConnections.find((c) => c.id === targetId);
 
-  const isTargetProduction =
-    targetConfig?.advanced?.environment_tag === "production";
-  const targetEnv = targetConfig?.advanced?.environment_tag || "development";
+  const rawSourceEnv = String(sourceConfig?.advanced?.environment_tag ?? "development");
+  const sourceEnv = (rawSourceEnv === "prod" ? "production" : rawSourceEnv === "dev" ? "development" : rawSourceEnv) as Env;
+  const rawTargetEnv = String(targetConfig?.advanced?.environment_tag ?? "development");
+  const targetEnv = (rawTargetEnv === "prod" ? "production" : rawTargetEnv === "dev" ? "development" : rawTargetEnv) as Env;
+  const isTargetProduction = targetEnv === "production";
 
   const refreshDdlScript = async (
     diff: SchemaDiffResult,
@@ -377,32 +381,45 @@ export function CompareSyncWorkspace({
           borderBottom: "1px solid var(--separator)",
         }}
       >
-        <div style={{ flex: "1 1 220px", minWidth: 0 }}>
-          <FormField label={t("csSourceDbLabel")}>
-            <Select
-              value={sourceId}
-              onChange={(e) => setSourceId(e.target.value)}
-              options={connectionOptions}
-              placeholder={t("csSelectSourceOption")}
-            />
-          </FormField>
+        <div className="flex items-end gap-2" style={{ flex: "1 1 220px", minWidth: 0 }}>
+          <div className="flex-1 min-w-0">
+            <FormField label={t("csSourceDbLabel")}>
+              <Select
+                value={sourceId}
+                onChange={(e) => setSourceId(e.target.value)}
+                options={connectionOptions}
+                placeholder={t("csSelectSourceOption")}
+              />
+            </FormField>
+          </div>
+          {sourceMeta ? (
+            <div className="min-h-[var(--control-md)] flex items-center shrink-0">
+              <EnvironmentBadge env={sourceEnv} />
+            </div>
+          ) : null}
         </div>
         <IconButton
           icon="arrow-lr"
           label={t("csSwapTooltip")}
           onClick={handleSwap}
         />
-        <div style={{ flex: "1 1 220px", minWidth: 0 }}>
-          <FormField label={t("csTargetDbLabel")}>
-            <Select
-              value={targetId}
-              onChange={(e) => setTargetId(e.target.value)}
-              options={connectionOptions}
-              placeholder={t("csSelectTargetOption")}
-            />
-          </FormField>
+        <div className="flex items-end gap-2" style={{ flex: "1 1 220px", minWidth: 0 }}>
+          <div className="flex-1 min-w-0">
+            <FormField label={t("csTargetDbLabel")}>
+              <Select
+                value={targetId}
+                onChange={(e) => setTargetId(e.target.value)}
+                options={connectionOptions}
+                placeholder={t("csSelectTargetOption")}
+              />
+            </FormField>
+          </div>
+          {targetMeta ? (
+            <div className="min-h-[var(--control-md)] flex items-center shrink-0">
+              <EnvironmentBadge env={targetEnv} />
+            </div>
+          ) : null}
         </div>
-        {targetMeta ? <EnvironmentBadge env={targetEnv} /> : null}
         <Button
           variant={schemaDiff ? "secondary" : "primary"}
           icon="refresh"
@@ -426,11 +443,13 @@ export function CompareSyncWorkspace({
       {/* 2. Review: change list | Schema/Data */}
       <div className="flex-1 flex overflow-hidden">
         {schemaDiff === null && !loading ? (
-          <EmptyState
-            icon="git-fork"
-            title={t("csNoSyncScriptTitle")}
-            description={t("csNoSyncScriptDesc")}
-          />
+          <div className="flex-1 flex items-center justify-center">
+            <EmptyState
+              icon="git-fork"
+              title={t("csNoSyncScriptTitle")}
+              description={t("csNoSyncScriptDesc")}
+            />
+          </div>
         ) : (
           <SplitView
             startWidth={300}

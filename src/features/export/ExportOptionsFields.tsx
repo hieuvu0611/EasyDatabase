@@ -58,6 +58,7 @@ export function ExportOptionsFields({ options, onChange, supportsSql }: Props) {
           <Button
             size="sm"
             variant="borderless"
+            className="self-start"
             iconEnd={isAdvancedOpen ? "chevron-down" : "chevron-right"}
             aria-expanded={isAdvancedOpen}
             onClick={() => setIsAdvancedOpen((v) => !v)}

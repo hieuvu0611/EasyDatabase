@@ -49,7 +49,7 @@ export function TablePicker({ tables, selected, onChange }: Props) {
         <Button size="sm" variant="borderless" onClick={selectVisible}>{t("exportSelectAll")}</Button>
         <Button size="sm" variant="borderless" onClick={clearVisible}>{t("exportSelectNone")}</Button>
       </div>
-      <div className="min-h-[160px] flex-1 overflow-y-auto rounded-[var(--radius-surface-compact)] border border-[var(--separator)]">
+      <div className="max-h-[280px] min-h-[160px] flex-1 overflow-y-auto rounded-[var(--radius-surface-compact)] border border-[var(--separator)]">
         {visible.length === 0 ? (
           <p className="ed-t-body m-0 p-3 text-[var(--text-tertiary)]">{t("exportNoTables")}</p>
         ) : (
@@ -58,7 +58,11 @@ export function TablePicker({ tables, selected, onChange }: Props) {
               key={name}
               density="compact"
               label={<span className="font-mono" title={name}>{name}</span>}
-              leading={<Checkbox checked={selected.has(name)} readOnly tabIndex={-1} aria-label={name} />}
+              leading={
+                <span onClick={(e) => e.stopPropagation()}>
+                  <Checkbox checked={selected.has(name)} onChange={() => toggle(name)} aria-label={name} />
+                </span>
+              }
               selected={selected.has(name)}
               onClick={() => toggle(name)}
             />

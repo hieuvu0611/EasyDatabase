@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, Badge, Button, FormField, Input, Modal, SectionLabel, Textarea } from "../../shared/ds";
+import { Alert, Badge, Button, CodeBlock, FormField, Input, Modal, SectionLabel } from "../../shared/ds";
 import { getRefactorPreview, executeRefactor, type DependencyInfo } from "./schemaApi";
 import { useToast } from "../../shared/ui/Toast";
 import { useTranslation } from "../../hooks/useTranslation";
@@ -92,7 +92,7 @@ export function RefactorModal({
             icon="play"
             loading={executing}
             disabled={!previewLoaded || !ddl.trim()}
-            disabledReason={!previewLoaded ? t("previewBtn") : undefined}
+            disabledReason={!previewLoaded ? t("refactorNeedPreview") : !ddl.trim() ? t("refactorNoDdl") : undefined}
             onClick={handleExecute}
           >
             {t("executeRefactoringBtn")}
@@ -150,8 +150,7 @@ export function RefactorModal({
               )}
             </section>
             <section className="flex flex-col gap-2">
-              <SectionLabel>{t("refactoringSqlScriptLabel")}</SectionLabel>
-              <Textarea mono rows={8} value={ddl} readOnly aria-label={t("refactoringSqlScriptLabel")} />
+              <CodeBlock code={ddl} language="sql" title={t("refactoringSqlScriptLabel")} lineNumbers maxHeight={240} />
             </section>
           </>
         )}

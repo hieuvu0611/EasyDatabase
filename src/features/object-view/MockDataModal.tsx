@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Alert, Button, ConfirmDialog, EnvironmentBadge, Input, Modal, Select, Skeleton, Switch, Toolbar, type Env } from "../../shared/ds";
+import { Alert, Button, ConfirmDialog, EnvironmentBadge, Input, Modal, Select, Skeleton, Switch, type Env } from "../../shared/ds";
 import { describeTable, listForeignKeys, generateMockData } from "./objectApi";
 import { useToast } from "../../shared/ui/Toast";
 import type { ColumnInfo, ForeignKeyInfo } from "../../shared/types";
@@ -239,7 +239,11 @@ export function MockDataModal({ connId, table, database, onClose, onSuccess }: P
             </div>
           ) : (
             <>
-              <Toolbar label={t("mockDataModalTitle")}>
+              <div
+                role="toolbar"
+                aria-label={t("mockDataModalTitle")}
+                className="flex flex-wrap items-center gap-3 rounded-[var(--radius-surface-compact)] border border-[var(--separator)] bg-[var(--surface-secondary)] px-3 py-2"
+              >
                 <span className="ed-t-body">{t("mockDataCountLabel")}</span>
                 <Input
                   size="sm"
@@ -264,7 +268,7 @@ export function MockDataModal({ connId, table, database, onClose, onSuccess }: P
                   ]}
                 />
                 <Switch checked={populateParents} onChange={setPopulateParents} label={t("mockDataPopulateParentsLabel")} />
-              </Toolbar>
+              </div>
               <MockColumnsTable columns={columns} onChange={handleColumnChange} />
             </>
           )}

@@ -36,7 +36,9 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
   const chooseMongoTarget = engine === "mongodb" && !dbName;
   const [mongoTarget, setMongoTarget] = useState(connection?.database ?? "");
   const target = chooseMongoTarget ? mongoTarget.trim() : dbName;
-  const isProduction = connection?.advanced?.environment_tag === "production";
+  const envTag = String(connection?.advanced?.environment_tag ?? "");
+  const isProduction = envTag === "production" || envTag === "prod";
+  const confirmTarget = target || connection?.name || connection?.database || t("restoreTitleConn");
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const { toast } = useToast();
   const addJob = useBackupStore((s) => s.addJob);
@@ -134,7 +136,7 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
         footer={
           <>
             <Button onClick={onClose}>{t("cancelButton")}</Button>
-            <Button variant="primary" icon="upload" onClick={() => setIsConfirmOpen(true)} disabled={disabledReason != null} disabledReason={disabledReason}>
+            <Button variant="destructive" icon="upload" onClick={() => setIsConfirmOpen(true)} disabled={disabledReason != null} disabledReason={disabledReason}>
               {t("startRestoreBtn")}
             </Button>
           </>
@@ -177,8 +179,8 @@ export function RestoreModal({ connId, dbName, engine, onClose, onSuccess }: Pro
         confirmLabel={t("startRestoreBtn")}
         confirmIcon="upload"
         variant="destructive-primary"
-        confirmText={isProduction ? target : undefined}
-        impact={[{ label: t("operationTarget"), value: target || t("restoreTitleConn"), tone: "destructive" }]}
+        confirmText={isProduction ? confirmTarget : undefined}
+        impact={[{ label: t("operationTarget"), value: confirmTarget, tone: "destructive" }]}
         alert={{ body: t("restoreWarningDesc") }}
         onConfirm={() => void handleStartRestore()}
         onCancel={() => setIsConfirmOpen(false)}

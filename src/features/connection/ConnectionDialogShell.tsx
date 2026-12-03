@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ConnectionConfig, DbType } from "../../shared/types";
 import { DEFAULT_PORTS } from "../../shared/types";
 import { saveConnection, connectConnection, testConnection } from "./connectionApi";
@@ -66,6 +66,13 @@ export function ConnectionDialogShell({ onClose, initial }: ConnectionDialogShel
   const [test, setTest] = useState<TestState>({ status: "idle" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const statusRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (test.status === "ok" || test.status === "fail" || error) {
+      statusRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    }
+  }, [test.status, error]);
 
   const patch = (f: Partial<ConnectionConfig>) => setForm((p) => ({ ...p, ...f }));
 
@@ -163,19 +170,25 @@ export function ConnectionDialogShell({ onClose, initial }: ConnectionDialogShel
         </>
       }
     >
-      <div className="ed-conn-dialog-body flex gap-5 h-full min-h-0">
-        <div className="ed-conn-engine-col shrink-0" style={{ width: ENGINE_COLUMN_WIDTH }}>
+      <div className="ed-conn-dialog-body flex gap-5 flex-1 min-h-0 overflow-hidden">
+        <div className="ed-conn-engine-col shrink-0 overflow-y-auto" style={{ width: ENGINE_COLUMN_WIDTH }}>
           <EngineList value={form.db_type} onChange={handleEngine} />
         </div>
-        <div className="flex-1 min-w-0 flex flex-col gap-5">
-          <ConnectionSection form={form} patch={patch} />
-          <ServerSection form={form} patch={patch} uriInput={uriInput} onUriChange={handleUriChange} />
-          {uriSsl && <UriSslNotes result={uriSsl} isRedis={form.db_type === "redis"} />}
-          <AuthSection form={form} patch={patch} />
-          <GroupSection form={form} patch={patch} groups={customGroups} />
-          {test.status === "ok" && <Alert tone="success" compact>{t("connTestOk").replace("{ms}", String(test.ms))}</Alert>}
-          {test.status === "fail" && <Alert tone="destructive" title={t("connTestFailed")} details={test.error} />}
-          {error && <Alert tone="destructive" title={t("connSaveFailed")} details={error} />}
+        <div className="flex-1 min-w-0 flex flex-col min-h-0">
+          <div className="flex-1 min-h-0 overflow-y-auto px-0.5 flex flex-col gap-5">
+            <ConnectionSection form={form} patch={patch} />
+            <ServerSection form={form} patch={patch} uriInput={uriInput} onUriChange={handleUriChange} />
+            {uriSsl && <UriSslNotes result={uriSsl} isRedis={form.db_type === "redis"} />}
+            <AuthSection form={form} patch={patch} />
+            <GroupSection form={form} patch={patch} groups={customGroups} />
+          </div>
+          {(test.status === "ok" || test.status === "fail" || error) && (
+            <div ref={statusRef} className="shrink-0 pt-2 flex flex-col gap-2">
+              {test.status === "ok" && <Alert tone="success" compact>{t("connTestOk").replace("{ms}", String(test.ms))}</Alert>}
+              {test.status === "fail" && <Alert tone="destructive" title={t("connTestFailed")} details={test.error} />}
+              {error && <Alert tone="destructive" title={t("connSaveFailed")} details={error} />}
+            </div>
+          )}
         </div>
       </div>
     </Modal>

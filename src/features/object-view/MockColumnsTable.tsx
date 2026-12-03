@@ -1,5 +1,5 @@
 import type { ForeignKeyInfo } from "../../shared/types";
-import { Badge, Checkbox, Input, Select } from "../../shared/ds";
+import { Badge, Checkbox, Input, KeyBadge, Select } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 
 export interface MockColumnState {
@@ -57,10 +57,11 @@ export function MockColumnsTable({ columns, onChange }: Props) {
     const gen = col.generator_type;
     if (gen === "number" || gen === "custom_range") {
       return (
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1">
           <Input
             size="sm"
             type="number"
+            className="flex-1 min-w-0"
             aria-label={t("mockDataMinPlaceholder")}
             placeholder={t("mockDataMinPlaceholder")}
             value={col.min_value ?? ""}
@@ -70,6 +71,7 @@ export function MockColumnsTable({ columns, onChange }: Props) {
           <Input
             size="sm"
             type="number"
+            className="flex-1 min-w-0"
             aria-label={t("mockDataMaxPlaceholder")}
             placeholder={t("mockDataMaxPlaceholder")}
             value={col.max_value ?? ""}
@@ -125,7 +127,7 @@ export function MockColumnsTable({ columns, onChange }: Props) {
     <div className="flex min-h-[180px] flex-1 flex-col overflow-hidden rounded-[var(--radius-surface-compact)] border border-[var(--separator)]">
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="min-w-[640px]">
-          <div className={`${GRID} ed-t-caption sticky top-0 z-[1] bg-[var(--surface-secondary)] py-2 text-[var(--text-secondary)]`}>
+          <div className={`${GRID} ed-t-caption sticky top-0 z-[var(--z-canvas-overlay)] bg-[var(--surface-secondary)] py-2 text-[var(--text-secondary)]`}>
             <div>{t("mockDataColumnHeader")}</div>
             <div>{t("mockDataTypeHeader")}</div>
             <div>{t("mockDataGeneratorHeader")}</div>
@@ -139,8 +141,8 @@ export function MockColumnsTable({ columns, onChange }: Props) {
               <div key={col.name} className={`${GRID} ed-t-body border-t border-[var(--separator)] py-2`}>
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate font-mono" title={col.name}>{col.name}</span>
-                  {col.is_pk && <Badge size="xs" tone="accent">PK</Badge>}
-                  {col.is_fk && <Badge size="xs" tone="warning">FK</Badge>}
+                  {col.is_pk && <KeyBadge kind="PK" />}
+                  {col.is_fk && <KeyBadge kind="FK" />}
                 </div>
                 <div className="truncate text-[var(--text-secondary)]" title={col.data_type}>{col.data_type}</div>
                 <div className="min-w-0">
@@ -158,12 +160,13 @@ export function MockColumnsTable({ columns, onChange }: Props) {
                     />
                   )}
                 </div>
-                <div className="flex justify-center">
+                <div className="flex justify-center min-w-0">
                   <Input
                     size="sm"
                     type="number"
                     min={0}
                     max={100}
+                    className="w-full min-w-0"
                     aria-label={`${t("mockDataNullHeader")}: ${col.name}`}
                     disabled={isLocked || !col.nullable}
                     value={col.null_percentage}

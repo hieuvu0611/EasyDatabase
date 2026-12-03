@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Button, Drawer, EmptyState, JobRow, Tabs } from "../../shared/ds";
 import { useBackupStore, type BackupJob } from "../../stores/backupStore";
@@ -27,7 +27,13 @@ export function BackupJobsModal({ onClose }: Props) {
   const { t } = useTranslation();
   const jobs = useBackupStore((s) => s.jobs);
   const clearHistory = useBackupStore((s) => s.clearHistory);
+  const setJobsDrawerOpen = useBackupStore((s) => s.setJobsDrawerOpen);
   const [tab, setTab] = useState<JobTab>("running");
+
+  useEffect(() => {
+    setJobsDrawerOpen(true);
+    return () => setJobsDrawerOpen(false);
+  }, [setJobsDrawerOpen]);
 
   const counts: Record<JobTab, number> = { running: 0, done: 0, failed: 0 };
   jobs.forEach((j) => { counts[tabOf(j)] += 1; });
@@ -50,8 +56,8 @@ export function BackupJobsModal({ onClose }: Props) {
           progressLabel={hasPercentProgress(job) && job.total ? `${job.progress}% (${job.current ?? 0}/${job.total})` : undefined}
           error={warning ? [t(warning), job.error].filter(Boolean).join(" ") : job.error}
         />
-        {kind === "export" && <ExportJobDetails job={job} />}
-        {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction job={job} />}
+        {kind === "export" && <div className="px-4 pb-2"><ExportJobDetails job={job} /></div>}
+        {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <div className="px-4 pb-2"><BackupCancelAction job={job} /></div>}
       </div>
     );
   };
@@ -59,6 +65,7 @@ export function BackupJobsModal({ onClose }: Props) {
   return createPortal(
     <div className="ed-drawer-host [&_.ed-drawer]:pointer-events-auto" style={HOST_STYLE}>
       <Drawer
+        floating
         title={t("tasksManagerTitle")}
         subtitle={counts.running > 0 ? t("activeTasksBadge") : undefined}
         icon="download"
@@ -89,7 +96,7 @@ export function BackupJobsModal({ onClose }: Props) {
               description={t("tasksManagerDesc")}
             />
           ) : (
-            <div className="flex flex-col gap-3">{visible.map(renderJob)}</div>
+            <div className="divide-y divide-[var(--separator)] -mx-4">{visible.map(renderJob)}</div>
           )}
         </div>
       </Drawer>

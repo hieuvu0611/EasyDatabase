@@ -15,6 +15,7 @@ const fileNameOf = (path?: string) => (path ? path.split(/[/\\]/).pop() || path 
 export function BackupProgressWidget() {
   const { t } = useTranslation();
   const jobs = useBackupStore((s) => s.jobs);
+  const jobsDrawerOpen = useBackupStore((s) => s.jobsDrawerOpen);
 
   const [showManager, setShowManager] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -45,35 +46,38 @@ export function BackupProgressWidget() {
     }
   }, [jobs]);
 
-  if (!visible || !latestJob) return null;
+  const showToast = Boolean(visible && latestJob && !showManager && !jobsDrawerOpen);
+  if (!showToast && !showManager) return null;
 
-  const filePath = latestJob.filePath || latestJob.outputPath;
-  const kind = jobType(latestJob);
-  const warning = jobWarningKey(latestJob);
+  const filePath = latestJob ? latestJob.filePath || latestJob.outputPath : "";
+  const kind = latestJob ? jobType(latestJob) : "backup";
+  const warning = latestJob ? jobWarningKey(latestJob) : undefined;
 
   return (
     <>
-      <div
-        className="fixed bottom-10 right-4 w-[340px] flex flex-col gap-1 p-3 rounded-[var(--radius-surface-compact)] bg-[var(--surface-elevated)] border border-[var(--separator)] shadow-[var(--shadow-popover)]"
-        style={{ zIndex: "var(--z-toast)" as unknown as number }}
-      >
-        <div className="flex items-start gap-1">
-          <div className="min-w-0 flex-1">
-            <JobRow
-              title={<span title={filePath}>{fileNameOf(filePath)}</span>}
-              subtitle={`${t(JOB_TYPE_LABEL[kind])}, ${t(jobTitleKey(latestJob))}`}
-              status={latestJob.status === "completed" ? "done" : latestJob.status}
-              icon={kind === "restore" || kind === "download" ? "upload" : "download"}
-              progress={hasPercentProgress(latestJob) ? Math.min(100, Math.max(0, latestJob.progress)) : undefined}
-              error={warning ? [t(warning), latestJob.error].filter(Boolean).join(" ") : latestJob.error}
-            />
+      {showToast && latestJob && (
+        <div
+          className="fixed bottom-10 right-4 w-[340px] max-w-[calc(100vw-32px)] flex flex-col gap-1 p-3 rounded-[var(--radius-surface-compact)] bg-[var(--surface-elevated)] border border-[var(--separator)] shadow-[var(--shadow-popover)]"
+          style={{ zIndex: "var(--z-toast)" as unknown as number }}
+        >
+          <div className="flex items-start gap-1">
+            <div className="min-w-0 flex-1">
+              <JobRow
+                title={<span title={filePath}>{fileNameOf(filePath)}</span>}
+                subtitle={`${t(JOB_TYPE_LABEL[kind])}, ${t(jobTitleKey(latestJob))}`}
+                status={latestJob.status === "completed" ? "done" : latestJob.status}
+                icon={kind === "restore" || kind === "download" ? "upload" : "download"}
+                progress={hasPercentProgress(latestJob) ? Math.min(100, Math.max(0, latestJob.progress)) : undefined}
+                error={warning ? [t(warning), latestJob.error].filter(Boolean).join(" ") : latestJob.error}
+              />
+            </div>
+            <IconButton icon="external" label={t("openTasksManager")} onClick={() => setShowManager(true)} />
+            <IconButton icon="x" label={t("dismiss")} onClick={() => setVisible(false)} />
           </div>
-          <IconButton icon="external" label={t("openTasksManager")} onClick={() => setShowManager(true)} />
-          <IconButton icon="x" label={t("dismiss")} onClick={() => setVisible(false)} />
+          {kind === "export" && <ExportJobDetails job={latestJob} />}
+          {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction key={latestJob.id} job={latestJob} />}
         </div>
-        {kind === "export" && <ExportJobDetails job={latestJob} />}
-        {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction key={latestJob.id} job={latestJob} />}
-      </div>
+      )}
 
       {showManager && <BackupJobsModal onClose={() => setShowManager(false)} />}
     </>

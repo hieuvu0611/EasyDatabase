@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ConnectionConfig, DbType } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
-import { Alert, Checkbox, EnvironmentBadge, FormField, Input, ListRow, EngineBadge, SectionLabel, SegmentedControl, Select, Tabs } from "../../shared/ds";
+import { Alert, Checkbox, FormField, Input, ListRow, EngineBadge, SectionLabel, SegmentedControl, Select, Tabs } from "../../shared/ds";
 import { ENV_COLORS, ENGINE_META, URI_PLACEHOLDER, toDsEngine } from "./engineMeta";
 import type { TranslationKey } from "../../lib/i18n/mapping";
 import type { UriSslResult } from "./uriSsl";
@@ -9,6 +9,18 @@ import type { UriSslResult } from "./uriSsl";
 export const ENGINE_IDS: DbType[] = ["postgres", "mysql", "mongodb", "redis"];
 const ENV_IDS = ["development", "staging", "production"] as const;
 type EnvId = (typeof ENV_IDS)[number];
+
+const ENV_DOT: Record<EnvId, string> = {
+  development: "success",
+  staging: "warning",
+  production: "destructive",
+};
+
+const ENV_LABEL: Record<EnvId, TranslationKey> = {
+  development: "dsEnvDevelopment",
+  staging: "dsEnvStaging",
+  production: "dsEnvProduction",
+};
 
 const ENGINE_DESC: Record<DbType, TranslationKey> = {
   postgres: "connEngineRelational",
@@ -65,7 +77,7 @@ export function ConnectionSection({ form, patch }: FormProps) {
             label={t("connEnvironmentLabel")}
             size="sm"
             value={env}
-            options={ENV_IDS.map((id) => ({ value: id, label: <EnvironmentBadge env={id} /> }))}
+            options={ENV_IDS.map((id) => ({ value: id, dot: ENV_DOT[id], label: t(ENV_LABEL[id]) }))}
             onChange={(id) =>
               patch({
                 advanced: {

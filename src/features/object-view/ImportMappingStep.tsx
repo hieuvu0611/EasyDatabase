@@ -1,4 +1,4 @@
-import { Badge, Select } from "../../shared/ds";
+import { KeyBadge, Select } from "../../shared/ds";
 import type { ColumnInfo } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
 
@@ -17,7 +17,7 @@ export function ImportMappingStep({ dbColumns, fileHeaders, mappings, onChange }
   const options = [{ value: "", label: t("skipColumnOption") }, ...fileHeaders.map((h) => ({ value: h, label: h }))];
   return (
     <div className="max-h-[320px] overflow-auto rounded-[var(--radius-surface-compact)] border border-[var(--separator)]">
-      <div className={`${GRID} ed-t-caption sticky top-0 z-[1] bg-[var(--surface-secondary)] py-2 text-[var(--text-secondary)]`}>
+      <div className={`${GRID} ed-t-caption sticky top-0 z-[var(--z-canvas-overlay)] bg-[var(--surface-secondary)] py-2 text-[var(--text-secondary)]`}>
         <div>{t("dbColumnHeader")}</div>
         <div>{t("sourceFileColHeader")}</div>
       </div>
@@ -25,7 +25,7 @@ export function ImportMappingStep({ dbColumns, fileHeaders, mappings, onChange }
         <div key={col.name} className={`${GRID} ed-t-body border-t border-[var(--separator)] py-1.5`}>
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate font-mono" title={col.name}>{col.name}</span>
-            {col.is_pk && <Badge size="xs" tone="accent">PK</Badge>}
+            {col.is_pk && <KeyBadge kind="PK" />}
           </div>
           <Select
             size="sm"

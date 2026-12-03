@@ -11,8 +11,9 @@ export function DocumentFilterField({ initialFilter, onApply }: { initialFilter:
   useEffect(() => setText(initialFilter), [initialFilter]);
 
   return (
-    <div className="flex items-center gap-1 flex-1" style={{ maxWidth: FILTER_MAX_WIDTH }}>
+    <div className="flex items-center gap-1 flex-1 min-w-0" style={{ maxWidth: FILTER_MAX_WIDTH }}>
       <SearchField
+        className="flex-1 min-w-0"
         value={text}
         onValueChange={(v) => {
           setText(v);

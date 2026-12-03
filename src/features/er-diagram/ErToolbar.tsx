@@ -13,6 +13,7 @@ import { ErAddTablePopover } from "./ErAddTablePopover";
 import {
   Badge,
   Button,
+  CountBadge,
   IconButton,
   MenuButton,
   PopoverButton,
@@ -44,7 +45,7 @@ interface ErToolbarProps {
 }
 
 const NARROW_TOOLBAR_WIDTH_THRESHOLD = 820;
-const COMPACT_TOOLBAR_WIDTH_THRESHOLD = 580;
+const COMPACT_TOOLBAR_WIDTH_THRESHOLD = 720;
 const DEFAULT_TOOLBAR_WIDTH = 1200;
 
 const LAYOUT_MODES: ErLayoutMode[] = ["hierarchical", "grid", "radial"];
@@ -380,13 +381,17 @@ export function ErToolbar({
                 }
               }}
             />
-            <IconButton
+            <Button
+              size="md"
+              variant={quickJumpOpen ? "secondary" : "borderless"}
               icon="table"
-              label={t("erQuickJumpTitle")}
-              pressed={quickJumpOpen}
-              badge={nodesCount > 0 ? nodesCount : undefined}
+              aria-label={t("erQuickJumpTitle")}
+              aria-pressed={quickJumpOpen}
+              title={t("erQuickJumpTitle")}
               onClick={onToggleQuickJump}
-            />
+            >
+              {nodesCount > 0 ? <CountBadge count={nodesCount} tone="neutral" max={9999} /> : null}
+            </Button>
           </>
         ) : (
           <ErAddTablePopover

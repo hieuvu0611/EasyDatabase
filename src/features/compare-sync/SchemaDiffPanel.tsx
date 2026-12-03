@@ -1,7 +1,7 @@
 import CodeMirror from "@uiw/react-codemirror";
 import { sql } from "@codemirror/lang-sql";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { useThemeStore } from "../../stores/themeStore";
+import { useResolvedTheme } from "../../shared/ui/useTheme";
 import { useTranslation } from "../../hooks/useTranslation";
 import { Alert, Button, EmptyState, Switch } from "../../shared/ds";
 
@@ -29,15 +29,17 @@ export function SchemaDiffPanel({
   onCopy,
 }: SchemaDiffPanelProps) {
   const { t } = useTranslation();
-  const pref = useThemeStore((s) => s.pref);
+  const isDark = useResolvedTheme() === "dark";
 
   if (!hasComparison) {
     return (
-      <EmptyState
-        icon="info"
-        title={t("csNoSyncScriptTitle")}
-        description={t("csNoSyncScriptDesc")}
-      />
+      <div className="flex-1 flex items-center justify-center">
+        <EmptyState
+          icon="info"
+          title={t("csNoSyncScriptTitle")}
+          description={t("csNoSyncScriptDesc")}
+        />
+      </div>
     );
   }
 
@@ -80,18 +82,20 @@ export function SchemaDiffPanel({
             value={ddlScript}
             onChange={onChangeDdlScript}
             extensions={SQL_EXTENSIONS}
-            theme={pref === "light" ? "light" : oneDark}
+            theme={isDark ? oneDark : "light"}
             editable={true}
             height="100%"
             aria-label={t("csSchemaSyncLabel")}
           />
         ) : (
-          <EmptyState
-            tone="success"
-            icon="check-circle"
-            title={t("csFullySyncedTitle")}
-            description={t("csFullySyncedDesc")}
-          />
+          <div className="h-full flex items-center justify-center">
+            <EmptyState
+              tone="success"
+              icon="check-circle"
+              title={t("csFullySyncedTitle")}
+              description={t("csFullySyncedDesc")}
+            />
+          </div>
         )}
       </div>
     </div>

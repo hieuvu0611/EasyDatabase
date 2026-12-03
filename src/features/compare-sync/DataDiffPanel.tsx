@@ -3,7 +3,7 @@ import { useVirtualizer, type Range } from "@tanstack/react-virtual";
 import CodeMirror from "@uiw/react-codemirror";
 import { sql } from "@codemirror/lang-sql";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { useThemeStore } from "../../stores/themeStore";
+import { useResolvedTheme } from "../../shared/ui/useTheme";
 import { TableDataDiff, TableDiff } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
 import { blockAlignedIndexes } from "../object-view/rowRange";
@@ -97,7 +97,7 @@ export function DataDiffPanel({
   onCopy,
 }: DataDiffPanelProps) {
   const { t } = useTranslation();
-  const pref = useThemeStore((s) => s.pref);
+  const isDark = useResolvedTheme() === "dark";
   const [viewMode, setViewMode] = useState<ViewMode>("rows");
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
@@ -122,10 +122,12 @@ export function DataDiffPanel({
 
   if (!selectedTable) {
     return (
-      <EmptyState
-        icon="table"
-        title={t("csSelectDataTablePrompt")}
-      />
+      <div className="flex-1 flex items-center justify-center">
+        <EmptyState
+          icon="table"
+          title={t("csSelectDataTablePrompt")}
+        />
+      </div>
     );
   }
 
@@ -149,16 +151,22 @@ export function DataDiffPanel({
       );
     }
     if (!dataDiff) {
-      return <EmptyState icon="table" title={t("csDataComparisonUnavailable")} />;
+      return (
+        <div className="h-full flex items-center justify-center">
+          <EmptyState icon="table" title={t("csDataComparisonUnavailable")} />
+        </div>
+      );
     }
     if (totalRowChanges === 0) {
       return (
-        <EmptyState
-          tone="success"
-          icon="check-circle"
-          title={t("csDataFullySyncedTitle")}
-          description={t("csDataFullySyncedDesc")}
-        />
+        <div className="h-full flex items-center justify-center">
+          <EmptyState
+            tone="success"
+            icon="check-circle"
+            title={t("csDataFullySyncedTitle")}
+            description={t("csDataFullySyncedDesc")}
+          />
+        </div>
       );
     }
     if (viewMode === "sql") {
@@ -167,7 +175,7 @@ export function DataDiffPanel({
           value={dmlScript}
           onChange={onChangeDmlScript}
           extensions={SQL_EXTENSIONS}
-          theme={pref === "light" ? "light" : oneDark}
+          theme={isDark ? oneDark : "light"}
           editable={true}
           height="100%"
           aria-label={t("csDataSyncLabel")}
@@ -227,7 +235,7 @@ export function DataDiffPanel({
                   key={`ins-${idx}`}
                   data-index={idx}
                   ref={rowVirtualizer.measureElement}
-                  style={{ background: "var(--success-soft)" }}
+                  style={{ background: "var(--diff-add-bg)" }}
                 >
                   <td style={cellStyle}>
                     <Badge tone="success" mono>+ INSERT</Badge>
@@ -262,7 +270,7 @@ export function DataDiffPanel({
                   key={`upd-${updIdx}`}
                   data-index={idx}
                   ref={rowVirtualizer.measureElement}
-                  style={{ background: "var(--warning-soft)" }}
+                  style={{ background: "var(--diff-change-bg)" }}
                 >
                   <td style={cellStyle}>
                     <Badge tone="warning" mono>~ UPDATE</Badge>
@@ -295,7 +303,7 @@ export function DataDiffPanel({
                 key={`del-${delIdx}`}
                 data-index={idx}
                 ref={rowVirtualizer.measureElement}
-                style={{ background: "var(--destructive-soft)" }}
+                style={{ background: "var(--diff-del-bg)" }}
               >
                 <td style={cellStyle}>
                   <Badge tone="destructive" mono>- DELETE</Badge>
