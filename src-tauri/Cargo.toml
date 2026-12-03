@@ -1,6 +1,6 @@
 [package]
 name = "easydatabase"
-version = "0.1.0"
+version = "0.1.1"
 description = "Database GUI with AI and MCP"
 authors = ["hieuvu0611"]
 license = "AGPL-3.0-only"

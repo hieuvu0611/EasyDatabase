@@ -4,7 +4,7 @@
   "license": "AGPL-3.0-only",
   "author": "hieuvu0611",
   "repository": "github:hieuvu0611/EasyDatabase",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
