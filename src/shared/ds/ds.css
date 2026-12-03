@@ -327,6 +327,7 @@
   .ed-subtoolbar .ed-toolbar-btn-label { display: none; }
   .ed-subtoolbar .ed-btn:has(.ed-toolbar-btn-label) { padding-inline: var(--space-2); gap: 0; }
 }
+.ed-grid-filter-wrap { min-width: 160px; margin-inline: var(--space-1); }
 @container (max-width: 520px) {
   .ed-subtoolbar .ed-grid-filter-wrap { min-width: 96px; margin-inline: 0; }
 }
