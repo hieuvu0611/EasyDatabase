@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useCallback } from "react";
-import { Alert, Badge, Button, EmptyState, KeyBadge, KeyValueList, Spinner } from "../../shared/ds";
+import { Alert, Badge, Button, Drawer, EmptyState, KeyBadge, KeyValueList, Spinner } from "../../shared/ds";
 import { describeTable, listForeignKeys, ensureMongoDb } from "./objectApi";
 import type { ColumnInfo, ForeignKeyInfo } from "../../shared/types";
 import { useWorkspaceStore, type OpenObject } from "../../stores/workspaceStore";
@@ -89,7 +89,7 @@ export function StructureShell({ object }: { object: OpenObject }) {
   ];
 
   return (
-    <div className="flex-1 min-h-0 flex">
+    <div className="flex-1 min-h-0 flex ed-drawer-host">
       <div className="flex-1 min-w-0 overflow-auto">
         <table className="w-full border-collapse">
           <thead className="sticky top-0 bg-surface z-10">
@@ -110,8 +110,8 @@ export function StructureShell({ object }: { object: OpenObject }) {
                   key={col.name}
                   tabIndex={0}
                   aria-selected={isSelected}
-                  onClick={() => setSelected(col.name)}
-                  onKeyDown={(e) => e.key === "Enter" && setSelected(col.name)}
+                  onClick={() => setSelected(isSelected ? null : col.name)}
+                  onKeyDown={(e) => e.key === "Enter" && setSelected(isSelected ? null : col.name)}
                   onContextMenu={(e) => menu.open(e, rowMenu(col))}
                   className={`border-b border-separator cursor-pointer hover:bg-surface-secondary ${isSelected ? "bg-selection" : ""}`}
                 >
@@ -139,24 +139,32 @@ export function StructureShell({ object }: { object: OpenObject }) {
           </tbody>
         </table>
       </div>
-      {detail && (
-        <aside className="w-[300px] shrink-0 border-l border-separator overflow-auto p-3 flex flex-col gap-3" aria-label={t("structureDetail")}>
-          <div className="text-sm font-semibold text-fg break-all">{detail.name}</div>
-          <KeyValueList
-            data={{
-              [t("colHeaderType")]: detail.data_type,
-              [t("colHeaderNullable")]: detail.nullable,
-              [t("structurePrimaryKey")]: detail.is_pk,
-              ...(detailFk ? { [t("structureReferences")]: fkTarget(detailFk) } : {}),
-            }}
-          />
-          {detailFk && (
-            <Button size="sm" icon="external" onClick={() => goToFk(detailFk)}>
-              {t("structureOpenReferenced").replace("{table}", detailFk.referenced_table)}
-            </Button>
-          )}
-        </aside>
-      )}
+      <Drawer
+        inline
+        open={Boolean(detail)}
+        onClose={() => setSelected(null)}
+        title={detail?.name ?? ""}
+        subtitle={detail?.data_type}
+        width={300}
+      >
+        {detail && (
+          <>
+            <KeyValueList
+              data={{
+                [t("colHeaderType")]: detail.data_type,
+                [t("colHeaderNullable")]: detail.nullable,
+                [t("structurePrimaryKey")]: detail.is_pk,
+                ...(detailFk ? { [t("structureReferences")]: fkTarget(detailFk) } : {}),
+              }}
+            />
+            {detailFk && (
+              <Button size="sm" icon="external" onClick={() => goToFk(detailFk)}>
+                {t("structureOpenReferenced").replace("{table}", detailFk.referenced_table)}
+              </Button>
+            )}
+          </>
+        )}
+      </Drawer>
       {menu.node}
       {refactorColumn && (
         <RefactorModal

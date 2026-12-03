@@ -59,7 +59,7 @@ export function TabBar({ tabs, activeId, onSelect, onClose, onCloseOthers, onClo
               {...tabProps?.(tab.id)}
               title={tab.title + (tab.subtitle ? ` — ${tab.subtitle}` : "")}
               onClick={() => onSelect?.(tab.id)}
-              onAuxClick={(e) => { if (e.button === 1 && onClose) onClose(tab.id); }}
+              onAuxClick={(e) => { if (e.button === 1 && !tab.pinned && onClose) onClose(tab.id); }}
             >
               {tab.pinned ? (
                 <span className="ed-tabbar-close" aria-hidden="true">

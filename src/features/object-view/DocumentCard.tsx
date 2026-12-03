@@ -175,11 +175,12 @@ export const DocumentCard = memo(function DocumentCard({
               </Button>
             ) : null}
             {isAddingField ? (
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center flex-wrap gap-2 min-w-0 w-full">
                 <Input
                   size="sm"
                   mono
                   autoFocus
+                  className="flex-1 min-w-[110px]"
                   placeholder={t("docFieldName")}
                   aria-label={t("docFieldName")}
                   value={newFieldName}

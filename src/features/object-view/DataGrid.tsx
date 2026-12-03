@@ -517,8 +517,8 @@ export function DataGrid({
       e.stopPropagation();
       handleCellClick(rowIndex, column);
       setContextMenu({
-        x: Math.min(e.clientX, window.innerWidth - 220),
-        y: Math.min(e.clientY, window.innerHeight - 200),
+        x: Math.max(8, Math.min(e.clientX, window.innerWidth - 240)),
+        y: Math.max(8, Math.min(e.clientY, window.innerHeight - 360)),
         rowIndex,
         column,
         value: cellByName(row, columnIndex, column),
@@ -646,7 +646,8 @@ export function DataGrid({
 
       {/* Keep sticky headers/cells below the toolbar's autocomplete and history. */}
       <div ref={tableContainerRef} className="isolate flex-1 overflow-auto flex flex-col">
-        <table ref={tableRef} className="shrink-0 text-left border-collapse table-fixed" style={{ width: tableWidth }}>
+        {visibleCols.length > 0 && (
+        <table ref={tableRef} className="shrink-0 text-left border-separate border-spacing-0 ed-grid-table" style={{ width: tableWidth }}>
           <colgroup>
             <col style={{ width: CHECKBOX_COL_WIDTH }} />
             {pinnedCols.map(renderCol)}
@@ -655,17 +656,19 @@ export function DataGrid({
             <col style={{ width: padRight }} />
           </colgroup>
           {/* z-40: thead is a stacking context, so it must sit above the body's sticky cells (z 20/25). */}
-          <thead className="sticky top-0 bg-surface shadow-sm z-40">
-            <tr className="border-b border-separator">
+          <thead className="sticky top-0 bg-[var(--surface)] shadow-sm z-40">
+            <tr>
               <th
                 style={{ position: "sticky", left: 0, zIndex: 35 }}
-                className="px-0 py-2 text-center shrink-0 select-none bg-surface border-r border-separator"
+                className="p-0 shrink-0 select-none bg-[var(--surface)] border-r border-b border-separator"
               >
-                <Checkbox
-                  checked={isAllSelected}
-                  onChange={handleHeaderCheckboxChange}
-                  aria-label={t("gridSelectAllRows")}
-                />
+                <div className="flex items-center justify-center w-full h-8">
+                  <Checkbox
+                    checked={isAllSelected}
+                    onChange={handleHeaderCheckboxChange}
+                    aria-label={t("gridSelectAllRows")}
+                  />
+                </div>
               </th>
               {pinnedCols.map(renderHeaderCell)}
               <SpacerCell as="th" />
@@ -686,6 +689,7 @@ export function DataGrid({
             />
           )}
         </table>
+        )}
         {allRows.length === 0 && <GridEmptyState isMongo={isMongo} onAddRow={rowActions.addRow} />}
       </div>
 

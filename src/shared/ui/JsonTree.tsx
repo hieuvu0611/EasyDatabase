@@ -138,7 +138,7 @@ export function JsonNode({
         );
       } else {
         const display = value.length > 90 ? `${value.slice(0, 90)}…` : value;
-        element = <span className="font-mono break-all" style={STR} title={value.length > 90 ? value : undefined}>&quot;{display}&quot;</span>;
+        element = <span className="font-mono break-words" style={STR} title={value.length > 90 ? value : undefined}>&quot;{display}&quot;</span>;
       }
     } else {
       element = <span className="text-fg font-mono">{String(value)}</span>;
@@ -170,7 +170,7 @@ export function JsonNode({
 
   if (isEditing) {
     return (
-      <div className="inline-flex items-center gap-1.5 min-w-0" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
+      <div className="flex items-center gap-1.5 min-w-0 w-full" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
         <Input
           size="sm"
           mono
@@ -182,7 +182,7 @@ export function JsonNode({
           }}
           autoComplete="off"
           spellCheck={false}
-          style={{ width: 192 }}
+          className="flex-1 min-w-0"
           autoFocus
           disabled={updating}
           aria-label={t("docEditValue")}

@@ -88,10 +88,9 @@ export function ExplorerConnectionNode({ conn, baseDepth, state, actions, onDism
         badges={
           <>
             <EngineBadge engine={toDsEngine(conn.db_type)} hideLabel />
-            <EnvironmentBadge env={env} />
+            <EnvironmentBadge env={env} size="xs" />
           </>
         }
-        warning={error ? t("exStatusFailed") : undefined}
         meta={isBusy ? <Spinner size={14} /> : undefined}
         contextMenu={menu}
         actions={<MenuButton items={menu} icon="more-h" label={t("dsActions")} />}

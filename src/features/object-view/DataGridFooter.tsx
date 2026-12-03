@@ -16,7 +16,7 @@ interface PagerProps {
 /** Panel footer shared by the paginated views: range + page size + pager (the only place row counts show). */
 export function PanelPager({ page, pageSize, total, shownRows, onPageChange, onPageSizeChange }: PagerProps) {
   return (
-    <div className="shrink-0 border-t border-separator bg-surface">
+    <div className="shrink-0">
       <Pagination
         page={page + 1}
         pageSize={pageSize}
@@ -59,7 +59,7 @@ export function ChangesBar({ inserted, modified, deleted, isSaving, onRevert, on
         </Button>
       </span>
     </div>
-    {confirming && <ConfirmDialog open title={t("reviewBatchTitle")} subtitle={t("batchConfirmDesc")}
+    {confirming && <ConfirmDialog open tone={deleted > 0 ? "destructive" : "accent"} title={t("reviewBatchTitle")} subtitle={t("batchConfirmDesc")}
       impact={[
         { label: t("batchConfirmInserts"), value: inserted },
         { label: t("batchConfirmModified"), value: modified },

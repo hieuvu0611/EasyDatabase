@@ -69,11 +69,13 @@ export function ColumnManagerRow(props: ColumnManagerRowProps) {
         <GripVertical size={16} />
       </span>
       <Checkbox checked={props.isVisible} onChange={props.onToggle} aria-label={name} />
-      {colorDef ? <span className={`size-2 rounded-full shrink-0 ${colorDef.dotClass}`} title={t(colorDef.labelKey)} /> : null}
-      <span className="ed-listrow-label" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{name}</span>
-      {props.isPk ? <KeyBadge kind="PK" /> : null}
-      {props.isFk ? <KeyBadge kind="FK" /> : null}
-      {isPinned ? <Pin size={14} aria-label={t("unpinColumn")} style={{ color: "var(--accent-text)" }} /> : null}
+      <div className="flex-1 min-w-0 flex items-center gap-1.5 py-0.5">
+        {colorDef ? <span className={`size-2 rounded-full shrink-0 ${colorDef.dotClass}`} title={t(colorDef.labelKey)} /> : null}
+        <span className="ed-listrow-label" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{name}</span>
+        {props.isPk ? <KeyBadge kind="PK" /> : null}
+        {props.isFk ? <KeyBadge kind="FK" /> : null}
+        {isPinned ? <Pin size={14} aria-label={t("unpinColumn")} style={{ color: "var(--accent-text)" }} /> : null}
+      </div>
       {props.dataType ? <span className="ed-listrow-meta" style={{ fontFamily: "var(--font-mono)" }}>{props.dataType}</span> : null}
       {items.length > 0 ? <MenuButton items={items} label={t("colMgrRowActions")} icon="more-h" /> : null}
     </div>

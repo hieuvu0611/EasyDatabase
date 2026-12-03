@@ -5,12 +5,13 @@ import { Divider } from "./Divider";
 export interface ToolbarProps {
   label?: string;
   children: ReactNode;
+  className?: string;
   style?: CSSProperties;
 }
 
-function ToolbarRoot({ label, children, style }: ToolbarProps) {
+function ToolbarRoot({ label, children, className, style }: ToolbarProps) {
   return (
-    <div role="toolbar" aria-label={label} className="ed-toolbar" style={style}>
+    <div role="toolbar" aria-label={label} className={cx("ed-toolbar", className)} style={style}>
       {children}
     </div>
   );

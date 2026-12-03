@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { Alert, Badge, CodeBlock, EmptyState, Icon, PanelHeader, Spinner } from "../../shared/ds";
+import { Alert, Badge, CodeBlock, EmptyState, Icon, Spinner } from "../../shared/ds";
 import { listIndexes, ensureMongoDb } from "./objectApi";
 import type { IndexInfo } from "../../shared/types";
 import { useWorkspaceStore, type OpenObject } from "../../stores/workspaceStore";
@@ -45,7 +45,6 @@ export function IndexesShell({ object }: { object: OpenObject }) {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <PanelHeader title={t("indexesPanelTitle").replace("{n}", String(idx.length))} />
       {idx.length === 0 ? (
         <EmptyState title={t("noIndexesText")} />
       ) : (

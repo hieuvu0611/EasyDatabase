@@ -1,3 +1,4 @@
+@layer theme, base, components, utilities;
 /* Hallmark · checked: 2026-10-25 · genre: modern-minimal (inferred) · shape: app screen
  * built: the project · redesign: polish · v2.0.0 */
 /* Agent panel layout. Colours/spacing come from ds tokens only. */

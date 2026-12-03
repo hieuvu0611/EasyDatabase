@@ -85,17 +85,17 @@ export function DataGridToolbar(props: DataGridToolbarProps) {
         onTogglePause={props.onTogglePauseFilter}
         onClearFilter={props.onClearFilter}
       />
-      <Button size="sm" icon="plus" onClick={rowActions.addRow}>
-        {t("gridAddRow")}
+      <Button icon="plus" aria-label={t("gridAddRow")} onClick={rowActions.addRow}>
+        <span className="ed-toolbar-btn-label">{t("gridAddRow")}</span>
       </Button>
       <Button
-        size="sm"
         icon="trash"
+        aria-label={t("gridDeleteRow")}
         onClick={rowActions.deleteSelected}
         disabled={!rowActions.canDelete}
         disabledReason={rowActions.deleteDisabledReason}
       >
-        {t("gridDeleteRow")}
+        <span className="ed-toolbar-btn-label">{t("gridDeleteRow")}</span>
       </Button>
       <IconButton
         icon="copy"
@@ -104,7 +104,12 @@ export function DataGridToolbar(props: DataGridToolbarProps) {
         disabled={!rowActions.canCopy}
       />
       <IconButton
-        icon={<MessageSquareText size={16} style={{ color: "var(--icon-purple)" }} />}
+        icon={
+          <MessageSquareText
+            size={16}
+            style={props.askAgent.canAsk ? { color: "var(--icon-purple)" } : undefined}
+          />
+        }
         label={t("objectAskAgentTip")}
         data-testid="grid-ask-agent-btn"
         onClick={props.askAgent.ask}

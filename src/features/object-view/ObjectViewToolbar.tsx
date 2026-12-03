@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { IconButton, type MenuEntry } from "../../shared/ds";
+import { Icon, IconButton, type MenuEntry } from "../../shared/ds";
 import { useWorkspaceStore, type OpenObject } from "../../stores/workspaceStore";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ObjectToolbar } from "./ObjectToolbar";
@@ -27,9 +27,8 @@ export function ObjectViewToolbar({ object, children, onRefresh, isRefreshing, m
       trailing={
         <>
           <IconButton
-            icon="refresh"
+            icon={<Icon name="refresh" size={16} className={isRefreshing ? "animate-spin" : undefined} />}
             label={t("refreshAction")}
-            badge={isRefreshing ? true : undefined}
             onClick={onRefresh ?? (() => bumpDataVersion(object.id))}
           />
           <ObjectMenu object={object} extraItems={menuItems} />

@@ -12,6 +12,7 @@ interface ToolbarProps {
 }
 
 const THEME_ICON = { light: "sun", dark: "moon", system: "monitor" } as const;
+const THEME_LABEL_KEY = { light: "themeLight", dark: "themeDark", system: "themeSystem" } as const;
 const NEXT_THEME = { light: "dark", dark: "system", system: "light" } as const;
 
 export function Toolbar({
@@ -36,7 +37,7 @@ export function Toolbar({
             onClick={onToggleExplorer}
           />
         ) : null}
-        <img src="/easydatabase-logo.svg" alt="" width={21} height={21} className="shrink-0" />
+        <img src="/easydatabase-logo.svg" alt="" width={20} height={20} className="shrink-0" />
         <span className="ed-t-headline ed-toolbar-brand-text">EasyDatabase</span>
       </DsToolbar.Group>
       <DsToolbar.Grow>
@@ -57,7 +58,7 @@ export function Toolbar({
         </Button>
         <IconButton
           icon={THEME_ICON[pref]}
-          label={`${t("themeTooltip")}: ${pref}`}
+          label={`${t("themeTooltip")}: ${t(THEME_LABEL_KEY[pref])}`}
           onClick={() => setPref(NEXT_THEME[pref])}
         />
         <Button

@@ -109,14 +109,16 @@ export function DocumentView({ object }: { object: OpenObject }) {
           <DocumentFilterField initialFilter={d.appliedFilter} onApply={(f) => { d.setAppliedFilter(f); d.setPage(0); }} />
         )}
         {result && result.rows.length > 0 ? (
-          <Checkbox
-            aria-label={t("docSelectAll")}
-            checked={d.isAllSelected}
-            onChange={(e) => d.setSelectedIds(e.target.checked ? new Set(d.allPageIds) : new Set())}
-          />
+          <span className="inline-flex items-center shrink-0">
+            <Checkbox
+              aria-label={t("docSelectAll")}
+              checked={d.isAllSelected}
+              onChange={(e) => d.setSelectedIds(e.target.checked ? new Set(d.allPageIds) : new Set())}
+            />
+          </span>
         ) : null}
         {d.selectedIds.size > 0 ? (
-          <Button size="sm" variant="destructive" icon="trash" onClick={() => setShowBulkDelete(true)}>
+          <Button size="md" variant="destructive" icon="trash" onClick={() => setShowBulkDelete(true)}>
             {t("docDeleteSelected").replace("{n}", String(d.selectedIds.size))}
           </Button>
         ) : null}

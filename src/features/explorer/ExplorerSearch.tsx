@@ -11,5 +11,5 @@ export function ExplorerSearch({ label, initialValue = "", onFilterChange }: { l
     return () => clearTimeout(timer);
   }, [value, onFilterChange]);
 
-  return <SearchField value={value} onValueChange={setValue} placeholder={label} aria-label={label} />;
+  return <SearchField size="md" className="w-full" value={value} onValueChange={setValue} placeholder={label} aria-label={label} />;
 }

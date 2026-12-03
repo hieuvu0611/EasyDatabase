@@ -2,6 +2,7 @@
  * floor: 0 FAIL · reflex: 0 open (24b, 39b waived in ds.css) · fixed: 10a, 19, 24a, 26a, 33, 34, 39a, 40, 47a, 48, 63, 64, 67, 74, 75, F16
  * finish-review: subagent · fix · 5 findings · 4 resolved, 1 printed (375px layout is structural; main window now has minWidth 760)
  * built: the project · redesign: polish · v2.0.0 */
+@layer theme, base, components, utilities;
 @import "tailwindcss";
 @import "./shared/ds/tokens.css" layer(components);
 @import "./shared/ds/ds.css" layer(components);

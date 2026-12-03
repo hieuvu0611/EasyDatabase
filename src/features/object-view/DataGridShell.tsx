@@ -2,6 +2,7 @@ import { Alert, Spinner } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import type { OpenObject } from "../../stores/workspaceStore";
 import { DataGrid } from "./DataGrid";
+import { ObjectViewToolbar } from "./ObjectViewToolbar";
 import { useDataGridData } from "./useDataGridData";
 
 /** Table view: loads the table (useDataGridData) and renders the grid with its toolbar and footer. */
@@ -11,17 +12,23 @@ export function DataGridShell({ object }: { object: OpenObject }) {
 
   if (d.metaError) {
     return (
-      <div className="p-4">
-        <Alert tone="destructive" details={d.metaError}>
-          {t("gridLoadFailed")}
-        </Alert>
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <ObjectViewToolbar object={object} onRefresh={d.refresh} isRefreshing={d.isFetching} />
+        <div className="p-4">
+          <Alert tone="destructive" details={d.metaError}>
+            {t("gridLoadFailed")}
+          </Alert>
+        </div>
       </div>
     );
   }
   if (!d.result && d.isFetching) {
     return (
-      <div className="p-4 flex items-center gap-2 text-muted">
-        <Spinner size={16} /> {t("loadingStatus")}
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <ObjectViewToolbar object={object} onRefresh={d.refresh} isRefreshing />
+        <div className="p-4 flex items-center gap-2 text-muted">
+          <Spinner size={16} /> {t("loadingStatus")}
+        </div>
       </div>
     );
   }

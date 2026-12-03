@@ -21,17 +21,17 @@ export function Workspace() {
   const active = openObjects.find((o) => o.id === activeObjectId);
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden">
-      <WorkspaceTabBar />
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+      {openObjects.length > 0 && <WorkspaceTabBar />}
 
       {/* Tab contents */}
-      <div className="flex-1 overflow-hidden flex flex-col">
+      <div className="flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col">
         {/* Keep all SqlConsoleShells mounted to preserve query state in editor tabs */}
         {openObjects.map((o) => {
           if (o.type === "sql-console") {
             const isVisible = o.id === activeObjectId;
             return (
-              <div key={o.id} className={isVisible ? "flex-1 overflow-hidden flex flex-col anim-fade" : "hidden"}>
+              <div key={o.id} className={isVisible ? "flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col anim-fade" : "hidden"}>
                 <MemoizedSqlConsoleShell connId={o.connId} objectId={o.id} />
               </div>
             );
@@ -44,7 +44,7 @@ export function Workspace() {
           if (o.type === "er-diagram") {
             const isVisible = o.id === activeObjectId;
             return (
-              <div key={o.id} className={isVisible ? "flex-1 overflow-hidden flex flex-col anim-fade" : "hidden"}>
+              <div key={o.id} className={isVisible ? "flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col anim-fade" : "hidden"}>
                 <MemoizedErDiagramWorkspace connId={o.connId} dbType={o.engine} database={o.database} />
               </div>
             );
@@ -57,7 +57,7 @@ export function Workspace() {
           if (o.type === "compare-sync") {
             const isVisible = o.id === activeObjectId;
             return (
-              <div key={o.id} className={isVisible ? "flex-1 overflow-hidden flex flex-col anim-fade" : "hidden"}>
+              <div key={o.id} className={isVisible ? "flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col anim-fade" : "hidden"}>
                 <MemoizedCompareSyncWorkspace sourceConnId={o.connId} />
               </div>
             );
@@ -70,7 +70,7 @@ export function Workspace() {
           if (o.type === "table" || !o.type) {
             const isVisible = o.id === activeObjectId;
             return (
-              <div key={o.id} className={isVisible ? "flex-1 overflow-hidden flex flex-col anim-fade" : "hidden"}>
+              <div key={o.id} className={isVisible ? "flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col anim-fade" : "hidden"}>
                 <MemoizedObjectView object={o} />
               </div>
             );
@@ -80,7 +80,9 @@ export function Workspace() {
 
         {/* Empty state */}
         {!active && (
-          <EmptyState icon="table" title={t("emptyTabTitle")} description={t("emptyTabSubtitle")} />
+          <div className="flex-1 min-h-0 flex items-center justify-center">
+            <EmptyState icon="table" title={t("emptyTabTitle")} description={t("emptyTabSubtitle")} />
+          </div>
         )}
       </div>
     </div>
