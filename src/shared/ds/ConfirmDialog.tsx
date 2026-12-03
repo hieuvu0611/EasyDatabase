@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "../../hooks/useTranslation";
 import { Alert } from "./Alert";
 import { Button, type ButtonProps } from "./Button";
@@ -37,6 +37,9 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
   const [typed, setTyped] = useState("");
+  useEffect(() => {
+    if (!open) setTyped("");
+  }, [open]);
   const isDestructive = tone === "destructive";
   const isConfirmed = !confirmText || typed === confirmText;
   const prefix = t("dsTypeToConfirmPrefix");

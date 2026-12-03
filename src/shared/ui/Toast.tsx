@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useCallback, useEffect, useMemo } from "react";
-import { X, CheckCircle2, AlertCircle, Info } from "lucide-react";
+import { CheckCircle2, AlertCircle, Info } from "lucide-react";
+import { Icon, IconButton } from "../ds";
 import { useTranslation } from "../../hooks/useTranslation";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -39,7 +40,7 @@ export const TOAST_DURATION_MS = 2600;
 function ToastBubble({ item, onDismiss }: { item: ToastItem; onDismiss: (id: string) => void }) {
   const { t } = useTranslation();
   const toneClass = TOAST_TONE_CLASS[item.type];
-  const Icon  = TOAST_ICONS[item.type];
+  const ToneIcon = TOAST_ICONS[item.type];
   const [isHovered, setIsHovered] = useState(false);
 
   // Restart the full countdown whenever the pointer leaves, so a toast being read never vanishes.
@@ -56,13 +57,16 @@ function ToastBubble({ item, onDismiss }: { item: ToastItem; onDismiss: (id: str
       onMouseLeave={() => setIsHovered(false)}
       className={`ed-toast ${toneClass}`}
     >
-      {Icon && <span className="ed-toast-glyph"><Icon size={16} /></span>}
+      {ToneIcon && <span className="ed-toast-glyph"><ToneIcon size={16} /></span>}
       <span className="flex-1 min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] max-h-40 overflow-y-auto select-text">
         {item.message}
       </span>
-      <button onClick={() => onDismiss(item.id)} className="ed-iconbtn ed-iconbtn-sm" aria-label={t("dsDismissToast")}>
-        <X size={18} />
-      </button>
+      <IconButton
+        size="sm"
+        icon={<Icon name="x" size={18} />}
+        label={t("dsDismissToast")}
+        onClick={() => onDismiss(item.id)}
+      />
     </div>
   );
 }
@@ -85,7 +89,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastContext.Provider value={contextValue}>
       {children}
       {toasts.length > 0 && (
-        <div className="ed-toast-stack fixed bottom-5 right-5 z-[var(--z-toast)] max-w-[calc(100vw-40px)] pointer-events-none">
+        <div
+          aria-live="polite"
+          className="ed-toast-stack fixed bottom-9 right-4 z-[var(--z-toast)] max-w-[calc(100vw-32px)] pointer-events-none"
+        >
           {toasts.map(t => (
             <div key={t.id} className="pointer-events-auto">
               <ToastBubble item={t} onDismiss={dismiss} />

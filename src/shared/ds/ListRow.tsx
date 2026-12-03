@@ -29,7 +29,18 @@ export interface ListRowProps {
   onDoubleClick?: (e: MouseEvent) => void;
 }
 
-interface MenuPos { left: number; top: number }
+interface MenuPos { left: number; top: number; maxHeight: number }
+
+const MENU_FALLBACK_W = 240;
+const MENU_FALLBACK_H = 280;
+const MENU_MARGIN = 8;
+
+function clampMenuPos(x: number, y: number): MenuPos {
+  const left = Math.max(MENU_MARGIN, Math.min(x, window.innerWidth - MENU_FALLBACK_W - MENU_MARGIN));
+  const maxHeight = Math.max(140, window.innerHeight - MENU_MARGIN * 2);
+  const top = Math.max(MENU_MARGIN, Math.min(y, window.innerHeight - Math.min(MENU_FALLBACK_H, maxHeight) - MENU_MARGIN));
+  return { left, top, maxHeight };
+}
 
 function useContextMenu(items?: MenuEntry[]) {
   const [pos, setPos] = useState<MenuPos | null>(null);
@@ -40,8 +51,24 @@ function useContextMenu(items?: MenuEntry[]) {
       const el = e.target as Element | null;
       if (!el?.closest || !el.closest(".ed-menu")) setPos(null);
     };
+    const close = () => setPos(null);
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest(".ed-menu")) return;
+      setPos(null);
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setPos(null);
+    };
     document.addEventListener("mousedown", out);
-    return () => document.removeEventListener("mousedown", out);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", onScroll, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", out);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [pos]);
 
   const open = (e: SyntheticEvent) => {
@@ -49,13 +76,20 @@ function useContextMenu(items?: MenuEntry[]) {
     e.preventDefault();
     const r = e.currentTarget.getBoundingClientRect();
     const m = e.nativeEvent as globalThis.MouseEvent;
-    setPos(m.clientX ? { left: m.clientX, top: m.clientY } : { left: r.left + 16, top: r.bottom });
+    setPos(m.clientX ? clampMenuPos(m.clientX, m.clientY) : clampMenuPos(r.left + 16, r.bottom));
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) open(e);
   };
   const menu = pos && items
-    ? createPortal(<Menu items={items} onClose={() => setPos(null)} style={{ position: "fixed", left: pos.left, top: pos.top }} />, document.body)
+    ? createPortal(
+        <Menu
+          items={items}
+          onClose={() => setPos(null)}
+          style={{ position: "fixed", left: pos.left, top: pos.top, maxHeight: pos.maxHeight, overflowY: "auto" }}
+        />,
+        document.body,
+      )
     : null;
   return { open, onKey, menu };
 }
@@ -99,7 +133,7 @@ export function ListRow(props: ListRowProps) {
       {props.expanded != null || props.leading ? (
         <span className="ed-listrow-leading">
           {props.expanded != null ? <Icon name="chevron-right" size={14} className={cx("ed-chev", props.expanded && "open")} /> : null}
-          {props.leading ? renderIcon(props.leading, 15) : null}
+          {props.leading ? renderIcon(props.leading, 16) : null}
         </span>
       ) : null}
       <div className="ed-listrow-main">

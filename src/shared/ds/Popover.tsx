@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 export interface PopoverProps {
@@ -36,19 +36,33 @@ export function Popover({ title, label, width = DEFAULT_WIDTH, arrow = true, arr
   );
 }
 
-interface PopoverPos { left: number; top: number; ax: number }
+interface PopoverPos { left: number; top?: number; bottom?: number; ax: number; maxHeight: number; flipped: boolean }
 
 export function PopoverButton({ trigger, title, width = DEFAULT_WIDTH, children }: PopoverButtonProps) {
   const ref = useRef<HTMLSpanElement>(null);
   const [pos, setPos] = useState<PopoverPos | null>(null);
   const open = pos !== null;
 
+  const measure = useCallback((): PopoverPos | null => {
+    const el = ref.current;
+    if (!el || !el.isConnected) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0 && document.body.getBoundingClientRect().width > 0) return null;
+    const clampedW = Math.min(width, window.innerWidth - VIEWPORT_MARGIN * 2);
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(r.left, window.innerWidth - clampedW - VIEWPORT_MARGIN));
+    const ax = Math.max(12, Math.min(clampedW - 20, r.left + r.width / 2 - left - 5));
+    const below = window.innerHeight - r.bottom - 8 - VIEWPORT_MARGIN;
+    const above = r.top - 8 - VIEWPORT_MARGIN;
+    const flipped = below < 220 && above > below;
+    const maxHeight = Math.max(140, flipped ? above : below);
+    return flipped
+      ? { left, bottom: window.innerHeight - r.top + 8, ax, maxHeight, flipped: true }
+      : { left, top: r.bottom + 8, ax, maxHeight, flipped: false };
+  }, [width]);
+
   const toggle = () => {
     if (open) { setPos(null); return; }
-    const r = ref.current?.getBoundingClientRect();
-    if (!r) return;
-    const left = Math.min(Math.max(VIEWPORT_MARGIN, r.left), window.innerWidth - width - VIEWPORT_MARGIN);
-    setPos({ left, top: r.bottom + 8, ax: Math.max(12, r.left + r.width / 2 - left - 5) });
+    setPos(measure());
   };
 
   useEffect(() => {
@@ -58,14 +72,34 @@ export function PopoverButton({ trigger, title, width = DEFAULT_WIDTH, children 
       if (ref.current?.contains(target as Node)) return;
       if (!target?.closest?.(".ed-popover")) setPos(null);
     };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setPos(null); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setPos(null);
+      }
+    };
+    const reposition = (e?: Event) => {
+      if (e?.target instanceof Element && e.target.closest(".ed-popover")) return;
+      setPos(measure());
+    };
     document.addEventListener("mousedown", out);
-    document.addEventListener("keydown", key);
+    document.addEventListener("keydown", key, true);
+    window.addEventListener("resize", reposition);
+    window.addEventListener("scroll", reposition, true);
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined" && ref.current) {
+      ro = new ResizeObserver(() => setPos(measure()));
+      ro.observe(ref.current);
+    }
     return () => {
       document.removeEventListener("mousedown", out);
-      document.removeEventListener("keydown", key);
+      document.removeEventListener("keydown", key, true);
+      window.removeEventListener("resize", reposition);
+      window.removeEventListener("scroll", reposition, true);
+      ro?.disconnect();
     };
-  }, [open]);
+  }, [open, measure]);
 
   return (
     <>
@@ -74,7 +108,20 @@ export function PopoverButton({ trigger, title, width = DEFAULT_WIDTH, children 
       </span>
       {pos
         ? createPortal(
-            <Popover title={title} width={width} arrowX={pos.ax} style={{ position: "fixed", left: pos.left, top: pos.top }}>
+            <Popover
+              title={title}
+              width={width}
+              arrow={!pos.flipped}
+              arrowX={pos.ax}
+              style={{
+                position: "fixed",
+                left: pos.left,
+                top: pos.top,
+                bottom: pos.bottom,
+                maxHeight: pos.maxHeight,
+                overflowY: "auto",
+              }}
+            >
               {children}
             </Popover>,
             document.body,
