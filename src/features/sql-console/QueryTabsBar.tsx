@@ -124,7 +124,7 @@ export function QueryTabsBar({
               onDoubleClick={() => startRename(tab)}
               onContextMenu={(e) => openMenu(e, tab.id)}
               onAuxClick={(e) => {
-                if (e.button === MIDDLE_BUTTON) requestClose(tab.id, "self");
+                if (e.button === MIDDLE_BUTTON && !tab.pinned) requestClose(tab.id, "self");
               }}
               title={tab.title}
               className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-[var(--radius-control-sm)] border transition-colors min-w-0 max-w-[180px] group cursor-pointer ${

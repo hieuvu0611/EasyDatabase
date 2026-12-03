@@ -1,6 +1,6 @@
 import { useBackupStore, BackupJob } from "../../stores/backupStore";
 import { useState, useEffect } from "react";
-import { IconButton, JobRow } from "../../shared/ds";
+import { Icon, IconButton, JobRow } from "../../shared/ds";
 import { BackupJobsModal } from "./BackupJobsModal";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ExportJobDetails } from "../export/ExportJobDetails";
@@ -72,7 +72,7 @@ export function BackupProgressWidget() {
               />
             </div>
             <IconButton icon="external" label={t("openTasksManager")} onClick={() => setShowManager(true)} />
-            <IconButton icon="x" label={t("dismiss")} onClick={() => setVisible(false)} />
+            <IconButton icon={<Icon name="x" size={18} />} label={t("dismiss")} onClick={() => setVisible(false)} />
           </div>
           {kind === "export" && <ExportJobDetails job={latestJob} />}
           {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <BackupCancelAction key={latestJob.id} job={latestJob} />}

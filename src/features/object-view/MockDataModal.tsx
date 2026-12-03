@@ -250,9 +250,9 @@ export function MockDataModal({ connId, table, database, onClose, onSuccess }: P
                   type="number"
                   min={1}
                   max={MAX_ROWS}
+                  className="w-24 [&_input]:text-left"
                   aria-label={t("mockDataCountLabel")}
                   value={count}
-                  style={{ width: 96 }}
                   onChange={(e) => setCount(Math.min(MAX_ROWS, Math.max(1, parseInt(e.target.value) || 0)))}
                 />
                 <span className="ed-t-body">{t("mockDataLocaleLabel")}</span>

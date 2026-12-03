@@ -101,56 +101,58 @@ export function ColumnManagerModal({
         </Button>
       }
     >
-      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-        <div style={{ flex: 1 }}>
-          <SearchField
-            value={query}
-            onValueChange={setQuery}
-            placeholder={t("searchColumns")}
-            aria-label={t("searchColumns")}
-          />
+      <div className="flex flex-1 min-h-0 flex-col gap-2">
+        <div className="shrink-0 flex items-center gap-2">
+          <div className="flex-1 min-w-0">
+            <SearchField
+              value={query}
+              onValueChange={setQuery}
+              placeholder={t("searchColumns")}
+              aria-label={t("searchColumns")}
+            />
+          </div>
+          <Button size="sm" variant="borderless" onClick={onShowAll}>{t("showAllColumns")}</Button>
+          <Button size="sm" variant="borderless" onClick={onHideAll}>{t("hideAllColumns")}</Button>
         </div>
-        <Button size="sm" variant="borderless" onClick={onShowAll}>{t("showAllColumns")}</Button>
-        <Button size="sm" variant="borderless" onClick={onHideAll}>{t("hideAllColumns")}</Button>
-      </div>
-      <div role="list" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        {filtered.length === 0 ? (
-          <p style={{ color: "var(--text-tertiary)" }}>{t("colMgrNoMatch")}</p>
-        ) : (
-          filtered.map((name) => {
-            const isPinned = pinnedColumns.includes(name);
-            return (
-              <ColumnManagerRow
-                key={name}
-                name={name}
-                dataType={columnsByName.get(name)?.data_type}
-                isVisible={!hiddenColumns.has(name)}
-                isPk={name === primaryKey || Boolean(columnsByName.get(name)?.is_pk)}
-                isFk={fkColumns.has(name)}
-                isPinned={isPinned}
-                isPinDisabled={isPinLimitReached}
-                colorId={columnColors[name]}
-                isDragging={dragSource === name}
-                isDropTarget={dropTarget === name && dragSource !== name}
-                onToggle={() => onToggleColumn(name)}
-                onTogglePin={onTogglePin ? () => onTogglePin(name) : undefined}
-                onSetColor={onSetColor ? (color) => onSetColor(name, color) : undefined}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData("text/plain", name);
-                  e.dataTransfer.effectAllowed = "move";
-                  setDragSource(name);
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  if (dropTarget !== name) setDropTarget(name);
-                }}
-                onDrop={(e) => handleDrop(name, e)}
-                onDragEnd={clearDrag}
-              />
-            );
-          })
-        )}
+        <div role="list" className="flex flex-1 min-h-0 flex-col gap-0.5 overflow-y-auto pr-1 pb-2">
+          {filtered.length === 0 ? (
+            <p style={{ color: "var(--text-tertiary)" }}>{t("colMgrNoMatch")}</p>
+          ) : (
+            filtered.map((name) => {
+              const isPinned = pinnedColumns.includes(name);
+              return (
+                <ColumnManagerRow
+                  key={name}
+                  name={name}
+                  dataType={columnsByName.get(name)?.data_type}
+                  isVisible={!hiddenColumns.has(name)}
+                  isPk={name === primaryKey || Boolean(columnsByName.get(name)?.is_pk)}
+                  isFk={fkColumns.has(name)}
+                  isPinned={isPinned}
+                  isPinDisabled={isPinLimitReached}
+                  colorId={columnColors[name]}
+                  isDragging={dragSource === name}
+                  isDropTarget={dropTarget === name && dragSource !== name}
+                  onToggle={() => onToggleColumn(name)}
+                  onTogglePin={onTogglePin ? () => onTogglePin(name) : undefined}
+                  onSetColor={onSetColor ? (color) => onSetColor(name, color) : undefined}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData("text/plain", name);
+                    e.dataTransfer.effectAllowed = "move";
+                    setDragSource(name);
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dropTarget !== name) setDropTarget(name);
+                  }}
+                  onDrop={(e) => handleDrop(name, e)}
+                  onDragEnd={clearDrag}
+                />
+              );
+            })
+          )}
+        </div>
       </div>
     </Modal>
   );

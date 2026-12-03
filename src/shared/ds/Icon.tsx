@@ -1,8 +1,8 @@
 import {
   AlertTriangle, ArrowLeftRight, ArrowUpDown, Bot, Check, CheckCircle2, ChevronDown, ChevronLeft,
   ChevronRight, ChevronsDownUp, ChevronsLeft, ChevronsRight, ChevronsUpDown, Columns3, Copy, Database, Download,
-  Eye, EyeOff, ExternalLink, Filter, Folder, FolderPlus, GitFork, History, Info, KeyRound, LogOut,
-  Maximize2, Minus, Monitor, Moon, MoreHorizontal, MoreVertical, PanelLeft, Pencil, Play, Plug, Plus,
+  Eye, EyeOff, ExternalLink, FileCode2, Filter, Folder, FolderPlus, GitFork, History, Info, KeyRound, LogOut,
+  Maximize2, Minus, Monitor, Moon, MoreHorizontal, MoreVertical, PanelLeft, Pencil, Pin, PinOff, Play, Plug, Plus,
   RefreshCw, Search, Settings, Sparkles, Square, Sun, Table2, Terminal, Trash2, Upload, X, XCircle,
   type LucideIcon,
 } from "lucide-react";
@@ -18,8 +18,8 @@ const ICONS: Record<string, LucideIcon> = {
   "more-h": MoreHorizontal, "more-v": MoreVertical, info: Info, "check-circle": CheckCircle2,
   "x-circle": XCircle, alert: AlertTriangle, copy: Copy, database: Database, table: Table2,
   terminal: Terminal, play: Play, stop: Square, settings: Settings, filter: Filter, refresh: RefreshCw,
-  trash: Trash2, pencil: Pencil, download: Download, upload: Upload, folder: Folder,
-  "folder-plus": FolderPlus, plug: Plug, sparkles: Sparkles, history: History, sort: ArrowUpDown,
+  trash: Trash2, pencil: Pencil, pin: Pin, "pin-off": PinOff, download: Download, upload: Upload, folder: Folder,
+  "folder-plus": FolderPlus, "file-code": FileCode2, plug: Plug, sparkles: Sparkles, history: History, sort: ArrowUpDown,
   columns: Columns3, key: KeyRound, bot: Bot, "log-out": LogOut, sun: Sun, moon: Moon,
   monitor: Monitor, external: ExternalLink, maximize: Maximize2, "git-fork": GitFork,
   "arrow-lr": ArrowLeftRight, eye: Eye, "eye-off": EyeOff, "panel-left": PanelLeft,

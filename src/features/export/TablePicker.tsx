@@ -49,7 +49,7 @@ export function TablePicker({ tables, selected, onChange }: Props) {
         <Button size="sm" variant="borderless" onClick={selectVisible}>{t("exportSelectAll")}</Button>
         <Button size="sm" variant="borderless" onClick={clearVisible}>{t("exportSelectNone")}</Button>
       </div>
-      <div className="max-h-[280px] min-h-[160px] flex-1 overflow-y-auto rounded-[var(--radius-surface-compact)] border border-[var(--separator)]">
+      <div className="max-h-[280px] min-h-[160px] flex-1 overflow-y-auto rounded-[var(--radius-surface-compact)] border border-[var(--separator)] p-1">
         {visible.length === 0 ? (
           <p className="ed-t-body m-0 p-3 text-[var(--text-tertiary)]">{t("exportNoTables")}</p>
         ) : (

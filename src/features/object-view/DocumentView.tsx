@@ -47,7 +47,7 @@ export function DocumentView({ object }: { object: OpenObject }) {
     }
     return (
       <div className="flex flex-col gap-3">
-        <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}px, 1fr))`, alignItems: "start" }}>
+        <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${CARD_MIN_WIDTH}px, 1fr))` }}>
           {d.docs.slice(0, d.renderedCount).map((doc, i) => {
             const pk =
               doc[d.primaryKey] !== undefined
@@ -111,7 +111,7 @@ export function DocumentView({ object }: { object: OpenObject }) {
         {result && result.rows.length > 0 ? (
           <span className="inline-flex items-center shrink-0">
             <Checkbox
-              aria-label={t("docSelectAll")}
+              label={t("docSelectAll")}
               checked={d.isAllSelected}
               onChange={(e) => d.setSelectedIds(e.target.checked ? new Set(d.allPageIds) : new Set())}
             />

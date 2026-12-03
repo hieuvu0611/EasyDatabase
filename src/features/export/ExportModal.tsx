@@ -104,7 +104,15 @@ export function ExportModal({ connId, namespace, tables, initialSelection, suppo
 
   const disabledReason =
     selectedTables.length === 0 ? t("exportErrorNoTables") : !outputPath.trim() ? t("exportErrorNoPath") : undefined;
-  const destination = outputPath.trim() || (isSingle ? t("exportFileLabel") : t("exportFolderLabel"));
+  const destination = outputPath.trim();
+  const isOne = selectedTables.length === 1;
+  const summaryKey = destination
+    ? (isOne ? "exportSummaryOne" : "exportSummary")
+    : (isOne ? "exportSummaryOneNoDest" : "exportSummaryNoDest");
+  const summaryText = t(summaryKey)
+    .replace("{count}", String(selectedTables.length))
+    .replace("{format}", options.format.toUpperCase())
+    .replace("{dest}", destination);
 
   return (
     <Modal
@@ -115,11 +123,8 @@ export function ExportModal({ connId, namespace, tables, initialSelection, suppo
       minHeight={420}
       onClose={onClose}
       footerStart={
-        <span className="ed-t-body block max-w-[320px] truncate text-[var(--text-secondary)]" title={destination}>
-          {t("exportSummary")
-            .replace("{count}", String(selectedTables.length))
-            .replace("{format}", options.format.toUpperCase())
-            .replace("{dest}", destination)}
+        <span className="ed-t-body block max-w-[320px] truncate text-[var(--text-secondary)]" title={summaryText}>
+          {summaryText}
         </span>
       }
       footer={
@@ -151,6 +156,7 @@ export function ExportModal({ connId, namespace, tables, initialSelection, suppo
                 label={isSingle ? t("exportFileLabel") : t("exportFolderLabel")}
                 required
                 value={outputPath}
+                placeholder={isSingle ? t("exportFileLabel") : t("exportFolderLabel")}
                 onChange={setOutputPath}
                 onBrowse={handleBrowse}
                 hint={isSingle ? undefined : t("exportFolderDesc").replace("{ext}", ext)}

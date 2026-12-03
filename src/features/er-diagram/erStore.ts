@@ -254,10 +254,13 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
   },
 
   setSelectedTableId: (selectedTableId) =>
-    set(() => ({
-      selectedTableId,
-      ...(selectedTableId ? { aiPanelOpen: false } : {}),
-    })),
+    set((state) => {
+      if (selectedTableId && state.aiArranging) return state;
+      return {
+        selectedTableId,
+        ...(selectedTableId ? { aiPanelOpen: false } : {}),
+      };
+    }),
   setHoveredTableId: (hoveredTableId) => set({ hoveredTableId }),
   setSelectedEdgeId: (selectedEdgeId) => set({ selectedEdgeId }),
 

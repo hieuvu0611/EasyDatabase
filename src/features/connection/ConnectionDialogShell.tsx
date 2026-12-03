@@ -23,11 +23,10 @@ type TestState =
   | { status: "ok"; ms: number }
   | { status: "fail"; error: string };
 
-const MODAL_WIDTH = 640;
+const MODAL_WIDTH = 680;
 const MODAL_MIN_WIDTH = 520;
 const MODAL_MIN_HEIGHT = 420;
-const MODAL_HEIGHT = 600;
-const ENGINE_COLUMN_WIDTH = 168;
+const MODAL_HEIGHT = 640;
 const NOT_VALID_KEYS = { name: "connNeedName", host: "connNeedHost", database: "connNeedDatabase", user: "connNeedUser", url: "connNeedUrl" } as const;
 
 function makeNew(): ConnectionConfig {
@@ -157,7 +156,7 @@ export function ConnectionDialogShell({ onClose, initial }: ConnectionDialogShel
       }
       footer={
         <>
-          <Button variant="borderless" onClick={onClose}>{t("cancelButton")}</Button>
+          <Button variant="secondary" onClick={onClose}>{t("cancelButton")}</Button>
           <Button
             variant="primary"
             onClick={handleSubmit}
@@ -170,12 +169,12 @@ export function ConnectionDialogShell({ onClose, initial }: ConnectionDialogShel
         </>
       }
     >
-      <div className="ed-conn-dialog-body flex gap-5 flex-1 min-h-0 overflow-hidden">
-        <div className="ed-conn-engine-col shrink-0 overflow-y-auto" style={{ width: ENGINE_COLUMN_WIDTH }}>
+      <div className="ed-conn-dialog-body">
+        <div className="ed-conn-engine-col">
           <EngineList value={form.db_type} onChange={handleEngine} />
         </div>
         <div className="flex-1 min-w-0 flex flex-col min-h-0">
-          <div className="flex-1 min-h-0 overflow-y-auto px-0.5 flex flex-col gap-5">
+          <div className="flex-1 min-h-0 overflow-y-auto px-0.5 pb-4 flex flex-col gap-5">
             <ConnectionSection form={form} patch={patch} />
             <ServerSection form={form} patch={patch} uriInput={uriInput} onUriChange={handleUriChange} />
             {uriSsl && <UriSslNotes result={uriSsl} isRedis={form.db_type === "redis"} />}

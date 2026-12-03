@@ -24,9 +24,9 @@ type KnowledgeKind = AgentKnowledgeItem["kind"];
 type NewItem = Omit<AgentKnowledgeItem, "id" | "updated_at">;
 
 const KIND_ICON: Record<KnowledgeKind, React.ReactElement> = {
-  rule: <BookOpen size={15} style={{ color: "var(--icon-amber)" }} />,
-  memory: <Brain size={15} style={{ color: "var(--icon-purple)" }} />,
-  skill: <Wand2 size={15} style={{ color: "var(--icon-purple)" }} />,
+  rule: <BookOpen size={16} style={{ color: "var(--icon-amber)" }} />,
+  memory: <Brain size={16} style={{ color: "var(--icon-purple)" }} />,
+  skill: <Wand2 size={16} style={{ color: "var(--icon-purple)" }} />,
 };
 
 const blankItem = (kind: KnowledgeKind, name: string, content: string): NewItem => ({
@@ -148,7 +148,7 @@ export function AgentKnowledgeSection({ draft, setDraft, showImport = true }: Ag
               />
               <Button
                 data-testid="ai-knowledge-import-btn"
-                icon={<Upload size={15} style={{ color: "var(--icon-blue)" }} />}
+                icon={<Upload size={16} style={{ color: "var(--icon-blue)" }} />}
                 onClick={() => fileInputRef.current?.click()}
               >
                 {t("aiKnowledgeImportFileBtn")}
@@ -159,7 +159,7 @@ export function AgentKnowledgeSection({ draft, setDraft, showImport = true }: Ag
             label={t("aiKnowledgeNewBtn")}
             items={newMenu}
             trigger={
-              <Button variant="primary" icon={<Plus size={15} />} data-testid="ai-knowledge-new-btn">
+              <Button variant="primary" icon={<Plus size={16} />} data-testid="ai-knowledge-new-btn">
                 {t("aiKnowledgeNewBtn")}
               </Button>
             }

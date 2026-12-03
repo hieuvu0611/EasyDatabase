@@ -1,5 +1,5 @@
 import { PlugZap } from "lucide-react";
-import { Button, Checkbox, Input, useToast } from "../../shared/ds";
+import { Button, IconTile, Input, Switch, useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import type { S3Config } from "../../stores/settingsStore";
 import { FIELD_LABEL_CLS, S3AuthFields } from "./S3AuthFields";
@@ -47,18 +47,14 @@ export function S3Setting({ value, onChange }: Props) {
     <section className="space-y-3.5">
       <div className="flex items-center justify-between gap-2.5 pb-2.5 border-b border-border/70">
         <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-[var(--radius-md)] bg-accent/10 text-accent">
-            <PlugZap size={16} />
-          </div>
+          <IconTile icon="plug" tone="accent" size="md" />
           <h3 className="text-xs font-semibold text-fg">{t("s3SectionTitle")}</h3>
         </div>
-        <div className="px-3 py-1.5 rounded-[var(--radius-md)] border border-border bg-elevated">
-          <Checkbox
-            checked={value !== null}
-            onChange={(e) => onChange(e.target.checked ? NEW_S3_CONFIG : null)}
-            label={t("s3Enable")}
-          />
-        </div>
+        <Switch
+          checked={value !== null}
+          onChange={(checked) => onChange(checked ? NEW_S3_CONFIG : null)}
+          label={t("s3Enable")}
+        />
       </div>
 
       {value && (
@@ -79,7 +75,7 @@ export function S3Setting({ value, onChange }: Props) {
           </div>
           <S3AuthFields value={value} onChange={onChange} />
           <div className="flex items-center gap-3 pt-1">
-            <Button variant="secondary" icon={<PlugZap size={17} style={{ color: "var(--icon-amber)" }} />} onClick={() => void handleTest()}>
+            <Button variant="secondary" icon={<PlugZap size={16} style={{ color: "var(--icon-amber)" }} />} onClick={() => void handleTest()}>
               {t("s3TestBtn")}
             </Button>
             <span className="text-desc text-muted">{t("s3SaveSettingsFirst")}</span>

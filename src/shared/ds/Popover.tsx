@@ -7,6 +7,7 @@ export interface PopoverProps {
   width?: number;
   arrow?: boolean;
   arrowX?: number;
+  maxHeight?: number;
   style?: CSSProperties;
   children?: ReactNode;
 }
@@ -21,7 +22,7 @@ export interface PopoverButtonProps {
 const DEFAULT_WIDTH = 280;
 const VIEWPORT_MARGIN = 8;
 
-export function Popover({ title, label, width = DEFAULT_WIDTH, arrow = true, arrowX = 24, style, children }: PopoverProps) {
+export function Popover({ title, label, width = DEFAULT_WIDTH, arrow = true, arrowX = 24, maxHeight, style, children }: PopoverProps) {
   return (
     <div
       role="dialog"
@@ -30,8 +31,10 @@ export function Popover({ title, label, width = DEFAULT_WIDTH, arrow = true, arr
       style={{ "--w": `${width}px`, ...style } as CSSProperties}
     >
       {arrow ? <span className="ed-popover-arrow" style={{ "--ax": `${arrowX}px` } as CSSProperties} /> : null}
-      {title ? <div className="ed-popover-title">{title}</div> : null}
-      {children}
+      <div style={maxHeight ? { maxHeight: Math.max(120, maxHeight - 24), overflowY: "auto" } : undefined}>
+        {title ? <div className="ed-popover-title">{title}</div> : null}
+        {children}
+      </div>
     </div>
   );
 }
@@ -113,13 +116,12 @@ export function PopoverButton({ trigger, title, width = DEFAULT_WIDTH, children 
               width={width}
               arrow={!pos.flipped}
               arrowX={pos.ax}
+              maxHeight={pos.maxHeight}
               style={{
                 position: "fixed",
                 left: pos.left,
                 top: pos.top,
                 bottom: pos.bottom,
-                maxHeight: pos.maxHeight,
-                overflowY: "auto",
               }}
             >
               {children}

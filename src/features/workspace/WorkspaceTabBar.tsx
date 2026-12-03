@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo, type MouseEvent } from "react";
+import { useState, useCallback, useEffect, useMemo, useSyncExternalStore, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { ConfirmDialog, Menu, TabBar, type MenuEntry, type WorkspaceTab, type Env } from "../../shared/ds";
 import { useWorkspaceStore, type OpenObject } from "../../stores/workspaceStore";
@@ -8,7 +8,7 @@ import { useToast } from "../../shared/ds";
 import { useTabDrag } from "../../shared/ui/tabs/useTabDrag";
 import { idsToClose, type CloseMode } from "../../shared/ui/tabs/tabOps";
 import { getTabContextBadge, type TabConnectionInfo } from "./workspaceObjects";
-import { hasUnsavedWork } from "./unsavedWork";
+import { getUnsavedWorkVersion, hasUnsavedWork, subscribeUnsavedWork } from "./unsavedWork";
 
 const MIDDLE_BUTTON = 1;
 
@@ -34,6 +34,7 @@ export function WorkspaceTabBar() {
   const savedConnections = useConnectionStore((s) => s.savedConnections);
   const activeConnections = useConnectionStore((s) => s.activeConnections);
   const setActiveConnectionId = useConnectionStore((s) => s.setActiveConnectionId);
+  const unsavedVersion = useSyncExternalStore(subscribeUnsavedWork, getUnsavedWorkVersion);
   const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const [pendingClose, setPendingClose] = useState<string[] | null>(null);
   const { dragProps } = useTabDrag(moveObject);
@@ -89,12 +90,12 @@ export function WorkspaceTabBar() {
           kind: toKind(o),
           title: o.label,
           subtitle: getTabContextBadge(o, openObjects, tabConnections, activeConnections.length) ?? undefined,
-          dirty: hasUnsavedWork([o.id]),
+          dirty: unsavedVersion >= 0 && hasUnsavedWork([o.id]),
           env: toEnv(conn?.environment),
           pinned: o.pinned,
         };
       }),
-    [openObjects, tabConnections, activeConnections.length]
+    [openObjects, tabConnections, activeConnections.length, unsavedVersion]
   );
 
   const menuItems = (o: OpenObject): MenuEntry[] => {

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, type ReactNode, type PointerEvent } from "react";
+import { useTranslation } from "../../hooks/useTranslation";
 
 interface ResizableSplitProps {
   left: ReactNode;
@@ -11,9 +12,13 @@ interface ResizableSplitProps {
 
 const DEFAULT_WIDTH = 280;
 const MIN_RIGHT_WIDTH = 320;
+const NARROW_VIEWPORT = 900;
+const MIN_NARROW_RIGHT_WIDTH = 480;
 
 export function ResizableSplit({ left, right, leftWidth, onLeftWidthChange, min = 200, max = 520 }: ResizableSplitProps) {
+  const { t } = useTranslation();
   const [localWidth, setLocalWidth] = useState(leftWidth);
+  const [viewportW, setViewportW] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
   const dragging = useRef(false);
   const currentWidthRef = useRef(leftWidth);
 
@@ -24,8 +29,19 @@ export function ResizableSplit({ left, right, leftWidth, onLeftWidthChange, min 
     }
   }, [leftWidth]);
 
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth > 0) setViewportW(window.innerWidth);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   const clampWidth = (raw: number) => {
-    const viewportCap = typeof window !== "undefined" ? Math.max(min, window.innerWidth - MIN_RIGHT_WIDTH) : max;
+    const viewportCap =
+      viewportW <= NARROW_VIEWPORT
+        ? Math.max(min, Math.min(Math.floor(viewportW * 0.28), viewportW - MIN_NARROW_RIGHT_WIDTH))
+        : Math.max(min, viewportW - MIN_RIGHT_WIDTH);
     return Math.min(max, viewportCap, Math.max(min, raw));
   };
 
@@ -60,7 +76,7 @@ export function ResizableSplit({ left, right, leftWidth, onLeftWidthChange, min 
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize sidebar"
+        aria-label={t("shellResizeSidebar")}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={stop}

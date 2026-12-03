@@ -139,6 +139,7 @@ export interface ColumnColorDef {
   id: ColumnColorId;
   labelKey: ColumnColorLabelKey;
   dotClass: string;
+  tintVar: string;
   headerBorderClass: string;
   headerBgClass: string;
   cellBgClass: string;
@@ -150,8 +151,9 @@ export const COLUMN_COLORS: ColumnColorDef[] = [
     id: "blue",
     labelKey: "colorBlue",
     dotClass: "bg-accent",
+    tintVar: "var(--accent)",
     headerBorderClass: "border-t-[3px] border-t-accent",
-    headerBgClass: "bg-accent/10",
+    headerBgClass: "bg-[color-mix(in_srgb,var(--surface)_90%,var(--accent))]",
     cellBgClass: "bg-accent/[0.04]",
     cellBorderClass: "border-l-2 border-l-accent/60",
   },
@@ -159,8 +161,9 @@ export const COLUMN_COLORS: ColumnColorDef[] = [
     id: "emerald",
     labelKey: "colorEmerald",
     dotClass: "bg-ok",
+    tintVar: "var(--success)",
     headerBorderClass: "border-t-[3px] border-t-ok",
-    headerBgClass: "bg-ok/10",
+    headerBgClass: "bg-[color-mix(in_srgb,var(--surface)_90%,var(--success))]",
     cellBgClass: "bg-ok/[0.04]",
     cellBorderClass: "border-l-2 border-l-ok/60",
   },
@@ -168,8 +171,9 @@ export const COLUMN_COLORS: ColumnColorDef[] = [
     id: "amber",
     labelKey: "colorAmber",
     dotClass: "bg-warn",
+    tintVar: "var(--warning)",
     headerBorderClass: "border-t-[3px] border-t-warn",
-    headerBgClass: "bg-warn/10",
+    headerBgClass: "bg-[color-mix(in_srgb,var(--surface)_90%,var(--warning))]",
     cellBgClass: "bg-warn/[0.04]",
     cellBorderClass: "border-l-2 border-l-warn/60",
   },
@@ -177,8 +181,9 @@ export const COLUMN_COLORS: ColumnColorDef[] = [
     id: "rose",
     labelKey: "colorRose",
     dotClass: "bg-danger",
+    tintVar: "var(--destructive)",
     headerBorderClass: "border-t-[3px] border-t-danger",
-    headerBgClass: "bg-danger/10",
+    headerBgClass: "bg-[color-mix(in_srgb,var(--surface)_90%,var(--destructive))]",
     cellBgClass: "bg-danger/[0.04]",
     cellBorderClass: "border-l-2 border-l-danger/60",
   },
@@ -186,8 +191,9 @@ export const COLUMN_COLORS: ColumnColorDef[] = [
     id: "purple",
     labelKey: "colorPurple",
     dotClass: "bg-[var(--syntax-keyword)]",
+    tintVar: "var(--syntax-keyword)",
     headerBorderClass: "border-t-[3px] border-t-[var(--syntax-keyword)]",
-    headerBgClass: "bg-[color-mix(in_srgb,var(--syntax-keyword)_10%,transparent)]",
+    headerBgClass: "bg-[color-mix(in_srgb,var(--surface)_90%,var(--syntax-keyword))]",
     cellBgClass: "bg-[color-mix(in_srgb,var(--syntax-keyword)_4%,transparent)]",
     cellBorderClass: "border-l-2 border-l-[color-mix(in_srgb,var(--syntax-keyword)_60%,transparent)]",
   },

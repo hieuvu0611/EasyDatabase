@@ -253,7 +253,7 @@ export function AgentComposer(props: AgentComposerProps) {
           />
         </div>
         <Button
-          variant="primary" icon={<Send size={15} />}
+          variant="primary" icon={<Send size={16} />}
           data-testid="agent-send-btn" aria-label={t("agentSendBtnLabel")}
           onClick={send}
           disabled={sending || !input.trim()}

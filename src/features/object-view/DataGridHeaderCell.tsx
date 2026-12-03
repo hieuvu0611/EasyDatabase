@@ -32,7 +32,7 @@ export const DataGridHeaderCell = memo(function DataGridHeaderCell(p: HeaderCell
     : p.isSticky
     ? "border-r border-separator"
     : "border-r border-separator/40";
-  const bgCls = colorDef ? `bg-[var(--surface)] ${colorDef.headerBorderClass} ${colorDef.headerBgClass}` : "bg-[var(--surface)]";
+  const bgCls = colorDef ? `${colorDef.headerBorderClass} ${colorDef.headerBgClass}` : "bg-[var(--surface)]";
 
   return (
     <th
@@ -49,10 +49,10 @@ export const DataGridHeaderCell = memo(function DataGridHeaderCell(p: HeaderCell
         onDragStart={(e) => p.onDragStart(c, e)}
         onDragEnd={p.onDragEnd}
         style={{ WebkitUserDrag: "element" } as React.CSSProperties}
-        className="absolute left-0 top-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing text-muted opacity-0 group-hover:opacity-70 hover:!opacity-100 transition-opacity p-0.5"
+        className="absolute left-0 top-1/2 -translate-y-1/2 w-3 flex items-center justify-center cursor-grab active:cursor-grabbing text-muted opacity-0 group-hover:opacity-70 hover:!opacity-100 transition-opacity"
         title={t("dragToReorder")}
       >
-        <GripVertical size={14} />
+        <GripVertical size={12} />
       </div>
       <div
         className="flex items-center gap-1.5 truncate min-w-0 cursor-pointer select-none pr-1"

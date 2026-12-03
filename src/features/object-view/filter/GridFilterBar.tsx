@@ -112,7 +112,10 @@ export function GridFilterBar({
       setAnchorRect(null);
       return;
     }
-    const updateAnchor = () => {
+    const updateAnchor = (e?: Event) => {
+      if (e?.type === "scroll" && e.target instanceof Node && popoverRef.current?.contains(e.target)) {
+        return;
+      }
       const el = containerRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
@@ -134,7 +137,7 @@ export function GridFilterBar({
     updateAnchor();
     window.addEventListener("resize", updateAnchor);
     window.addEventListener("scroll", updateAnchor, true);
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateAnchor) : null;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => updateAnchor()) : null;
     if (ro && containerRef.current) ro.observe(containerRef.current);
     return () => {
       window.removeEventListener("resize", updateAnchor);
@@ -159,7 +162,7 @@ export function GridFilterBar({
     }
   }, [connId, table]);
 
-  // Close popups on click outside
+  // Close popups on click outside or Escape
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -170,11 +173,28 @@ export function GridFilterBar({
         setShowSuggestions(false);
         setShowOrderSuggestions(false);
         setShowErrorTooltip(false);
+        setShowOptions(false);
+        setShowAiPrompt(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && (showOptions || showAiPrompt || showHistory || showSuggestions || showOrderSuggestions)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowOptions(false);
+        setShowAiPrompt(false);
+        setShowHistory(false);
+        setShowSuggestions(false);
+        setShowOrderSuggestions(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [showOptions, showAiPrompt, showHistory, showSuggestions, showOrderSuggestions]);
 
   const updateSuggestions = useCallback(
     (currentVal: string, cursorOffset: number) => {
@@ -726,7 +746,7 @@ export function GridFilterBar({
       : null;
 
   return (
-    <div ref={containerRef} className="relative flex items-center flex-1 min-w-0 max-w-2xl mx-1">
+    <div ref={containerRef} className="relative flex items-center flex-1 min-w-[160px] max-w-2xl mx-1">
       <Input
         ref={inputRef}
         size="md"

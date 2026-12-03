@@ -19,7 +19,7 @@ import { useDataGridStore } from "./dataGridStore";
 import { useToast } from "../../shared/ds";
 import type { QueryResult, ColumnInfo, ForeignKeyInfo, Row } from "../../shared/types";
 import { buildColumnIndex, cellByName, rowToObject, objectToRow, uniqueColumnKeys } from "../../shared/resultSet";
-import type { OpenObject } from "../../stores/workspaceStore";
+import { useWorkspaceStore, type OpenObject } from "../../stores/workspaceStore";
 import { buildCellFilter } from "./filter/filterUtils";
 import {
   getSavedColumnOrder,
@@ -617,6 +617,15 @@ export function DataGrid({
     canDeleteRow: rowActions.canDelete,
   };
 
+  const activeObjectId = useWorkspaceStore((s) => s.activeObjectId);
+  useEffect(() => {
+    if (activeObjectId !== object.id) {
+      setShowColumnManager(false);
+      setExpandedCell(null);
+      setContextMenu(null);
+    }
+  }, [activeObjectId, object.id]);
+
   return (
     <>
       <DataGridToolbar
@@ -647,7 +656,7 @@ export function DataGrid({
       {/* Keep sticky headers/cells below the toolbar's autocomplete and history. */}
       <div ref={tableContainerRef} className="isolate flex-1 overflow-auto flex flex-col">
         {visibleCols.length > 0 && (
-        <table ref={tableRef} className="shrink-0 text-left border-separate border-spacing-0 ed-grid-table" style={{ width: tableWidth }}>
+        <table ref={tableRef} className="table-fixed shrink-0 text-left border-separate border-spacing-0 ed-grid-table" style={{ width: tableWidth }}>
           <colgroup>
             <col style={{ width: CHECKBOX_COL_WIDTH }} />
             {pinnedCols.map(renderCol)}
@@ -659,7 +668,7 @@ export function DataGrid({
           <thead className="sticky top-0 bg-[var(--surface)] shadow-sm z-40">
             <tr>
               <th
-                style={{ position: "sticky", left: 0, zIndex: 35 }}
+                style={{ position: "sticky", left: 0, zIndex: 35, width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH }}
                 className="p-0 shrink-0 select-none bg-[var(--surface)] border-r border-b border-separator"
               >
                 <div className="flex items-center justify-center w-full h-8">

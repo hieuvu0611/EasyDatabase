@@ -9,14 +9,15 @@ const ENV_TONE: Record<Env, Tone> = {
 };
 
 export interface EnvironmentBadgeProps {
-  env: Env;
+  env: Env | (string & {});
   label?: string;
   size?: "sm" | "xs";
 }
 
 export function EnvironmentBadge({ env, label, size = "xs" }: EnvironmentBadgeProps) {
   const { t } = useTranslation();
-  const key = env in ENV_TONE ? env : "development";
+  const normalized = env === "prod" ? "production" : env === "dev" ? "development" : env;
+  const key = normalized in ENV_TONE ? (normalized as Env) : "development";
   const isProd = key === "production";
   const defaultLabel =
     key === "production" ? t("dsEnvProduction") : key === "staging" ? t("dsEnvStaging") : t("dsEnvDevelopment");

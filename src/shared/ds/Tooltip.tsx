@@ -54,7 +54,16 @@ export function Tooltip({ label, shortcut, placement, delay, open, children }: T
     const hide = () => { clearTimeout(timer.current); setShow(false); };
     window.addEventListener("scroll", hide, true);
     window.addEventListener("resize", hide);
-    return () => { window.removeEventListener("scroll", hide, true); window.removeEventListener("resize", hide); };
+    window.addEventListener("pointerdown", hide, true);
+    window.addEventListener("keydown", hide, true);
+    window.addEventListener("blur", hide);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("pointerdown", hide, true);
+      window.removeEventListener("keydown", hide, true);
+      window.removeEventListener("blur", hide);
+    };
   }, [isOpen, open]);
 
   return (
@@ -65,7 +74,8 @@ export function Tooltip({ label, shortcut, placement, delay, open, children }: T
       onMouseLeave={leave}
       onFocus={enter}
       onBlur={leave}
-      onMouseDown={leave}
+      onPointerDown={leave}
+      onClick={leave}
     >
       {children}
       {isOpen && label

@@ -25,7 +25,7 @@ interface Props {
   onChange: (name: string, patch: Partial<MockColumnState>) => void;
 }
 
-const GRID = "grid grid-cols-[minmax(120px,1.4fr)_minmax(80px,0.8fr)_minmax(150px,1.4fr)_72px_72px_minmax(160px,1.6fr)] items-center gap-3 px-3";
+const GRID = "grid grid-cols-[minmax(116px,1.15fr)_minmax(126px,1.15fr)_minmax(140px,1.2fr)_64px_56px_minmax(170px,1.4fr)] items-center gap-3 px-3";
 
 const toNumber = (raw: string) => parseFloat(raw) || 0;
 const toPercent = (raw: string) => Math.min(100, Math.max(0, parseInt(raw) || 0));
@@ -57,7 +57,7 @@ export function MockColumnsTable({ columns, onChange }: Props) {
     const gen = col.generator_type;
     if (gen === "number" || gen === "custom_range") {
       return (
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-2">
           <Input
             size="sm"
             type="number"
@@ -126,7 +126,7 @@ export function MockColumnsTable({ columns, onChange }: Props) {
   return (
     <div className="flex min-h-[180px] flex-1 flex-col overflow-hidden rounded-[var(--radius-surface-compact)] border border-[var(--separator)]">
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className="min-w-[640px]">
+        <div className="min-w-[720px] pr-1">
           <div className={`${GRID} ed-t-caption sticky top-0 z-[var(--z-canvas-overlay)] bg-[var(--surface-secondary)] py-2 text-[var(--text-secondary)]`}>
             <div>{t("mockDataColumnHeader")}</div>
             <div>{t("mockDataTypeHeader")}</div>
@@ -144,7 +144,7 @@ export function MockColumnsTable({ columns, onChange }: Props) {
                   {col.is_pk && <KeyBadge kind="PK" />}
                   {col.is_fk && <KeyBadge kind="FK" />}
                 </div>
-                <div className="truncate text-[var(--text-secondary)]" title={col.data_type}>{col.data_type}</div>
+                <div className="truncate font-mono text-[var(--text-secondary)]" title={col.data_type}>{col.data_type}</div>
                 <div className="min-w-0">
                   {col.is_fk ? (
                     <Badge size="xs" mono title={`${col.fk_info?.referenced_table}.${col.fk_info?.referenced_columns}`}>
@@ -166,7 +166,7 @@ export function MockColumnsTable({ columns, onChange }: Props) {
                     type="number"
                     min={0}
                     max={100}
-                    className="w-full min-w-0"
+                    className="w-full min-w-0 [&_input]:text-center"
                     aria-label={`${t("mockDataNullHeader")}: ${col.name}`}
                     disabled={isLocked || !col.nullable}
                     value={col.null_percentage}

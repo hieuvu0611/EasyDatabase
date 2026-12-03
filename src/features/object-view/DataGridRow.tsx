@@ -4,6 +4,7 @@ import { useTranslation } from "../../hooks/useTranslation";
 import type { ColumnInfo, ForeignKeyInfo, Row } from "../../shared/types";
 import { cellByName, type ColumnIndex } from "../../shared/resultSet";
 import { COLUMN_COLORS } from "./columnOrderStore";
+import { CHECKBOX_COL_WIDTH } from "./gridLayout";
 import { DataGridCell } from "./DataGridCell";
 
 const EMPTY_FK_OPTIONS: { value: string; label: string }[] = [];
@@ -60,6 +61,13 @@ function rowStateBg(isDeleted: boolean, isRowSelected: boolean, isNewRow: boolea
   return isAltRow ? "bg-[var(--row-alt)]" : "bg-[var(--surface)]";
 }
 
+function rowBaseColor(isDeleted: boolean, isRowSelected: boolean, isNewRow: boolean, isAltRow: boolean): string {
+  if (isDeleted) return "color-mix(in srgb, var(--surface) 88%, var(--destructive))";
+  if (isRowSelected) return "color-mix(in srgb, var(--surface) 84%, var(--accent))";
+  if (isNewRow) return "color-mix(in srgb, var(--surface) 88%, var(--success))";
+  return isAltRow ? "var(--row-alt)" : "var(--surface)";
+}
+
 export const DataGridRow = memo(function DataGridRow({
   index: i,
   row,
@@ -91,24 +99,40 @@ export const DataGridRow = memo(function DataGridRow({
     const isSticky = stickyLeftOffsets.has(c);
     const assignedColor = columnColors[c];
     const colorDef = assignedColor ? COLUMN_COLORS.find((def) => def.id === assignedColor) : null;
-    const stickyBg = isSticky ? rowStateBg(isDeleted, isRowSelected, isNewRow, isAltRow) : "";
+    const isSelectedCol = selectedColumn === c;
+    const baseBg = rowBaseColor(isDeleted, isRowSelected, isNewRow, isAltRow);
+    const stickyStyle = isSticky
+      ? {
+          position: "sticky" as const,
+          left: stickyLeftOffsets.get(c) ?? 0,
+          zIndex: 20,
+          backgroundColor: isSelectedCol
+            ? `color-mix(in srgb, ${baseBg} 95%, var(--accent))`
+            : colorDef
+              ? `color-mix(in srgb, ${baseBg} 96%, ${colorDef.tintVar})`
+              : baseBg,
+        }
+      : undefined;
+    const cellBgCls = isSticky
+      ? ""
+      : `${colorDef ? colorDef.cellBgClass : ""} ${isSelectedCol ? "bg-accent/5" : ""}`;
     const isForeignKey = fkMap.has(c);
 
     return (
       <td
         key={c}
         // Widths come from the table's <colgroup>; per-cell widths would make a resize restyle every cell.
-        style={isSticky ? { position: "sticky", left: stickyLeftOffsets.get(c) ?? 0, zIndex: 20 } : undefined}
+        style={stickyStyle}
         onClick={() => handlers.onCellClick(i, c)}
         onContextMenu={(e) => handlers.onCellContextMenu(e, i, c, row)}
-        className={`px-3 py-0.5 text-table font-mono text-fg/90 select-text border-b border-border/50 ${stickyBg} ${
+        className={`px-3 py-0.5 text-table font-mono text-fg/90 select-text border-b border-border/50 ${
           lastPinnedCol === c
             ? "border-r-2 border-r-accent/70 shadow-[3px_0_6px_-2px_var(--separator)]"
             : isSticky
             ? "border-r border-border/40"
             : "border-r border-border/15"
-        } ${colorDef ? `${colorDef.cellBgClass} ${colorDef.cellBorderClass}` : ""} ${
-          selectedColumn === c ? "outline outline-1 -outline-offset-1 outline-accent bg-accent/5" : ""
+        } ${colorDef ? colorDef.cellBorderClass : ""} ${cellBgCls} ${
+          isSelectedCol ? "outline outline-1 -outline-offset-1 outline-accent" : ""
         }`}
       >
         <div className="w-full overflow-hidden">
@@ -131,7 +155,7 @@ export const DataGridRow = memo(function DataGridRow({
   return (
     <tr className={rowClass}>
       <td
-        style={{ position: "sticky", left: 0, zIndex: 25 }}
+        style={{ position: "sticky", left: 0, zIndex: 25, width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH }}
         className={`p-0 shrink-0 leading-none select-none border-r border-b border-border/40 ${rowStateBg(
           isDeleted, isRowSelected, isNewRow, isAltRow
         )}`}

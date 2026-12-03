@@ -118,7 +118,7 @@ export const DocumentCard = memo(function DocumentCard({
   return (
     <>
       <div
-        className="ed-card"
+        className="ed-card flex flex-col h-full"
         style={{ background: isSelected ? "var(--selection)" : undefined }}
       >
         <header className="ed-card-head" style={{ padding: "6px var(--space-3)" }}>
@@ -136,7 +136,7 @@ export const DocumentCard = memo(function DocumentCard({
           {onEdit ? <IconButton size="sm" icon="pencil" label={t("docEditJson")} onClick={() => setShowEdit(true)} /> : null}
           {onDelete ? <IconButton size="sm" icon="trash" label={t("docDeleteDoc")} disabled={deleting} onClick={() => setShowDelete(true)} /> : null}
         </header>
-        <div style={{ padding: "var(--space-2) var(--space-3)" }}>
+        <div className="flex flex-1 flex-col" style={{ padding: "var(--space-2) var(--space-3)" }}>
           <div className="ed-kv" style={{ gridTemplateColumns: "minmax(80px, max-content) minmax(0, 1fr) auto" }}>
             {shown.map(([key, value]) => {
               const bson = detectBsonType(value);
@@ -163,7 +163,7 @@ export const DocumentCard = memo(function DocumentCard({
               );
             })}
           </div>
-          <div className="flex items-center gap-2 flex-wrap" style={{ paddingTop: entries.length > 0 ? "var(--space-2)" : 0 }}>
+          <div className="mt-auto flex items-center gap-2 flex-wrap" style={{ paddingTop: entries.length > 0 ? "var(--space-2)" : 0 }}>
             {hiddenCount > 0 ? (
               <Button size="sm" variant="borderless" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
                 {expanded ? t("docShowLess") : t("docShowAll").replace("{n}", String(entries.length))}

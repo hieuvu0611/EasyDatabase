@@ -676,18 +676,14 @@ function ErDiagramWorkspaceInner({
                       onOpenPopout={handleOpenPopout}
                       onToggleFullscreen={handleToggleFullscreen}
                     />
-                    <MiniMapPanel
-                      isVisible={
-                        isMiniMapVisible &&
-                        canvasWidth >= 560 &&
-                        !selectedTableId &&
-                        !aiPanelOpen &&
-                        !aiArranging
-                      }
-                      canvasRef={miniMapCanvasRef}
-                      onPointerDownCanvas={handleMiniMapPointerDown}
-                      onSetVisible={setIsMiniMapVisible}
-                    />
+                    {!(canvasWidth < 560 || Boolean(selectedTableId) || aiPanelOpen || aiArranging) && (
+                      <MiniMapPanel
+                        isVisible={isMiniMapVisible}
+                        canvasRef={miniMapCanvasRef}
+                        onPointerDownCanvas={handleMiniMapPointerDown}
+                        onSetVisible={setIsMiniMapVisible}
+                      />
+                    )}
                   </div>
                 )}
               </div>

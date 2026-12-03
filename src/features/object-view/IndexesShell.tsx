@@ -98,8 +98,8 @@ export function IndexesShell({ object }: { object: OpenObject }) {
                       <td className="px-3 py-1.5 text-table text-muted whitespace-nowrap">{ix.index_type}</td>
                       <td className="px-3 py-1.5 whitespace-nowrap">
                         <span className="flex gap-1">
-                          {isPrimaryIndex(ix) && <Badge>{t("indexesPrimary")}</Badge>}
-                          {ix.is_unique && <Badge>{t("indexesUnique")}</Badge>}
+                          {isPrimaryIndex(ix) && <Badge tone="warning">{t("indexesPrimary")}</Badge>}
+                          {ix.is_unique && <Badge tone="accent">{t("indexesUnique")}</Badge>}
                         </span>
                       </td>
                     </tr>

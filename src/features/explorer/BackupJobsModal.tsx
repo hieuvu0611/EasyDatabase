@@ -57,7 +57,9 @@ export function BackupJobsModal({ onClose }: Props) {
           error={warning ? [t(warning), job.error].filter(Boolean).join(" ") : job.error}
         />
         {kind === "export" && <div className="px-4 pb-2"><ExportJobDetails job={job} /></div>}
-        {(kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && <div className="px-4 pb-2"><BackupCancelAction job={job} /></div>}
+        {job.status === "running" && (kind === "backup" || kind === "restore" || kind === "upload" || kind === "download") && (
+          <div className="px-4 pb-2"><BackupCancelAction job={job} /></div>
+        )}
       </div>
     );
   };
