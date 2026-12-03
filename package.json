@@ -18,7 +18,8 @@
     "test": "vitest",
     "test:run": "vitest run",
     "test:ui": "vitest --ui",
-    "test:e2e": "kill $(lsof -ti :1420) 2>/dev/null; kill $(lsof -ti :4445) 2>/dev/null; killall easydatabase 2>/dev/null; bun run dev & VITE_PID=$!; sleep 3; wdio run wdio.conf.ts; status=$?; kill $VITE_PID; exit $status"
+    "test:e2e": "kill $(lsof -ti :1420) 2>/dev/null; kill $(lsof -ti :4445) 2>/dev/null; killall easydatabase 2>/dev/null; bun run dev & VITE_PID=$!; sleep 3; wdio run wdio.conf.ts; status=$?; kill $VITE_PID; exit $status",
+    "wt": "bash scripts/wt.sh"
   },
   "dependencies": {
     "@codemirror/lang-sql": "^6.10.0",

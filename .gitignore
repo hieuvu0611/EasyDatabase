@@ -23,18 +23,10 @@ dist-ssr
 *.sln
 *.sw?
 
-# Auto Claude generated files
-.auto-claude/
-.auto-claude-security.json
-.auto-claude-status
-.claude_settings.json
+# Worktrees & local shared caches (never committed)
 .worktrees/
-.security-key
-logs/security/
-.agents/
-.hallmark/
-
-docs/
+.cache/
+.cargo/config.toml
 
 # --- Open-source cleanup: AI-agent tooling, internal notes, unused assets ---
 # AI assistant config / memory / plans
@@ -44,6 +36,8 @@ docs/
 .hallmark/
 .mcp.json
 .claude_settings.json
+.security-key
+logs/security/
 CLAUDE.md
 AGENTS.md
 .cursor/
@@ -52,12 +46,13 @@ AGENTS.md
 .auto-claude*
 src-tauri/src/.auto-claude-security.json
 
-# Internal docs: only README.md is kept (root-anchored so nested LICENSES.md stays)
+# Internal docs: only README.md and CONTRIBUTING.md are kept (root-anchored so nested LICENSES.md stays)
 /*.md
 !/README.md
 !/CONTRIBUTING.md
 docs/
 design/
+plans/
 
 # Unused template assets
 public/tauri.svg
