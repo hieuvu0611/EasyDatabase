@@ -134,7 +134,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="ed-toast-stack fixed bottom-9 right-4 z-[var(--z-toast)] max-w-[calc(100vw-32px)] pointer-events-none"
+          className="ed-toast-stack fixed bottom-[88px] right-4 z-[var(--z-toast)] max-w-[calc(100vw-32px)] pointer-events-none"
         >
           {toasts.map((t) => (
             <div key={t.id} className="pointer-events-auto">

@@ -18,12 +18,13 @@ export interface SegmentedControlProps {
   onChange: (v: string) => void;
   size?: "sm" | "md";
   fullWidth?: boolean;
+  wrap?: boolean;
   label?: string;
 }
 
 const ARROW_STEP: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1 };
 
-export function SegmentedControl({ options, value, onChange, size = "md", fullWidth, label }: SegmentedControlProps) {
+export function SegmentedControl({ options, value, onChange, size = "md", fullWidth, wrap, label }: SegmentedControlProps) {
   const opts = options ?? [];
 
   const onKey = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -43,7 +44,7 @@ export function SegmentedControl({ options, value, onChange, size = "md", fullWi
     <div
       role="radiogroup"
       aria-label={label}
-      className={cx("ed-seg", size === "sm" && "ed-seg-sm", fullWidth && "full")}
+      className={cx("ed-seg", size === "sm" && "ed-seg-sm", fullWidth && "full", wrap && "is-wrap")}
     >
       {opts.map((o, i) => {
         const isOn = o.value === value;

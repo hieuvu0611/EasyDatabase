@@ -746,7 +746,7 @@ export function GridFilterBar({
       : null;
 
   return (
-    <div ref={containerRef} className="relative flex items-center flex-1 min-w-[160px] max-w-2xl mx-1">
+    <div ref={containerRef} className="ed-grid-filter-wrap relative flex items-center flex-1 min-w-[160px] max-w-2xl mx-1">
       <Input
         ref={inputRef}
         size="md"

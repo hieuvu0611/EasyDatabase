@@ -44,7 +44,7 @@ export function Pagination({ page: pageProp, pageSize, total: totalProp, onPageC
           aria-label={t("dsDataRowsPerPage")}
         />
       </span>
-      <Divider vertical />
+      <Divider vertical className="ed-pager-divider" />
       <span className="ed-pager-pages">
         <IconButton icon="chevrons-left" label={t("dsDataFirstPage")} disabled={page <= 1} onClick={() => go(1)} />
         <IconButton icon="chevron-left" label={t("dsDataPreviousPage")} disabled={page <= 1} onClick={() => go(page - 1)} />

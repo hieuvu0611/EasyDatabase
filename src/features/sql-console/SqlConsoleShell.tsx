@@ -658,61 +658,63 @@ export function SqlConsoleShell({ connId: initialConnId, objectId }: { connId?: 
         onDuplicateTab={handleDuplicateTab}
       />
 
-      {/* Editor over results (vertical split); the snippets/history Drawer overlays the right edge. */}
-      <div ref={splitHostRef} className="ed-drawer-host flex-1 min-h-0 flex flex-col">
-        <div className="flex-1 min-h-0 overflow-hidden" style={{ fontSize: `${editorFontSize}px`, fontFamily: editorFontFamily || undefined }}>
-          <CodeMirror
-            onCreateEditor={(view) => {
-              viewRef.current = view;
-              const initial = tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.query ?? "";
-              if (initial) {
-                syncEditorToText(view, initial, false);
+      {/* Editor over results (vertical split) on the left; inline snippets/history Drawer docks on the right. */}
+      <div className="ed-drawer-host flex-1 min-h-0 flex">
+        <div ref={splitHostRef} className="flex-1 min-w-0 min-h-0 flex flex-col">
+          <div className="flex-1 min-h-0 overflow-hidden" style={{ fontSize: `${editorFontSize}px`, fontFamily: editorFontFamily || undefined }}>
+            <CodeMirror
+              onCreateEditor={(view) => {
+                viewRef.current = view;
+                const initial = tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.query ?? "";
+                if (initial) {
+                  syncEditorToText(view, initial, false);
+                }
+              }}
+              theme={isDark ? oneDark : "light"}
+              extensions={cmExtensions}
+              height="100%"
+              className="h-full w-full"
+              basicSetup={cmBasicSetup}
+            />
+          </div>
+
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={t("sqlResizeHandle")}
+            onPointerDown={onDragStart}
+            onPointerMove={onDragMove}
+            onPointerUp={onDragEnd}
+            onPointerCancel={onDragEnd}
+            className="h-1.5 shrink-0 cursor-row-resize bg-[var(--separator)] hover:bg-[var(--accent)] transition-colors"
+          />
+
+          <div style={{ height: resultsHeight, maxHeight: "calc(100% - 126px)" }} className="flex flex-col shrink-0 overflow-hidden">
+            <ConsoleResults
+              result={result}
+              error={error}
+              errorLocation={errorLocation}
+              elapsed={elapsed}
+              running={running}
+              tab={bottomTab}
+              onTabChange={setBottomTab}
+              onExport={handleExportResults}
+              onAiFix={ai.handleAiQuickFix}
+              aiFixing={ai.aiFixing}
+              canFix={Boolean(connId)}
+              insights={
+                <ConsoleInsights
+                  explainPlan={ai.explainPlan}
+                  analyzingPlan={ai.analyzingPlan}
+                  onClosePlan={() => ai.setExplainPlan(null)}
+                  explanation={ai.explanation}
+                  explainError={ai.explainError}
+                  explaining={ai.explaining}
+                  onCloseExplanation={() => { ai.setExplanation(null); ai.setExplainError(null); }}
+                />
               }
-            }}
-            theme={isDark ? oneDark : "light"}
-            extensions={cmExtensions}
-            height="100%"
-            className="h-full w-full"
-            basicSetup={cmBasicSetup}
-          />
-        </div>
-
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label={t("sqlResizeHandle")}
-          onPointerDown={onDragStart}
-          onPointerMove={onDragMove}
-          onPointerUp={onDragEnd}
-          onPointerCancel={onDragEnd}
-          className="h-1.5 shrink-0 cursor-row-resize bg-[var(--separator)] hover:bg-[var(--accent)] transition-colors"
-        />
-
-        <div style={{ height: resultsHeight, maxHeight: "calc(100% - 126px)" }} className="flex flex-col shrink-0 overflow-hidden">
-          <ConsoleResults
-            result={result}
-            error={error}
-            errorLocation={errorLocation}
-            elapsed={elapsed}
-            running={running}
-            tab={bottomTab}
-            onTabChange={setBottomTab}
-            onExport={handleExportResults}
-            onAiFix={ai.handleAiQuickFix}
-            aiFixing={ai.aiFixing}
-            canFix={Boolean(connId)}
-            insights={
-              <ConsoleInsights
-                explainPlan={ai.explainPlan}
-                analyzingPlan={ai.analyzingPlan}
-                onClosePlan={() => ai.setExplainPlan(null)}
-                explanation={ai.explanation}
-                explainError={ai.explainError}
-                explaining={ai.explaining}
-                onCloseExplanation={() => { ai.setExplanation(null); ai.setExplainError(null); }}
-              />
-            }
-          />
+            />
+          </div>
         </div>
 
         {sidePanel && (

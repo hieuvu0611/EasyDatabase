@@ -25,8 +25,8 @@ function ToolbarGroup({ grouped, label, children }: { grouped?: boolean; label?:
   );
 }
 
-function ToolbarGrow({ children }: { children?: ReactNode }) {
-  return <div className="ed-toolbar-grow">{children}</div>;
+function ToolbarGrow({ children, className, style }: { children?: ReactNode; className?: string; style?: CSSProperties }) {
+  return <div className={cx("ed-toolbar-grow", className)} style={style}>{children}</div>;
 }
 
 function ToolbarSpacer() {

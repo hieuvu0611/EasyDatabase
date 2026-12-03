@@ -124,18 +124,19 @@ export function AgentKnowledgeSection({ draft, setDraft, showImport = true }: Ag
     <section data-testid="ai-knowledge-section" className="flex flex-col gap-3">
       <p className="ed-t-caption m-0">{t("aiKnowledgeSectionDesc")}</p>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-[var(--separator)]">
         <Tabs
           label={t("aiKnowledgeSectionTitle")}
           value={tab}
           onChange={(v) => setTab(v as KnowledgeKind)}
+          className="!border-b-0"
           items={[
             { value: "rule", label: t("agentTabRules"), count: countOf("rule") },
             { value: "memory", label: t("agentTabMemories"), count: countOf("memory") },
             { value: "skill", label: t("agentTabSkills"), count: countOf("skill") },
           ]}
         />
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 pb-1.5">
           {showImport && (
             <>
               <Input

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { KbdGroup } from "./Kbd";
 
@@ -66,13 +66,25 @@ export function Tooltip({ label, shortcut, placement, delay, open, children }: T
     };
   }, [isOpen, open]);
 
+  const handleFocus = (e: FocusEvent<HTMLSpanElement>) => {
+    const target = e.target;
+    if (target instanceof HTMLElement && typeof target.matches === "function") {
+      try {
+        if (!target.matches(":focus-visible")) return;
+      } catch {
+        // Environments without :focus-visible fall through
+      }
+    }
+    enter();
+  };
+
   return (
     <span
       ref={wrapRef}
       className="ed-tooltip-wrap"
       onMouseEnter={enter}
       onMouseLeave={leave}
-      onFocus={enter}
+      onFocus={handleFocus}
       onBlur={leave}
       onPointerDown={leave}
       onClick={leave}

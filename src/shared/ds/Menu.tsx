@@ -18,7 +18,7 @@ export type MenuEntry =
 export interface MenuProps {
   items: MenuEntry[];
   label?: string;
-  onClose?: () => void;
+  onClose?: (reason?: "select" | "dismiss") => void;
   autoFocus?: boolean;
   style?: CSSProperties;
 }
@@ -59,7 +59,7 @@ export function Menu({ items, label, onClose, autoFocus, style }: MenuProps) {
   const pick = (it: MenuEntry) => {
     if (!("label" in it) || it.disabled) return;
     it.onSelect?.();
-    onClose?.();
+    onClose?.("select");
   };
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -70,7 +70,7 @@ export function Menu({ items, label, onClose, autoFocus, style }: MenuProps) {
     else if (e.key === "Home") { e.preventDefault(); setAct(selectable[0] ?? -1); }
     else if (e.key === "End") { e.preventDefault(); setAct(selectable[selectable.length - 1] ?? -1); }
     else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (act >= 0) pick(items[act]); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose?.(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose?.("dismiss"); }
     else if (e.key.length === 1) {
       const now = Date.now();
       const b = buf.current;
@@ -174,10 +174,12 @@ export function MenuButton({ items, label, icon, trigger, align = "end" }: MenuB
     };
   }, [open, measure]);
 
-  const close = () => {
+  const close = (reason?: "select" | "dismiss") => {
     setPos(null);
-    const el = btn.current;
-    (el?.querySelector("button") ?? el)?.focus?.();
+    if (reason !== "select") {
+      const el = btn.current;
+      (el?.querySelector("button") ?? el)?.focus?.();
+    }
   };
 
   const triggerNode = trigger ? (

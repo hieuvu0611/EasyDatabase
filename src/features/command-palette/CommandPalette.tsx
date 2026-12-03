@@ -137,9 +137,10 @@ function CommandPaletteDialog({ onNewConnection, onOpenSettings, onRequestExit }
           aria-controls={PALETTE_LIST_ID}
         />
 
-        <div className="overflow-x-auto shrink-0 py-1 px-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent)]">
+        <div className="shrink-0 py-0.5">
           <SegmentedControl
             size="sm"
+            wrap
             label={t("cmdCategoryFilterLabel")}
             value={activeCategory}
             onChange={(v) => pickCategory(v as SearchCategory)}

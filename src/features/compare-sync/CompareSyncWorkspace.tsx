@@ -477,6 +477,7 @@ export function CompareSyncWorkspace({
               >
                 <Tabs
                   value={activeSubTab}
+                  className="!border-b-0"
                   onChange={(v) => {
                     setActiveSubTab(v as "schema" | "data");
                     if (

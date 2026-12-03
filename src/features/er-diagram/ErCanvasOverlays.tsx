@@ -339,7 +339,16 @@ export function MiniMapPanel({
             onPointerDown={onPointerDownCanvas}
             style={{ display: "block", cursor: "crosshair" }}
           />
-          <div style={{ position: "absolute", top: 4, right: 4 }}>
+          <div
+            style={{
+              position: "absolute",
+              top: 4,
+              right: 4,
+              background: "var(--surface-elevated)",
+              borderRadius: "var(--radius-control-sm)",
+              border: "1px solid var(--separator)",
+            }}
+          >
             <IconButton
               size="sm"
               icon="x"

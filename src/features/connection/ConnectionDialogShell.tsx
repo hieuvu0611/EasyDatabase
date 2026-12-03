@@ -26,7 +26,7 @@ type TestState =
 const MODAL_WIDTH = 680;
 const MODAL_MIN_WIDTH = 520;
 const MODAL_MIN_HEIGHT = 420;
-const MODAL_HEIGHT = 640;
+const MODAL_HEIGHT = 672;
 const NOT_VALID_KEYS = { name: "connNeedName", host: "connNeedHost", database: "connNeedDatabase", user: "connNeedUser", url: "connNeedUrl" } as const;
 
 function makeNew(): ConnectionConfig {
@@ -182,7 +182,7 @@ export function ConnectionDialogShell({ onClose, initial }: ConnectionDialogShel
             <GroupSection form={form} patch={patch} groups={customGroups} />
           </div>
           {(test.status === "ok" || test.status === "fail" || error) && (
-            <div ref={statusRef} className="shrink-0 pt-2 flex flex-col gap-2">
+            <div ref={statusRef} className="shrink-0 mt-2 pt-3 border-t border-[var(--separator)] flex flex-col gap-2">
               {test.status === "ok" && <Alert tone="success" compact>{t("connTestOk").replace("{ms}", String(test.ms))}</Alert>}
               {test.status === "fail" && <Alert tone="destructive" title={t("connTestFailed")} details={test.error} />}
               {error && <Alert tone="destructive" title={t("connSaveFailed")} details={error} />}

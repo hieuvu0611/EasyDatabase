@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Badge, Button, Checkbox, ListRow, PanelHeader, SearchField } from "../../shared/ds";
+import { Badge, Button, Checkbox, ListRow, SearchField } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 
 interface Props {
@@ -30,14 +30,12 @@ export function TablePicker({ tables, selected, onChange }: Props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <PanelHeader
-        title={t("exportTablesLabel")}
-        badge={
-          <Badge size="xs" mono>
-            {t("exportSelectedCount").replace("{count}", String(selected.size)).replace("{total}", String(tables.length))}
-          </Badge>
-        }
-      />
+      <div className="flex items-center justify-between gap-2">
+        <span className="ed-field-label">{t("exportTablesLabel")}</span>
+        <Badge size="xs" mono>
+          {t("exportSelectedCount").replace("{count}", String(selected.size)).replace("{total}", String(tables.length))}
+        </Badge>
+      </div>
       <SearchField
         size="sm"
         value={filter}
