@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { save as nativeSave } from "@tauri-apps/plugin-dialog";
 import type { AuditEntry } from "../../shared/types";
 import { useConnectionStore } from "../connection/connectionStore";
-import { useToast } from "../../shared/ui/Toast";
 import { useTranslation } from "../../hooks/useTranslation";
 import {
   Button,
@@ -15,6 +14,7 @@ import {
   SegmentedControl,
   Select,
   Spinner,
+  useToast,
 } from "../../shared/ds";
 import { exportAuditLog, getAuditLog, saveAuditLogFile } from "./auditApi";
 import { SettingsPage } from "./SettingsSection";
@@ -127,7 +127,7 @@ export function AuditSettingsTab() {
   return (
     <SettingsPage title={t("auditLogTab")} description={t("recentOperations")}>
       <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-[200px] flex-1">
+        <div className="min-w-[180px] flex-1">
           <SearchField
             value={query}
             onValueChange={resetPage(setQuery)}
@@ -135,23 +135,27 @@ export function AuditSettingsTab() {
             aria-label={t("stAuditSearch")}
           />
         </div>
-        <Select
-          aria-label={t("stAuditConnection")}
-          value={connId}
-          onChange={(e) => resetPage(setConnId)(e.target.value)}
-          options={connOptions}
-        />
-        <SegmentedControl
-          label={t("stAuditKind")}
-          value={kind}
-          onChange={(v) => resetPage(setKind)(v as KindFilter)}
-          options={[
-            { value: "all", label: t("stAuditAll") },
-            { value: "read", label: t("stAuditReads") },
-            { value: "write", label: t("stAuditWrites") },
-          ]}
-        />
-        <Button variant="secondary" icon="download" onClick={() => void handleExport()}>
+        <div className="w-44 shrink-0">
+          <Select
+            aria-label={t("stAuditConnection")}
+            value={connId}
+            onChange={(e) => resetPage(setConnId)(e.target.value)}
+            options={connOptions}
+          />
+        </div>
+        <div className="shrink-0">
+          <SegmentedControl
+            label={t("stAuditKind")}
+            value={kind}
+            onChange={(v) => resetPage(setKind)(v as KindFilter)}
+            options={[
+              { value: "all", label: t("stAuditAll") },
+              { value: "read", label: t("stAuditReads") },
+              { value: "write", label: t("stAuditWrites") },
+            ]}
+          />
+        </div>
+        <Button className="shrink-0" variant="secondary" icon="download" onClick={() => void handleExport()}>
           {t("exportCsvButton")}
         </Button>
       </div>

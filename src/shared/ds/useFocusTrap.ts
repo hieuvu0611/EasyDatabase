@@ -24,7 +24,8 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
       // A non-empty SearchField consumes the first Escape to clear itself (its own handler); the next one closes.
       const t = e.target;
       const clearsSearch = t instanceof HTMLInputElement && t.type === "search" && t.value !== "";
-      if (e.key === "Escape" && escRef.current && !clearsSearch) {
+      const closesPopup = t instanceof HTMLElement && t.getAttribute("aria-expanded") === "true";
+      if (e.key === "Escape" && escRef.current && !clearsSearch && !closesPopup) {
         e.stopPropagation();
         escRef.current();
         return;

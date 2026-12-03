@@ -9,7 +9,7 @@ import {
 } from "./actions";
 import { describeTable } from "../explorer/schemaApi";
 import { SchemaDiffResult, TableDiff, TableDataDiff } from "../../shared/types";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import {
   Alert,
   Button,

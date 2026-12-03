@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert, Badge, Button, CodeBlock, FormField, Input, Modal, SectionLabel } from "../../shared/ds";
 import { getRefactorPreview, executeRefactor, type DependencyInfo } from "./schemaApi";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 
 interface RefactorModalProps {

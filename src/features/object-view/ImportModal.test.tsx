@@ -8,7 +8,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("./objectApi", () => api);
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn().mockResolvedValue("/tmp/data.csv") }));
-vi.mock("../../shared/ui/Toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("../../shared/ds/Toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 import { ImportModal } from "./ImportModal";
 

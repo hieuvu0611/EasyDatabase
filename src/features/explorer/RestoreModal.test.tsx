@@ -6,7 +6,7 @@ import { useConnectionStore } from "../connection/connectionStore";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("./backupApi", () => ({ startDatabaseRestore: vi.fn(async () => "restore-1") }));
-vi.mock("../../shared/ui/Toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("../../shared/ds/Toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 it("requires and confirms the MongoDB target when restoring from a connection", async () => {
   render(<RestoreModal connId="local" engine="mongodb" onClose={vi.fn()} onSuccess={vi.fn()} />);

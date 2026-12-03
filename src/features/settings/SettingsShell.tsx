@@ -4,10 +4,10 @@ import { useSettings } from "../../hooks/useSettings";
 import { useConnectionStore } from "../connection/connectionStore";
 import { loadSavedConnections } from "../connection/connectionApi";
 import { useThemeStore } from "../../stores/themeStore";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { applyFontSettings } from "../../shared/ui/applyFontSettings";
-import { Button, Sidebar, SidebarItem, SectionLabel } from "../../shared/ds";
+import { Button, Sidebar, SidebarItem, SectionLabel, useFocusTrap } from "../../shared/ds";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { EditorSettingsTab } from "./EditorSettingsTab";
 import { AiMcpSettingsTab } from "./AiMcpSettingsTab";
@@ -93,6 +93,7 @@ export function SettingsShell({ onClose, initialTab = "general" }: Props) {
     resolveTab(initialTab)
   );
   const { toast } = useToast();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const lastSyncedRef = useRef(JSON.stringify(stored));
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -182,17 +183,14 @@ export function SettingsShell({ onClose, initialTab = "general" }: Props) {
     []
   );
 
+  useFocusTrap(dialogRef, true, handleClose);
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) handleClose();
-    };
     const onBeforeUnload = () => {
       flushPendingSave();
     };
-    window.addEventListener("keydown", onKey);
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
-      window.removeEventListener("keydown", onKey);
       window.removeEventListener("beforeunload", onBeforeUnload);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -245,12 +243,13 @@ export function SettingsShell({ onClose, initialTab = "general" }: Props) {
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={t("settingsTitle")}
       data-testid="settings-page"
-      className="fixed inset-0 flex flex-col"
-      style={{ zIndex: "var(--z-dialog)", background: "var(--canvas)" }}
+      className="ed-settings-shell"
     >
       <header
         className="flex shrink-0 items-center justify-between px-4"

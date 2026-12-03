@@ -8,7 +8,7 @@ import { useSettings } from "../../hooks/useSettings";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { consoleObject, tableObject } from "../workspace/workspaceObjects";
 import { useTranslation } from "../../hooks/useTranslation";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { Alert, Button, ConfirmDialog, EmptyState, ListRow, Spinner, type MenuEntry } from "../../shared/ds";
 import { useAgentStore } from "./agentStore";
 import { MAX_TOOL_STEPS } from "./agentRun";

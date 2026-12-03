@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { Alert, Button, ConfirmDialog, EnvironmentBadge, Input, Modal, Select, Skeleton, Switch, type Env } from "../../shared/ds";
 import { describeTable, listForeignKeys, generateMockData } from "./objectApi";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import type { ColumnInfo, ForeignKeyInfo } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
 import { useConnectionStore } from "../connection/connectionStore";

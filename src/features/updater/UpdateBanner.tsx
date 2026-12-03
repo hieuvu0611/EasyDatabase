@@ -30,15 +30,15 @@ export function UpdateBanner() {
     <div
       role="status"
       data-testid="update-banner"
-      className="flex shrink-0 items-center justify-between gap-3 px-4 py-1.5 text-xs"
+      className="ed-t-label flex shrink-0 items-center justify-between gap-3 px-4 py-1.5"
       style={{
-        background: "var(--surface)",
+        background: "var(--selection)",
         borderBottom: "1px solid var(--separator)",
         color: "var(--text-primary)",
       }}
     >
       <div className="flex min-w-0 items-center gap-2">
-        <Icon name="download" size={16} style={{ color: "var(--accent)", flexShrink: 0 }} />
+        <Icon name="download" size={16} className="shrink-0 text-[var(--accent-text)]" />
         <span className="truncate font-medium">{message}</span>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">

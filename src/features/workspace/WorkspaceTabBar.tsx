@@ -4,7 +4,7 @@ import { ConfirmDialog, Menu, TabBar, type MenuEntry, type WorkspaceTab, type En
 import { useWorkspaceStore, type OpenObject } from "../../stores/workspaceStore";
 import { useConnectionStore } from "../connection/connectionStore";
 import { useTranslation } from "../../hooks/useTranslation";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTabDrag } from "../../shared/ui/tabs/useTabDrag";
 import { idsToClose, type CloseMode } from "../../shared/ui/tabs/tabOps";
 import { getTabContextBadge, type TabConnectionInfo } from "./workspaceObjects";

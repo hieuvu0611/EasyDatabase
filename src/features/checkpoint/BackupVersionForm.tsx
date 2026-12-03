@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { save as nativeSave } from "@tauri-apps/plugin-dialog";
 import { Button, FormField, Input } from "../../shared/ds";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { PathField } from "../cloud/PathField";
 import { StorageField } from "../cloud/StorageField";

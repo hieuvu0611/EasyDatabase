@@ -16,7 +16,7 @@ import { SpacerCell, type GridRowHandlers, type GridRowLayout } from "./DataGrid
 import { useColumnWindow } from "./columnWindow";
 import { CHECKBOX_COL_WIDTH, DEFAULT_COL_WIDTH, MAX_COL_WIDTH, MIN_COL_WIDTH } from "./gridLayout";
 import { useDataGridStore } from "./dataGridStore";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import type { QueryResult, ColumnInfo, ForeignKeyInfo, Row } from "../../shared/types";
 import { buildColumnIndex, cellByName, rowToObject, objectToRow, uniqueColumnKeys } from "../../shared/resultSet";
 import type { OpenObject } from "../../stores/workspaceStore";

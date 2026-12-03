@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Alert, Badge, EmptyState, SearchField } from "../../shared/ds";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { deleteS3Backup } from "../cloud/s3Api";
 import { deleteCheckpoint, updateCheckpoint } from "./checkpointApi";

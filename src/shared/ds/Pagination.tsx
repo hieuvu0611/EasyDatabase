@@ -33,15 +33,17 @@ export function Pagination({ page: pageProp, pageSize, total: totalProp, onPageC
       </span>
       {timing ? (<><Divider vertical /><span>{timing}</span></>) : null}
       <span className="ed-pager-spacer" />
-      <span>{t("dsDataRowsLabel")}</span>
-      <Select
-        size="sm"
-        className="ed-pager-size"
-        value={String(size)}
-        options={(pageSizes ?? DEFAULT_PAGE_SIZES).map(String)}
-        onChange={(e) => onPageSizeChange?.(Number(e.target.value))}
-        aria-label={t("dsDataRowsPerPage")}
-      />
+      <span className="inline-flex items-center gap-2">
+        <span>{t("dsDataRowsLabel")}</span>
+        <Select
+          size="sm"
+          className="ed-pager-size"
+          value={String(size)}
+          options={(pageSizes ?? DEFAULT_PAGE_SIZES).map(String)}
+          onChange={(e) => onPageSizeChange?.(Number(e.target.value))}
+          aria-label={t("dsDataRowsPerPage")}
+        />
+      </span>
       <Divider vertical />
       <span className="ed-pager-pages">
         <IconButton icon="chevrons-left" label={t("dsDataFirstPage")} disabled={page <= 1} onClick={() => go(1)} />

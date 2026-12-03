@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { open as nativeOpen } from "@tauri-apps/plugin-dialog";
 import { Button, FormField, Input, SegmentedControl } from "../../shared/ds";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { S3ObjectPicker } from "../cloud/S3ObjectPicker";

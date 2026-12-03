@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Toolbar } from "./Toolbar";
 import { StatusBar } from "./StatusBar";
 import { ResizableSplit } from "../shared/ui/ResizableSplit";
@@ -67,6 +67,7 @@ export function AppShell() {
     explorerWidth,
     setExplorerWidth,
     explorerCollapsed,
+    setExplorerCollapsed,
     toggleExplorer,
     agentPanelOpen,
     toggleAgentPanel,
@@ -87,6 +88,15 @@ export function AppShell() {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  const prevAgentOpenRef = useRef(agentPanelOpen);
+  useEffect(() => {
+    if (!prevAgentOpenRef.current && agentPanelOpen && typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 900) {
+      setExplorerCollapsed(true);
+      setMobileExplorerOpen(false);
+    }
+    prevAgentOpenRef.current = agentPanelOpen;
+  }, [agentPanelOpen, setExplorerCollapsed]);
 
   useEffect(() => {
     if (activeObjectId && isCompactViewport) {

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Alert, Badge, Button, IconButton, Input } from "../../../shared/ds";
 import type { ColumnInfo } from "../../../shared/types";
 import { useTranslation } from "../../../hooks/useTranslation";
-import { useToast } from "../../../shared/ui/Toast";
+import { useToast } from "../../../shared/ds";
 import { currentEgressPolicy, isTableAllowed } from "../../../lib/egressPolicy";
 import {
   normalizeQuotes,

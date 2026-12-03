@@ -148,7 +148,7 @@ export function McpPermissions({ draft, setDraft }: {
                 ? readOnlyUnknown ? "mcpPermissionReadOnlyUnknown" : connectionReadOnly ? "mcpPermissionBlockedConnectionReadOnly" : null
                 : null;
           return <div key={row.capability} className="flex flex-wrap items-center justify-between gap-2">
-            <div><div>{t(row.label)}</div><small>{t("mcpPermissionEffective")}: {blocked ? t(blocked) : t(resolved.mode === "auto" ? "mcpPermissionAuto" : resolved.mode === "manual" ? "mcpPermissionManual" : "mcpPermissionDisabled")} ({t(resolved.source)})</small></div>
+            <div className="min-w-0 flex-1"><div>{t(row.label)}</div><small>{t("mcpPermissionEffective")}: {blocked ? t(blocked) : t(resolved.mode === "auto" ? "mcpPermissionAuto" : resolved.mode === "manual" ? "mcpPermissionManual" : "mcpPermissionDisabled")} ({t(resolved.source)})</small></div>
             <div className="min-w-44"><Select aria-label={t(row.label)} value={values[row.capability] ?? (scope === "global" ? "disabled" : "inherit")} onChange={(event) => update(row.capability, event.target.value)} options={scope === "global" ? modes : [{ value: "inherit", label: t("mcpPermissionInherit") }, ...modes]} /></div>
           </div>;
         })}

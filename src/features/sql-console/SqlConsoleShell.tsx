@@ -19,7 +19,7 @@ import { useViewStore } from "../../stores/viewStore";
 import { useWorkspaceStore, type ConsoleRunReceipt } from "../../stores/workspaceStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { editorFontPx } from "../../shared/ui/applyFontSettings";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import type { Env } from "../../shared/ds";
 import type { QueryResult } from "../../shared/types";
 import { ConsoleToolbar, AiPromptBar, type SidePanelTab } from "./ConsoleToolbar";

@@ -29,7 +29,7 @@ vi.mock("./actions", () => actionsMock);
 vi.mock("../explorer/schemaApi", () => ({
   describeTable: vi.fn(),
 }));
-vi.mock("../../shared/ui/Toast", () => ({
+vi.mock("../../shared/ds/Toast", () => ({
   useToast: () => ({ toast: vi.fn() }),
 }));
 

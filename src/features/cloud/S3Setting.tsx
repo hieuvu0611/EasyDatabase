@@ -1,6 +1,5 @@
 import { PlugZap } from "lucide-react";
-import { Button, Input } from "../../shared/ds";
-import { useToast } from "../../shared/ui/Toast";
+import { Button, Checkbox, Input, useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import type { S3Config } from "../../stores/settingsStore";
 import { FIELD_LABEL_CLS, S3AuthFields } from "./S3AuthFields";
@@ -53,15 +52,13 @@ export function S3Setting({ value, onChange }: Props) {
           </div>
           <h3 className="text-xs font-semibold text-fg">{t("s3SectionTitle")}</h3>
         </div>
-        <label className="flex items-center gap-2 px-3 py-1.5 rounded-[var(--radius-md)] border border-border bg-elevated text-xs font-medium text-fg cursor-pointer select-none hover:bg-hover transition-colors">
-          <input
-            type="checkbox"
+        <div className="px-3 py-1.5 rounded-[var(--radius-md)] border border-border bg-elevated">
+          <Checkbox
             checked={value !== null}
             onChange={(e) => onChange(e.target.checked ? NEW_S3_CONFIG : null)}
-            className="accent-accent w-4 h-4 rounded cursor-pointer"
+            label={t("s3Enable")}
           />
-          {t("s3Enable")}
-        </label>
+        </div>
       </div>
 
       {value && (

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ToastProvider } from "../../shared/ui/Toast";
+import { ToastProvider } from "../../shared/ds";
 import type { BackupJob } from "../../stores/backupStore";
 import { BackupCancelAction } from "./BackupCancelAction";
 

@@ -8,7 +8,7 @@ import { listTableListing, listDatabases, clearTable, dropTable } from "./schema
 import { useCatalogStore } from "../command-palette/catalogStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { tableObject, consoleObject, erObject, compareObject } from "../workspace/workspaceObjects";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { ImportModal } from "../object-view/ImportModal";
 import { BackupModal } from "./BackupModal";
 import { RestoreModal } from "./RestoreModal";

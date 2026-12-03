@@ -50,7 +50,7 @@ export function UpdateModal() {
     isLikelyLinuxPackageRestriction(error);
 
   const footer = (
-    <div className="flex items-center justify-end gap-2">
+    <>
       {status === "available" && (
         <>
           <Button variant="secondary" onClick={dismissAvailable}>
@@ -62,7 +62,7 @@ export function UpdateModal() {
         </>
       )}
       {status === "downloading" && (
-        <Button variant="primary" disabled>
+        <Button variant="primary" loading disabled>
           {t("updateDownloading")}
         </Button>
       )}
@@ -77,7 +77,7 @@ export function UpdateModal() {
         </>
       )}
       {status === "installing" && (
-        <Button variant="primary" disabled>
+        <Button variant="primary" loading disabled>
           {t("updateInstalling")}
         </Button>
       )}
@@ -96,7 +96,7 @@ export function UpdateModal() {
           {t("stClose")}
         </Button>
       )}
-    </div>
+    </>
   );
 
   const progressLabel = progress?.total
@@ -150,7 +150,7 @@ export function UpdateModal() {
               {available.date ? <span>{available.date}</span> : null}
             </div>
             <div
-              className="max-h-56 overflow-y-auto rounded border border-[var(--separator)] bg-[var(--surface)] p-3 text-xs whitespace-pre-wrap text-[var(--text-secondary)]"
+              className="ed-t-body select-text text-[var(--text-primary)] max-h-56 overflow-y-auto rounded border border-[var(--separator)] bg-[var(--surface)] p-3 whitespace-pre-wrap"
             >
               {available.body?.trim() ? available.body : t("updateNoReleaseNotes")}
             </div>

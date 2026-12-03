@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { KeyRound } from "lucide-react";
-import { Button, Input } from "../../shared/ds";
-import { useToast } from "../../shared/ui/Toast";
+import { Button, Input, Radio, useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import type { S3AuthMode, S3Config } from "../../stores/settingsStore";
 import { hasS3Secret, saveS3Secret } from "./s3Api";
@@ -47,16 +46,13 @@ export function S3AuthFields({ value, onChange }: Props) {
       <div className={FIELD_LABEL_CLS}>{t("s3AuthLabel")}</div>
       <div className="flex flex-wrap gap-4" role="radiogroup" aria-label={t("s3AuthLabel")}>
         {AUTH_MODES.map(({ mode, labelKey }) => (
-          <label key={mode} className="flex items-center gap-2 text-xs text-fg cursor-pointer select-none">
-            <input
-              type="radio"
-              name="s3-auth-mode"
-              checked={value.auth_mode === mode}
-              onChange={() => onChange({ ...value, auth_mode: mode })}
-              className="accent-accent cursor-pointer"
-            />
-            {t(labelKey)}
-          </label>
+          <Radio
+            key={mode}
+            name="s3-auth-mode"
+            checked={value.auth_mode === mode}
+            onChange={() => onChange({ ...value, auth_mode: mode })}
+            label={t(labelKey)}
+          />
         ))}
       </div>
 

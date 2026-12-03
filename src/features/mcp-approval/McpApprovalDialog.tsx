@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { ConfirmDialog } from "../../shared/ds";
-import { useToast } from "../../shared/ui/Toast";
+import { CodeBlock, ConfirmDialog, EnvironmentBadge, useToast } from "../../shared/ds";
+import { useConnectionStore } from "../connection/connectionStore";
 import { useTranslation } from "../../hooks/useTranslation";
 import { listMcpApprovals, resolveMcpApproval, type McpApprovalRequest } from "./mcpApprovalApi";
 
 export function McpApprovalDialog() {
   const { t } = useTranslation();
   const { toast } = useToast();
+  const savedConnections = useConnectionStore((s) => s.savedConnections);
   const [requests, setRequests] = useState<McpApprovalRequest[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -43,6 +44,11 @@ export function McpApprovalDialog() {
   const request = requests.find((item) => item.id === selectedId);
   if (!request) return null;
 
+  const matchedConn = request.connection_name
+    ? savedConnections.find((c) => c.name === request.connection_name)
+    : undefined;
+  const envTag = matchedConn?.advanced?.environment_tag;
+
   const resolve = async (approved: boolean) => {
     setBusy(true);
     try {
@@ -67,10 +73,20 @@ export function McpApprovalDialog() {
       onConfirm={() => { if (!busy) void resolve(true); }}
       onCancel={() => { if (!busy) void resolve(false); }}
     >
-      <p>{t("mcpApprovalTool")}: <strong>{request.tool}</strong></p>
-      <p>{t("mcpApprovalConnection")}: <strong>{request.connection_name || t("mcpApprovalGlobal")}</strong>{request.engine ? ` (${request.engine})` : null}</p>
-      <p>{t("mcpApprovalArguments")}</p>
-      <pre className="select-text whitespace-pre-wrap break-all">{JSON.stringify(request.arguments, null, 2)}</pre>
+      <p className="m-0">{t("mcpApprovalTool")}: <strong>{request.tool}</strong></p>
+      <p className="m-0 flex flex-wrap items-center gap-1.5">
+        <span>{t("mcpApprovalConnection")}:</span>
+        <strong>{request.connection_name || t("mcpApprovalGlobal")}</strong>
+        {request.engine ? <span>({request.engine})</span> : null}
+        {envTag ? <EnvironmentBadge env={envTag} /> : null}
+      </p>
+      <CodeBlock
+        code={JSON.stringify(request.arguments, null, 2)}
+        language="json"
+        title={t("mcpApprovalArguments")}
+        wrap
+        maxHeight={200}
+      />
     </ConfirmDialog>
   );
 }

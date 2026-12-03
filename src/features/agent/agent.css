@@ -16,4 +16,18 @@
   .ed-agent-resize { width: 4px; flex: none; cursor: col-resize; background: transparent; transition: background var(--motion-fast); }
   .ed-agent-resize:hover, .ed-agent-resize:active { background: var(--accent); }
   .ed-agent-panel { display: flex; height: 100%; flex: none; overflow: hidden; position: relative; background: var(--surface); border-left: 1px solid var(--separator); user-select: text; }
+  .ed-agent-table-pill {
+    min-height: 20px;
+    height: auto;
+    padding: 0 7px;
+    border-radius: var(--radius-pill);
+    background: var(--selection);
+    color: var(--accent-text);
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+    font: 500 var(--desc-font-size, 11px)/1.36 var(--font-mono);
+    vertical-align: baseline;
+  }
+  .ed-agent-table-pill:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
 }

@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useDataGridStore } from "./dataGridStore";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { rowToObject, uniqueColumnKeys } from "../../shared/resultSet";
 import type { ColumnInfo, QueryResult, Row } from "../../shared/types";

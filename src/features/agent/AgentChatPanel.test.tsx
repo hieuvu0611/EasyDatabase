@@ -529,6 +529,21 @@ describe("Multi-Model AI Hub & Right-Side Agent Chat", () => {
     expect(screen.getByTestId("agent-attached-pill-skill-perf")).toBeTruthy();
   });
 
+  it("closes @ autocomplete menu with Escape even when zero candidates match", () => {
+    render(<AgentChatPanel onOpenSettings={vi.fn()} />);
+
+    const input = screen.getByTestId("agent-chat-input") as HTMLTextAreaElement;
+    fireEvent.change(input, {
+      target: { value: "@zzzzzz", selectionStart: 7 },
+    });
+
+    expect(screen.getByTestId("agent-mention-menu")).toBeTruthy();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    expect(screen.queryByTestId("agent-mention-menu")).toBeNull();
+  });
+
   it("renders GFM tables, callouts, clickable table chips, and inline SQL execution in AgentMarkdownRenderer", async () => {
     vi.spyOn(schemaApi, "runReadOnlyQuery").mockResolvedValue({
       columns: ["id", "email"],

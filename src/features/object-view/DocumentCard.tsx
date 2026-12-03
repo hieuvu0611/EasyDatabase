@@ -1,7 +1,7 @@
 import { memo, useState, Fragment } from "react";
 import { Badge, Button, Checkbox, IconButton, Input, Select, type MenuEntry, MenuButton } from "../../shared/ds";
 import { JsonNode, detectBsonType } from "../../shared/ui/JsonTree";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { DocDeleteDialog, EditDocumentModal } from "./DocumentDialogs";

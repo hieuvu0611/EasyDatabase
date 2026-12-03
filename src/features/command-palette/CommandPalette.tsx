@@ -6,9 +6,8 @@ import { runPaletteAction } from "./paletteActions";
 import { PaletteResults } from "./PaletteResults";
 import { PaletteFooter, PalettePrefixHelp } from "./PaletteFooter";
 import { SEARCH_CATEGORIES, type SearchCategory, type PaletteItem } from "./paletteTypes";
-import { Alert, CountBadge, EmptyState, Modal, SearchField, SegmentedControl, Spinner } from "../../shared/ds";
+import { Alert, CountBadge, EmptyState, Modal, SearchField, SegmentedControl, Spinner, useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
-import { useToast } from "../../shared/ui/Toast";
 import type { TranslationKey } from "../../lib/i18n/mapping";
 
 const CHIP_KEY: Record<SearchCategory, TranslationKey> = {
@@ -137,7 +136,7 @@ function CommandPaletteDialog({ onNewConnection, onOpenSettings, onRequestExit }
           aria-controls={PALETTE_LIST_ID}
         />
 
-        <div className="overflow-x-auto shrink-0 py-0.5">
+        <div className="overflow-x-auto shrink-0 py-1 px-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <SegmentedControl
             size="sm"
             label={t("cmdCategoryFilterLabel")}
@@ -145,7 +144,7 @@ function CommandPaletteDialog({ onNewConnection, onOpenSettings, onRequestExit }
             onChange={(v) => pickCategory(v as SearchCategory)}
             options={visibleCategories.map((cat) => ({
               value: cat,
-              label: <>{t(CHIP_KEY[cat])} <CountBadge count={ranked.counts[cat]} /></>,
+              label: <span className="inline-flex items-center gap-1.5"><span>{t(CHIP_KEY[cat])}</span><CountBadge count={ranked.counts[cat]} /></span>,
             }))}
           />
         </div>

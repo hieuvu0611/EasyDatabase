@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert, Button, Checkbox, ConfirmDialog, FormField, Input, Modal } from "../../shared/ds";
 import { open as nativeOpen } from "@tauri-apps/plugin-dialog";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { startDatabaseRestore } from "./backupApi";
 import { useBackupStore } from "../../stores/backupStore";
 import { useTranslation } from "../../hooks/useTranslation";

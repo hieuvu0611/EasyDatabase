@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({ startS3Backup: vi.fn(), toast: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("../cloud/s3Jobs", () => ({ startS3Backup: mocks.startS3Backup }));
-vi.mock("../../shared/ui/Toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock("../../shared/ds/Toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 
 describe("S3 backup notifications", () => {
   beforeEach(() => {

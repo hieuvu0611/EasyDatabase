@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import type { Settings } from "../../stores/settingsStore";
-import { useToast } from "../../shared/ui/Toast";
 import { useTranslation } from "../../hooks/useTranslation";
 import {
   Alert,
@@ -12,6 +11,7 @@ import {
   SegmentedControl,
   Switch,
   Textarea,
+  useToast,
 } from "../../shared/ds";
 import { SettingsGroup, SettingsPage } from "./SettingsSection";
 import { McpAccessControl } from "./McpAccessControl";
@@ -91,6 +91,7 @@ export function McpPrivacySection({ draft, setDraft, set, setAi }: McpPrivacySec
             <Input
               type="number"
               mono
+              className="w-36"
               value={draft.mcp_port}
               onChange={(e) => set("mcp_port", Number(e.target.value))}
             />
@@ -110,7 +111,7 @@ export function McpPrivacySection({ draft, setDraft, set, setAi }: McpPrivacySec
       </SettingsGroup>
 
       <SettingsGroup title={t("mcpConfigSnippetLabel")}>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <SegmentedControl
             size="sm"
             label={t("mcpConfigSnippetLabel")}

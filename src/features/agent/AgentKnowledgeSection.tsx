@@ -5,10 +5,10 @@ import {
   type AgentKnowledgeItem,
   type Settings,
 } from "../../stores/settingsStore";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import {
-  Badge, Button, EmptyState, IconButton, ListRow, MenuButton, Switch, Tabs, type MenuEntry,
+  Badge, Button, EmptyState, IconButton, Input, ListRow, MenuButton, Switch, Tabs, type MenuEntry,
 } from "../../shared/ds";
 import { parseKnowledgeFileText } from "./agentApi";
 import { AgentKnowledgeEditor } from "./AgentKnowledgeEditor";
@@ -138,7 +138,7 @@ export function AgentKnowledgeSection({ draft, setDraft, showImport = true }: Ag
         <div className="flex items-center gap-2">
           {showImport && (
             <>
-              <input
+              <Input
                 ref={fileInputRef}
                 type="file"
                 accept=".md,.txt,.mdc,.json"
@@ -179,15 +179,15 @@ export function AgentKnowledgeSection({ draft, setDraft, showImport = true }: Ag
           {visible.map((item) => {
             const isSkill = item.kind === "skill";
             const isOpen = openId === item.id;
+            const dimmedClass = !isSkill && !item.enabled ? "opacity-60" : undefined;
             return (
               <div key={item.id} data-testid={`ai-knowledge-card-${item.id}`}>
                 <ListRow
                   density="comfortable"
                   expanded={isOpen}
                   leading={KIND_ICON[item.kind]}
-                  label={item.name}
-                  description={item.description}
-                  disabled={!isSkill && !item.enabled}
+                  label={<span className={dimmedClass}>{item.name}</span>}
+                  description={item.description ? <span className={dimmedClass}>{item.description}</span> : undefined}
                   onClick={() => setOpenId(isOpen ? null : item.id)}
                   badges={
                     isSkill ? (

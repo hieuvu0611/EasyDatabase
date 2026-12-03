@@ -1,6 +1,6 @@
 import { useCallback, type RefObject } from "react";
 import type { EditorView } from "@codemirror/view";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { describeSql, shareWithAgent } from "../agent/shareWithAgent";
 

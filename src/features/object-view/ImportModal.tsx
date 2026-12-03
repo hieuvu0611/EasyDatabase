@@ -14,7 +14,7 @@ import {
   ensureMongoDb,
   type CsvImportOptions,
 } from "./objectApi";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import type { ColumnInfo, DbType } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
 import { ImportSourceStep, type ImportFileType, type ImportSource } from "./ImportSourceStep";

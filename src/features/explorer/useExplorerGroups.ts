@@ -4,7 +4,7 @@ import { useSettingsStore, type Settings } from "../../stores/settingsStore";
 import { saveConnection } from "../connection/connectionApi";
 import { saveSettings } from "./schemaApi";
 import { useTranslation } from "../../hooks/useTranslation";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import type { ConnectionConfig } from "../../shared/types";
 import { finishMcpGroupDeletion, finishMcpGroupRename, stageMcpGroupDeletion, stageMcpGroupRename } from "./mcpGroupPermissions";
 

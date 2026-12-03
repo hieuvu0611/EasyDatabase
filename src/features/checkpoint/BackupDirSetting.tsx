@@ -1,6 +1,6 @@
 import { open as nativeOpen } from "@tauri-apps/plugin-dialog";
 import { Button } from "../../shared/ds";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { PathField } from "../cloud/PathField";
 

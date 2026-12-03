@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo, useContext, memo } from "react";
 import { Maximize2, Link2, Copy, Check } from "lucide-react";
-import { Input, Select, Textarea } from "../../shared/ds";
+import { IconButton, Input, Select, Textarea } from "../../shared/ds";
 import { CellExpandModal } from "../../shared/ui/CellExpandModal";
 import { useShallow } from "zustand/react/shallow";
 import { DataGridObjectIdContext, useDataGridStore, type DirtyCell, type DataGridState } from "./dataGridStore";
@@ -345,15 +345,16 @@ export const DataGridCell = memo(function DataGridCell({
   // Render view mode
   const renderDisplayValue = () => {
     const copyBtn = isHovered || copied ? (
-      <button
+      <IconButton
         onClick={handleCopyCell}
-        className={`p-0.5 rounded transition-colors shrink-0 cursor-pointer ${
-          copied ? "text-ok bg-ok/10" : "text-muted hover:text-fg hover:bg-hover"
-        }`}
+        tooltip={false}
         title={copied ? t("cellCopied") : isPrimaryKey ? t("cellCopyPrimaryKey") : t("cellCopyValue")}
-      >
-        {copied ? <Check size={14} className="text-ok" /> : <Copy size={14} style={{ color: "var(--icon-teal)" }} />}
-      </button>
+        label={copied ? t("cellCopied") : isPrimaryKey ? t("cellCopyPrimaryKey") : t("cellCopyValue")}
+        className={`!w-[18px] !h-[18px] !min-h-0 !p-0 shrink-0 ${
+          copied ? "text-ok bg-ok/10" : "text-muted hover:text-fg"
+        }`}
+        icon={copied ? <Check size={14} className="text-ok" /> : <Copy size={14} style={{ color: "var(--icon-teal)" }} />}
+      />
     ) : (
       // Same footprint as the button (14px icon + p-0.5) so truncation doesn't shift on hover.
       <span aria-hidden className="w-[18px] shrink-0" />
@@ -369,16 +370,17 @@ export const DataGridCell = memo(function DataGridCell({
     }
 
     const fkLink = isForeignKey && onFkClick && (
-      <button
+      <IconButton
         onClick={(e) => {
           e.stopPropagation();
           onFkClick(column, currentValue);
         }}
-        className="shrink-0 p-0.5 text-accent hover:text-accent-strong hover:bg-hover rounded transition-colors inline-flex items-center"
+        tooltip={false}
         title={t("cellGoToReferencedRow")}
-      >
-        <Link2 size={14} />
-      </button>
+        label={t("cellGoToReferencedRow")}
+        className="!w-[18px] !h-[18px] !min-h-0 !p-0 shrink-0 text-accent hover:text-accent-strong"
+        icon={<Link2 size={14} />}
+      />
     );
 
     if (typeof currentValue === "object" && currentValue !== null && !currentExtScalar) {
@@ -397,16 +399,17 @@ export const DataGridCell = memo(function DataGridCell({
           <span className="flex items-center gap-0.5 shrink-0">
             {copyBtn}
             {fkLink}
-            <button
+            <IconButton
               onClick={(e) => {
                 e.stopPropagation();
                 setShowExpandModal(true);
               }}
-              className="p-0.5 text-muted hover:text-fg hover:bg-hover rounded transition-colors"
+              tooltip={false}
               title={t("cellExpandContent")}
-            >
-              <Maximize2 size={14} style={{ color: "var(--icon-blue)" }} />
-            </button>
+              label={t("cellExpandContent")}
+              className="!w-[18px] !h-[18px] !min-h-0 !p-0 shrink-0 text-muted hover:text-fg"
+              icon={<Maximize2 size={14} style={{ color: "var(--icon-blue)" }} />}
+            />
           </span>
         </span>
       );
@@ -433,16 +436,17 @@ export const DataGridCell = memo(function DataGridCell({
         <span className="flex items-center gap-0.5 shrink-0">
           {copyBtn}
           {fkLink}
-          <button
+          <IconButton
             onClick={(e) => {
               e.stopPropagation();
               setShowExpandModal(true);
             }}
-            className="p-0.5 text-muted hover:text-fg hover:bg-hover rounded transition-colors"
+            tooltip={false}
             title={t("cellExpandContent")}
-          >
-            <Maximize2 size={14} style={{ color: "var(--icon-blue)" }} />
-          </button>
+            label={t("cellExpandContent")}
+            className="!w-[18px] !h-[18px] !min-h-0 !p-0 shrink-0 text-muted hover:text-fg"
+            icon={<Maximize2 size={14} style={{ color: "var(--icon-blue)" }} />}
+          />
         </span>
       </span>
     );

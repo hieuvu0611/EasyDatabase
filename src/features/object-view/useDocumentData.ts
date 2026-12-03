@@ -5,7 +5,7 @@ import { useWorkspaceStore } from "../../stores/workspaceStore";
 import type { OpenObject } from "../../stores/workspaceStore";
 import { ensureMongoDb, describeTable, countRows, runQuery } from "./objectApi";
 import { insertRow, updateRow, deleteRow, insertDocument, replaceDocument, deleteDocuments } from "./editApi";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import { parseMongoQuery } from "../../lib/mongoQueryParser";
 import { useProgressiveCount } from "./useProgressiveCount";
