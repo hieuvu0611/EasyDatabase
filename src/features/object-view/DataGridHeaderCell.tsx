@@ -32,7 +32,7 @@ export const DataGridHeaderCell = memo(function DataGridHeaderCell(p: HeaderCell
     : p.isSticky
     ? "border-r border-separator"
     : "border-r border-separator/40";
-  const bgCls = colorDef ? `${colorDef.headerBorderClass} ${colorDef.headerBgClass}` : p.isSticky ? "bg-surface" : "";
+  const bgCls = colorDef ? `${colorDef.headerBorderClass} ${colorDef.headerBgClass}` : "bg-[var(--surface)]";
 
   return (
     <th
@@ -40,40 +40,38 @@ export const DataGridHeaderCell = memo(function DataGridHeaderCell(p: HeaderCell
       onDragOver={(e) => p.onDragOver(c, e)}
       onDragLeave={(e) => p.onDragLeave(c, e)}
       onDrop={(e) => p.onDrop(c, e)}
-      className={`relative px-2 py-2 whitespace-nowrap transition-colors group ${p.isDragging ? "opacity-40" : ""} ${
+      className={`relative px-3 py-2 whitespace-nowrap transition-colors group border-b border-separator ${p.isDragging ? "opacity-40" : ""} ${
         p.isDragOver ? "border-l-2 border-l-accent bg-accent/20" : ""
       } ${borderCls} ${bgCls}`}
     >
-      <div className="flex items-center justify-between gap-1 overflow-hidden pr-2">
-        <div
-          draggable
-          onDragStart={(e) => p.onDragStart(c, e)}
-          onDragEnd={p.onDragEnd}
-          style={{ WebkitUserDrag: "element" } as React.CSSProperties}
-          className="cursor-grab active:cursor-grabbing text-muted/30 group-hover:text-muted hover:text-fg transition-colors shrink-0 p-0.5"
-          title={t("dragToReorder")}
-        >
-          <GripVertical size={15} />
-        </div>
-        <div
-          className="flex items-center gap-1.5 truncate flex-1 min-w-0 cursor-pointer select-none"
-          onClick={() => p.onSortToggle(c)}
-        >
-          {colorDef && (
-            <span className={`w-2 h-2 rounded-full shrink-0 shadow-sm ${colorDef.dotClass}`} title={t(colorDef.labelKey)} />
-          )}
-          {p.isSticky && (
-            <span title={t("pinColumn")} className="shrink-0 flex items-center">
-              <Pin size={14} className="text-accent fill-accent shrink-0" />
-            </span>
-          )}
-          <span className="text-table font-semibold text-muted truncate">{c}</span>
-          {p.sortDirection ? (
-            <span className="text-accent text-table shrink-0">{p.sortDirection === "ASC" ? "▲" : "▼"}</span>
-          ) : (
-            <span className="text-muted/0 group-hover:text-muted/60 text-table transition-opacity shrink-0">↕</span>
-          )}
-        </div>
+      <div
+        draggable
+        onDragStart={(e) => p.onDragStart(c, e)}
+        onDragEnd={p.onDragEnd}
+        style={{ WebkitUserDrag: "element" } as React.CSSProperties}
+        className="absolute left-0 top-1/2 -translate-y-1/2 w-3 flex items-center justify-center cursor-grab active:cursor-grabbing text-muted opacity-0 group-hover:opacity-70 hover:!opacity-100 transition-opacity"
+        title={t("dragToReorder")}
+      >
+        <GripVertical size={12} />
+      </div>
+      <div
+        className="flex items-center gap-1.5 truncate min-w-0 cursor-pointer select-none pr-1"
+        onClick={() => p.onSortToggle(c)}
+      >
+        {colorDef && (
+          <span className={`w-2 h-2 rounded-full shrink-0 shadow-sm ${colorDef.dotClass}`} title={t(colorDef.labelKey)} />
+        )}
+        {p.isSticky && (
+          <span title={t("pinColumn")} className="shrink-0 flex items-center">
+            <Pin size={14} className="text-accent fill-accent shrink-0" />
+          </span>
+        )}
+        <span className="text-table font-semibold text-muted truncate">{c}</span>
+        {p.sortDirection ? (
+          <span className="text-accent text-table shrink-0">{p.sortDirection === "ASC" ? "▲" : "▼"}</span>
+        ) : (
+          <span className="text-muted/0 group-hover:text-muted/60 text-table transition-opacity shrink-0">↕</span>
+        )}
       </div>
       <div
         draggable={false}

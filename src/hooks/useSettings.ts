@@ -1,7 +1,7 @@
 import * as settingsApi from "../features/settings/settingsApi";
 import type { Settings } from "../stores/settingsStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
-import { useToast } from "../shared/ui/Toast";
+import { useToast } from "../shared/ds";
 import { useTranslation } from "./useTranslation";
 import {
   applyFontSettings,

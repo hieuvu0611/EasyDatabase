@@ -3,6 +3,7 @@ import { Badge, Button, IconButton, Modal, SegmentedControl, Textarea } from "..
 import { formatCellValue, toJsonCellValue } from "./formatCellValue";
 import { JsonNode } from "./JsonTree";
 import { useTranslation } from "../../hooks/useTranslation";
+import { useSafeTimeout } from "../../hooks/useSafeTimeout";
 import { useUnsavedDraft } from "../../features/workspace/unsavedWork";
 
 type ViewMode = "tree" | "raw";
@@ -28,6 +29,8 @@ export function CellExpandModal({ column, value, objectId, onClose, onSave }: Ce
   // Bumping treeKey remounts the tree so every node re-reads treeOpen.
   const [treeOpen, setTreeOpen] = useState<boolean | undefined>(undefined);
   const [treeKey, setTreeKey] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const scheduleTimeout = useSafeTimeout();
   const setAllOpen = (open: boolean) => {
     setTreeOpen(open);
     setTreeKey((k) => k + 1);
@@ -95,7 +98,7 @@ export function CellExpandModal({ column, value, objectId, onClose, onSave }: Ce
           {jsonCell && mode === "tree" && (
             <>
               <IconButton icon="chevrons-ud" label={t("cellExpandAll")} onClick={() => setAllOpen(true)} />
-              <IconButton icon="minus" label={t("cellCollapseAll")} onClick={() => setAllOpen(false)} />
+              <IconButton icon="chevrons-du" label={t("cellCollapseAll")} onClick={() => setAllOpen(false)} />
             </>
           )}
         </>
@@ -119,13 +122,14 @@ export function CellExpandModal({ column, value, objectId, onClose, onSave }: Ce
           )}
           <Button
             size="sm"
-            icon="copy"
+            icon={copied ? "check" : "copy"}
             onClick={() => {
               void navigator.clipboard.writeText(copyText);
-              onClose();
+              setCopied(true);
+              scheduleTimeout(() => setCopied(false), 1200);
             }}
           >
-            {t("cellCopy")}
+            {copied ? t("cellCopied") : t("cellCopy")}
           </Button>
         </div>
         <div className="flex-1 overflow-auto min-h-0 flex flex-col">

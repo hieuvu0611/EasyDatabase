@@ -58,9 +58,15 @@ export function AgentComposer(props: AgentComposerProps) {
   const sharedContext = useAgentContextStore((s) => s.shared);
   const removeShared = useAgentContextStore((s) => s.remove);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [dismissedMentionStart, setDismissedMentionStart] = useState<number | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const mentionState = useMemo(() => extractActiveMentionQuery(input), [input]);
-  const showMentionMenu = mentionState.active || pickerOpen;
+  const mentionDismissed = mentionState.active && dismissedMentionStart === mentionState.startIndex;
+  const showMentionMenu = (mentionState.active && !mentionDismissed) || pickerOpen;
+
+  useEffect(() => {
+    if (!mentionState.active) setDismissedMentionStart(null);
+  }, [mentionState.active]);
 
   const candidates = useMemo(
     () =>
@@ -88,6 +94,7 @@ export function AgentComposer(props: AgentComposerProps) {
         onInputChange(`${input}${input && !input.endsWith(" ") ? " " : ""}${cand.insertText}`);
       }
       setPickerOpen(false);
+      setDismissedMentionStart(null);
       inputRef.current?.focus();
     },
     [mentionState, input, attachedRuleIds, toggleAttachedRule, setIncludeSchemaContext,
@@ -99,10 +106,18 @@ export function AgentComposer(props: AgentComposerProps) {
     if (!text || sending) return;
     onInputChange("");
     setPickerOpen(false);
+    setDismissedMentionStart(null);
     props.onSend(text);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (showMentionMenu && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setPickerOpen(false);
+      if (mentionState.active) setDismissedMentionStart(mentionState.startIndex);
+      return;
+    }
     if (showMentionMenu && candidates.length > 0) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -114,11 +129,6 @@ export function AgentComposer(props: AgentComposerProps) {
         e.preventDefault();
         const target = candidates[mentionIndex] ?? candidates[0];
         if (target) selectMention(target);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setPickerOpen(false);
         return;
       }
     }
@@ -211,7 +221,7 @@ export function AgentComposer(props: AgentComposerProps) {
         explicitAttachedItems={explicitItems}
         sharedContext={sharedContext}
         onRemoveShared={removeShared}
-        onToggleMentionPicker={() => { setPickerOpen((v) => !v); inputRef.current?.focus(); }}
+        onToggleMentionPicker={() => { setDismissedMentionStart(null); setPickerOpen((v) => !v); inputRef.current?.focus(); }}
         onToggleSchema={setIncludeSchemaContext}
         onToggleActiveTab={setIncludeActiveTabContext}
         onRemoveAttachedRule={(id) => toggleAttachedRule(id)}
@@ -227,7 +237,6 @@ export function AgentComposer(props: AgentComposerProps) {
       <div className="ed-agent-composer-foot">
         <div className="min-w-0 flex-1">
           <Select
-            size="sm"
             data-testid="agent-model-select"
             aria-label={t("agentModelSelectLabel")}
             value={props.selectedModelId}
@@ -237,7 +246,6 @@ export function AgentComposer(props: AgentComposerProps) {
         </div>
         <div style={{ flex: "0 0 112px" }} data-testid="agent-mode-select">
           <Select
-            size="sm"
             aria-label={t("agentModeSelectLabel")}
             value={mode}
             options={modeOptions}
@@ -245,7 +253,7 @@ export function AgentComposer(props: AgentComposerProps) {
           />
         </div>
         <Button
-          variant="primary" icon={<Send size={15} />}
+          variant="primary" icon={<Send size={16} />}
           data-testid="agent-send-btn" aria-label={t("agentSendBtnLabel")}
           onClick={send}
           disabled={sending || !input.trim()}

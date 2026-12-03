@@ -3,7 +3,7 @@ import { save as nativeSave } from "@tauri-apps/plugin-dialog";
 import { toCsv } from "../../shared/resultSet";
 import { saveToFile } from "./aiApi";
 import { useTranslation } from "../../hooks/useTranslation";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import type { QueryResult } from "../../shared/types";
 
 /** Saves the console's current result set as a CSV file chosen through the native dialog. */

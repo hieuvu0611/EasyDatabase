@@ -13,8 +13,9 @@ export function Checkbox({ label, description, indeterminate, className, ...rest
     if (inputRef.current) inputRef.current.indeterminate = Boolean(indeterminate);
   }, [indeterminate]);
 
+  const bare = !label && !description;
   return (
-    <label className={cx("ed-check", rest.disabled && "is-disabled", className)}>
+    <label className={cx("ed-check", bare && "is-bare", rest.disabled && "is-disabled", className)}>
       <input ref={inputRef} {...rest} type="checkbox" />
       {label ? (
         <span className="ed-check-text">

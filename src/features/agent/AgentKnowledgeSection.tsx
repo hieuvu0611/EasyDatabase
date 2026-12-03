@@ -5,10 +5,10 @@ import {
   type AgentKnowledgeItem,
   type Settings,
 } from "../../stores/settingsStore";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import {
-  Badge, Button, EmptyState, IconButton, ListRow, MenuButton, Switch, Tabs, type MenuEntry,
+  Badge, Button, EmptyState, IconButton, Input, ListRow, MenuButton, Switch, Tabs, type MenuEntry,
 } from "../../shared/ds";
 import { parseKnowledgeFileText } from "./agentApi";
 import { AgentKnowledgeEditor } from "./AgentKnowledgeEditor";
@@ -24,9 +24,9 @@ type KnowledgeKind = AgentKnowledgeItem["kind"];
 type NewItem = Omit<AgentKnowledgeItem, "id" | "updated_at">;
 
 const KIND_ICON: Record<KnowledgeKind, React.ReactElement> = {
-  rule: <BookOpen size={15} style={{ color: "var(--icon-amber)" }} />,
-  memory: <Brain size={15} style={{ color: "var(--icon-purple)" }} />,
-  skill: <Wand2 size={15} style={{ color: "var(--icon-purple)" }} />,
+  rule: <BookOpen size={16} style={{ color: "var(--icon-amber)" }} />,
+  memory: <Brain size={16} style={{ color: "var(--icon-purple)" }} />,
+  skill: <Wand2 size={16} style={{ color: "var(--icon-purple)" }} />,
 };
 
 const blankItem = (kind: KnowledgeKind, name: string, content: string): NewItem => ({
@@ -124,21 +124,22 @@ export function AgentKnowledgeSection({ draft, setDraft, showImport = true }: Ag
     <section data-testid="ai-knowledge-section" className="flex flex-col gap-3">
       <p className="ed-t-caption m-0">{t("aiKnowledgeSectionDesc")}</p>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-[var(--separator)]">
         <Tabs
           label={t("aiKnowledgeSectionTitle")}
           value={tab}
           onChange={(v) => setTab(v as KnowledgeKind)}
+          className="!border-b-0"
           items={[
             { value: "rule", label: t("agentTabRules"), count: countOf("rule") },
             { value: "memory", label: t("agentTabMemories"), count: countOf("memory") },
             { value: "skill", label: t("agentTabSkills"), count: countOf("skill") },
           ]}
         />
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 pb-1.5">
           {showImport && (
             <>
-              <input
+              <Input
                 ref={fileInputRef}
                 type="file"
                 accept=".md,.txt,.mdc,.json"
@@ -148,7 +149,7 @@ export function AgentKnowledgeSection({ draft, setDraft, showImport = true }: Ag
               />
               <Button
                 data-testid="ai-knowledge-import-btn"
-                icon={<Upload size={15} style={{ color: "var(--icon-blue)" }} />}
+                icon={<Upload size={16} style={{ color: "var(--icon-blue)" }} />}
                 onClick={() => fileInputRef.current?.click()}
               >
                 {t("aiKnowledgeImportFileBtn")}
@@ -159,7 +160,7 @@ export function AgentKnowledgeSection({ draft, setDraft, showImport = true }: Ag
             label={t("aiKnowledgeNewBtn")}
             items={newMenu}
             trigger={
-              <Button variant="primary" icon={<Plus size={15} />} data-testid="ai-knowledge-new-btn">
+              <Button variant="primary" icon={<Plus size={16} />} data-testid="ai-knowledge-new-btn">
                 {t("aiKnowledgeNewBtn")}
               </Button>
             }
@@ -179,15 +180,15 @@ export function AgentKnowledgeSection({ draft, setDraft, showImport = true }: Ag
           {visible.map((item) => {
             const isSkill = item.kind === "skill";
             const isOpen = openId === item.id;
+            const dimmedClass = !isSkill && !item.enabled ? "opacity-60" : undefined;
             return (
               <div key={item.id} data-testid={`ai-knowledge-card-${item.id}`}>
                 <ListRow
                   density="comfortable"
                   expanded={isOpen}
                   leading={KIND_ICON[item.kind]}
-                  label={item.name}
-                  description={item.description}
-                  disabled={!isSkill && !item.enabled}
+                  label={<span className={dimmedClass}>{item.name}</span>}
+                  description={item.description ? <span className={dimmedClass}>{item.description}</span> : undefined}
                   onClick={() => setOpenId(isOpen ? null : item.id)}
                   badges={
                     isSkill ? (

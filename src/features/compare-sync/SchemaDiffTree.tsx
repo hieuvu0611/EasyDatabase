@@ -117,13 +117,15 @@ export function SchemaDiffTree({
               : table.diff_type}
           </Badge>
         }
-        actions={
+        leading={
           isChanged ? (
-            <Checkbox
-              checked={selectedTableNames.has(table.name)}
-              onChange={() => onToggleTableChecked(table.name)}
-              aria-label={table.name}
-            />
+            <span onClick={(e) => e.stopPropagation()} className="inline-flex items-center">
+              <Checkbox
+                checked={selectedTableNames.has(table.name)}
+                onChange={() => onToggleTableChecked(table.name)}
+                aria-label={table.name}
+              />
+            </span>
           ) : undefined
         }
         onClick={() => onSelectTable(table)}
@@ -162,7 +164,7 @@ export function SchemaDiffTree({
 
         {schemaDiff && allTables.length > 0 ? (
           <>
-            <div className="flex items-center justify-between" style={{ gap: "var(--space-2)" }}>
+            <div className="flex flex-wrap items-center justify-between" style={{ gap: "var(--space-2)" }}>
               <SegmentedControl
                 size="sm"
                 label={t("csDifferenceTreesTitle")}
@@ -189,6 +191,7 @@ export function SchemaDiffTree({
                 <Button
                   size="sm"
                   variant="borderless"
+                  className="shrink-0"
                   onClick={() => onSelectAllChanged(!allChangedChecked)}
                 >
                   {allChangedChecked

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { KbdGroup } from "./Kbd";
 
@@ -54,8 +54,29 @@ export function Tooltip({ label, shortcut, placement, delay, open, children }: T
     const hide = () => { clearTimeout(timer.current); setShow(false); };
     window.addEventListener("scroll", hide, true);
     window.addEventListener("resize", hide);
-    return () => { window.removeEventListener("scroll", hide, true); window.removeEventListener("resize", hide); };
+    window.addEventListener("pointerdown", hide, true);
+    window.addEventListener("keydown", hide, true);
+    window.addEventListener("blur", hide);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("pointerdown", hide, true);
+      window.removeEventListener("keydown", hide, true);
+      window.removeEventListener("blur", hide);
+    };
   }, [isOpen, open]);
+
+  const handleFocus = (e: FocusEvent<HTMLSpanElement>) => {
+    const target = e.target;
+    if (target instanceof HTMLElement && typeof target.matches === "function") {
+      try {
+        if (!target.matches(":focus-visible")) return;
+      } catch {
+        // Environments without :focus-visible fall through
+      }
+    }
+    enter();
+  };
 
   return (
     <span
@@ -63,9 +84,10 @@ export function Tooltip({ label, shortcut, placement, delay, open, children }: T
       className="ed-tooltip-wrap"
       onMouseEnter={enter}
       onMouseLeave={leave}
-      onFocus={enter}
+      onFocus={handleFocus}
       onBlur={leave}
-      onMouseDown={leave}
+      onPointerDown={leave}
+      onClick={leave}
     >
       {children}
       {isOpen && label

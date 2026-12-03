@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useConnectionStore } from "../connection/connectionStore";
-import { ToastProvider } from "../../shared/ui/Toast";
+import { ToastProvider } from "../../shared/ds";
 import { useCatalogStore, type CatalogSnapshot } from "./catalogStore";
 import { usePaletteItems } from "./usePaletteItems";
 

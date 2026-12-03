@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "../../hooks/useTranslation";
 import { Button } from "../../shared/ds";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import type { BackupJob } from "../../stores/backupStore";
 import { cancelDatabaseBackup, cancelDatabaseRestore } from "./backupApi";
 import { cancelS3Transfer } from "../cloud/s3Api";

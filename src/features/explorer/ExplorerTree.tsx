@@ -8,7 +8,7 @@ import { listTableListing, listDatabases, clearTable, dropTable } from "./schema
 import { useCatalogStore } from "../command-palette/catalogStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { tableObject, consoleObject, erObject, compareObject } from "../workspace/workspaceObjects";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { ImportModal } from "../object-view/ImportModal";
 import { BackupModal } from "./BackupModal";
 import { RestoreModal } from "./RestoreModal";
@@ -25,7 +25,9 @@ import { useExplorerGroups } from "./useExplorerGroups";
 import type { ExplorerActions } from "./explorerTypes";
 import type { ConnectionConfig, TableInfo, TableListing, DbType } from "../../shared/types";
 
-const SIDEBAR_STYLE = { width: "100%", minWidth: 0, maxWidth: "none", borderRight: "none", flex: 1, minHeight: 0 } as const;
+const SIDEBAR_STYLE = { width: "100%", minWidth: 0, maxWidth: "none", borderRight: "none", flex: 1, minHeight: 0, padding: 0, gap: 0 } as const;
+const EXPLORER_HEAD_STYLE = { height: 36, minHeight: 36, padding: "0 8px 0 12px", background: "var(--canvas)" } as const;
+const EXPLORER_SEARCH_STYLE = { height: 44, minHeight: 44, padding: "0 8px", display: "flex", alignItems: "center", borderBottom: "1px solid var(--separator)", background: "var(--surface)", flexShrink: 0 } as const;
 
 interface PendingTableAction {
   type: "clear" | "drop";
@@ -394,6 +396,7 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
       <PanelHeader
         title={t("exConnectionsTitle")}
         maxActions={2}
+        style={EXPLORER_HEAD_STYLE}
         actions={[
           { icon: "plus", label: t("exNewConnection"), onSelect: onNewConnection },
           { icon: "refresh", label: t("exRefreshAll"), onSelect: refreshAllConnections },
@@ -403,14 +406,19 @@ export function ExplorerTree({ onEdit, onNewConnection, onOpenPalette }: Explore
       />
 
       {savedConnections.length > 0 && (
-        <div style={{ padding: "0 4px 4px" }}>
+        <div style={EXPLORER_SEARCH_STYLE}>
           <ExplorerSearch label={t("filterConnectionsPlaceholder")} initialValue={debouncedFilter} onFilterChange={setDebouncedFilter} />
         </div>
       )}
 
-      <div role="tree" aria-label={t("exConnectionsTitle")} className="flex-1 overflow-y-auto min-h-0">
-        <CredentialMigrationAlert deferred={credentialMigrationDeferred} />
-        {loadError && <Alert tone="destructive" compact title={t("exLoadFailedTitle")} details={loadError} />}
+      {(credentialMigrationDeferred || loadError) && (
+        <div style={{ padding: "8px 8px 0", display: "flex", flexDirection: "column", gap: 6, flexShrink: 0 }}>
+          <CredentialMigrationAlert deferred={credentialMigrationDeferred} />
+          {loadError && <Alert tone="destructive" compact title={t("exLoadFailedTitle")} details={loadError} />}
+        </div>
+      )}
+
+      <div role="tree" aria-label={t("exConnectionsTitle")} className="flex-1 overflow-y-auto min-h-0" style={{ padding: "6px 8px 8px" }}>
         {!loadError && savedConnections.length === 0 && (
           <ExplorerEmptyState hasActiveConnection={Boolean(firstActive)} onNewConnection={onNewConnection} onOpenConsole={openFirstConsole} onOpenPalette={onOpenPalette} />
         )}

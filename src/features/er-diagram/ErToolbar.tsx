@@ -13,6 +13,7 @@ import { ErAddTablePopover } from "./ErAddTablePopover";
 import {
   Badge,
   Button,
+  CountBadge,
   IconButton,
   MenuButton,
   PopoverButton,
@@ -44,7 +45,8 @@ interface ErToolbarProps {
 }
 
 const NARROW_TOOLBAR_WIDTH_THRESHOLD = 820;
-const COMPACT_TOOLBAR_WIDTH_THRESHOLD = 580;
+const COMPACT_TOOLBAR_WIDTH_THRESHOLD = 720;
+const VERY_NARROW_TOOLBAR_WIDTH_THRESHOLD = 660;
 const DEFAULT_TOOLBAR_WIDTH = 1200;
 
 const LAYOUT_MODES: ErLayoutMode[] = ["hierarchical", "grid", "radial"];
@@ -106,6 +108,7 @@ export function ErToolbar({
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const isNarrow = toolbarWidth < NARROW_TOOLBAR_WIDTH_THRESHOLD;
   const isCompact = toolbarWidth < COMPACT_TOOLBAR_WIDTH_THRESHOLD;
+  const isVeryNarrow = toolbarWidth < VERY_NARROW_TOOLBAR_WIDTH_THRESHOLD;
 
   const normalizedLayoutMode = normalizeErLayoutMode(layoutMode);
   const normalizedViewMode = normalizeErViewMode(viewMode);
@@ -286,7 +289,7 @@ export function ErToolbar({
     >
       <Toolbar label={t("erDesignerTitle")}>
         {availableDatabases.length > 0 ? (
-          <div style={{ minWidth: 120, maxWidth: 200 }}>
+          <div style={{ minWidth: isVeryNarrow ? 88 : 120, maxWidth: isVeryNarrow ? 120 : 200 }}>
             <Select
               size="sm"
               aria-label={t("erDatabaseSelectLabel")}
@@ -297,7 +300,7 @@ export function ErToolbar({
           </div>
         ) : null}
 
-        <Toolbar.Grow>
+        <Toolbar.Grow style={isVeryNarrow ? { minWidth: 88 } : undefined}>
           <div className="flex items-center" style={{ gap: "var(--space-2)" }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <SearchField
@@ -342,14 +345,15 @@ export function ErToolbar({
               icon="sort"
               iconEnd="chevron-down"
               aria-label={t("erLayoutLabel")}
+              title={t("erLayoutLabel")}
               data-testid="er-layout-menu-btn"
             >
-              <span className="ed-toolbar-btn-label">{t("erLayoutLabel")}</span>
+              {!isVeryNarrow ? <span className="ed-toolbar-btn-label">{t("erLayoutLabel")}</span> : null}
             </Button>
           }
         />
 
-        <Toolbar.Spacer />
+        {!isVeryNarrow ? <Toolbar.Spacer /> : null}
 
         {!isNarrow ? (
           <>
@@ -380,27 +384,28 @@ export function ErToolbar({
                 }
               }}
             />
-            <IconButton
+            <Button
+              size="md"
+              variant={quickJumpOpen ? "secondary" : "borderless"}
               icon="table"
-              label={t("erQuickJumpTitle")}
-              pressed={quickJumpOpen}
-              badge={nodesCount > 0 ? nodesCount : undefined}
+              aria-label={t("erQuickJumpTitle")}
+              aria-pressed={quickJumpOpen}
+              title={t("erQuickJumpTitle")}
               onClick={onToggleQuickJump}
-            />
+            >
+              {nodesCount > 0 ? <CountBadge count={nodesCount} tone="neutral" max={9999} /> : null}
+            </Button>
           </>
-        ) : (
-          <ErAddTablePopover
-            open={addTableOpen}
-            onOpenChange={onAddTableOpenChange}
-            existingNames={existingTableNames}
-            onCreate={addTable}
-            trigger={<span />}
-          />
-        )}
+        ) : null}
 
         <Button
           variant="primary"
           icon="database"
+          title={
+            pendingChangeCount > 0
+              ? `${t("erSyncDbBtn")} (${pendingChangeCount})`
+              : t("erSyncDbBtn")
+          }
           aria-label={
             pendingChangeCount > 0
               ? `${t("erSyncDbBtn")} (${pendingChangeCount})`
@@ -408,8 +413,8 @@ export function ErToolbar({
           }
           onClick={onOpenSyncModal}
         >
-          <span className="ed-toolbar-btn-label">{t("erSyncDbBtn")}</span>
-          {pendingChangeCount > 0 ? ` (${pendingChangeCount})` : ""}
+          {!isVeryNarrow ? <span className="ed-toolbar-btn-label">{t("erSyncDbBtn")}</span> : null}
+          {pendingChangeCount > 0 ? (isVeryNarrow ? pendingChangeCount : ` (${pendingChangeCount})`) : ""}
         </Button>
 
         <PopoverButton
@@ -434,6 +439,20 @@ export function ErToolbar({
 
         <MenuButton label={t("erMoreActionsLabel")} items={moreItems} />
       </Toolbar>
+      {isNarrow ? (
+        <div
+          style={{ position: "absolute", right: 16, top: "100%", width: 0, height: 0, overflow: "hidden" }}
+          aria-hidden="true"
+        >
+          <ErAddTablePopover
+            open={addTableOpen}
+            onOpenChange={onAddTableOpenChange}
+            existingNames={existingTableNames}
+            onCreate={addTable}
+            trigger={<span />}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

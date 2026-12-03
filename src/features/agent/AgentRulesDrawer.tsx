@@ -16,9 +16,9 @@ interface AgentRulesDrawerProps {
 }
 
 const KIND_ICON: Record<KnowledgeKind, ReactElement> = {
-  rule: <BookOpen size={15} style={{ color: "var(--icon-amber)" }} />,
-  memory: <Brain size={15} style={{ color: "var(--icon-purple)" }} />,
-  skill: <Wand2 size={15} style={{ color: "var(--icon-purple)" }} />,
+  rule: <BookOpen size={16} style={{ color: "var(--icon-amber)" }} />,
+  memory: <Brain size={16} style={{ color: "var(--icon-purple)" }} />,
+  skill: <Wand2 size={16} style={{ color: "var(--icon-purple)" }} />,
 };
 
 /** Right-side drawer: browse rules / memories / skills; click a row to @mention it, switch to pin it to the chat. */
@@ -44,7 +44,7 @@ export function AgentRulesDrawer({
       title={t("agentRulesDrawerHeader")}
       onClose={onClose}
       footer={
-        <Button variant="primary" icon={<SettingsIcon size={15} />} onClick={onOpenSettings}>
+        <Button variant="primary" icon={<SettingsIcon size={16} />} onClick={onOpenSettings}>
           {t("agentManageRulesBtn")}
         </Button>
       }

@@ -10,7 +10,7 @@ interface SettingsPageProps {
 /** Page wrapper: content column capped at ~720px with a title and optional description. */
 export function SettingsPage({ title, description, children }: SettingsPageProps) {
   return (
-    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-6 px-6 py-6">
+    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-6 px-4 py-4 md:px-6 md:py-6">
       <header>
         <h1 className="ed-t-title2" style={{ margin: 0 }}>
           {title}

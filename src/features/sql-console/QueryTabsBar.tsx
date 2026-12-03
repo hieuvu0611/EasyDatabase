@@ -1,8 +1,8 @@
-import { useState, useCallback, type MouseEvent } from "react";
-import { X, FileCode, Pin, PinOff, Pencil, CopyPlus, XSquare } from "lucide-react";
-import { Alert, Button, IconButton, Input } from "../../shared/ds";
+import { useState, useCallback, useEffect, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
+import { X, FileCode, Pin, PinOff, CopyPlus } from "lucide-react";
+import { Alert, Button, IconButton, Input, Menu, type MenuEntry } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
-import { TabContextMenu, type TabMenuItem } from "../../shared/ui/tabs/TabContextMenu";
 import { useTabDrag } from "../../shared/ui/tabs/useTabDrag";
 import { idsToClose, type CloseMode } from "../../shared/ui/tabs/tabOps";
 
@@ -49,6 +49,23 @@ export function QueryTabsBar({
   const { dragId, overId, dragProps } = useTabDrag(onMoveTab);
   const closeMenu = useCallback(() => setMenu(null), []);
 
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (ev: globalThis.MouseEvent) => {
+      if ((ev.target as HTMLElement | null)?.closest(".ed-menu")) return;
+      closeMenu();
+    };
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") closeMenu(); };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", closeMenu);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", closeMenu);
+    };
+  }, [menu, closeMenu]);
+
   const requestClose = (id: string, mode: CloseMode) => {
     const ids = idsToClose(tabs, id, mode);
     if (ids.length === 0) return;
@@ -68,30 +85,35 @@ export function QueryTabsBar({
     setEditingId(null);
   };
 
-  const menuItems = (tab: QueryTab): TabMenuItem[] => {
+  const menuItems = (tab: QueryTab): MenuEntry[] => {
     const index = tabs.findIndex((x) => x.id === tab.id);
     return [
-      { key: "rename", label: t("tabRename"), icon: Pencil, onSelect: () => startRename(tab) },
-      { key: "duplicate", label: t("tabDuplicate"), icon: CopyPlus, onSelect: () => onDuplicateTab(tab.id) },
-      { key: "pin", label: tab.pinned ? t("tabUnpin") : t("tabPin"), icon: tab.pinned ? PinOff : Pin, onSelect: () => onTogglePin(tab.id) },
-      { key: "close", label: t("tabClose"), icon: X, separated: true, onSelect: () => requestClose(tab.id, "self") },
-      { key: "others", label: t("tabCloseOthers"), disabled: idsToClose(tabs, tab.id, "others").length === 0, onSelect: () => requestClose(tab.id, "others") },
-      { key: "right", label: t("tabCloseRight"), disabled: index === tabs.length - 1, onSelect: () => requestClose(tab.id, "right") },
-      { key: "all", label: t("tabCloseAll"), icon: XSquare, onSelect: () => requestClose(tab.id, "all") },
+      { label: t("tabRename"), icon: "pencil", onSelect: () => startRename(tab) },
+      { label: t("tabDuplicate"), icon: <CopyPlus size={16} />, onSelect: () => onDuplicateTab(tab.id) },
+      { label: tab.pinned ? t("tabUnpin") : t("tabPin"), icon: tab.pinned ? <PinOff size={16} /> : <Pin size={16} />, onSelect: () => onTogglePin(tab.id) },
+      { separator: true },
+      { label: t("tabClose"), icon: "x", onSelect: () => requestClose(tab.id, "self") },
+      { label: t("tabCloseOthers"), disabled: idsToClose(tabs, tab.id, "others").length === 0, onSelect: () => requestClose(tab.id, "others") },
+      { label: t("tabCloseRight"), disabled: index === tabs.length - 1, onSelect: () => requestClose(tab.id, "right") },
+      { label: t("tabCloseAll"), icon: "x-circle", danger: true, onSelect: () => requestClose(tab.id, "all") },
     ];
   };
 
   const openMenu = (e: MouseEvent, id: string) => {
     e.preventDefault();
     e.stopPropagation();
-    setMenu({ x: e.clientX, y: e.clientY, id });
+    setMenu({
+      x: Math.max(8, Math.min(e.clientX, window.innerWidth - 228)),
+      y: Math.max(8, Math.min(e.clientY, window.innerHeight - 260)),
+      id,
+    });
   };
 
   const menuTab = menu && tabs.find((tab) => tab.id === menu.id);
 
   return (
-    <div className="shrink-0 border-b border-border bg-surface">
-      <div className="flex items-center gap-0.5 px-1 py-1 overflow-x-auto">
+    <div className="shrink-0 border-b border-[var(--separator)] bg-[var(--canvas)]">
+      <div className="flex items-center gap-1 px-2 py-1 overflow-x-auto [scrollbar-width:none]">
         {tabs.map((tab) => {
           const isActive = activeTabId === tab.id;
           return (
@@ -102,12 +124,12 @@ export function QueryTabsBar({
               onDoubleClick={() => startRename(tab)}
               onContextMenu={(e) => openMenu(e, tab.id)}
               onAuxClick={(e) => {
-                if (e.button === MIDDLE_BUTTON) requestClose(tab.id, "self");
+                if (e.button === MIDDLE_BUTTON && !tab.pinned) requestClose(tab.id, "self");
               }}
               title={tab.title}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-t-[var(--radius-sm)] border transition-colors min-w-0 max-w-[180px] group cursor-pointer ${
-                isActive ? "bg-elevated border-border border-b-transparent text-fg" : "border-transparent text-muted hover:text-fg hover:bg-hover"
-              } ${dragId === tab.id ? "opacity-50" : ""} ${overId === tab.id && dragId !== tab.id ? "ring-1 ring-accent/60" : ""}`}
+              className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-[var(--radius-control-sm)] border transition-colors min-w-0 max-w-[180px] group cursor-pointer ${
+                isActive ? "bg-[var(--surface)] border-[var(--separator)] text-[var(--text-primary)] shadow-[var(--shadow-control)]" : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover)]"
+              } ${dragId === tab.id ? "opacity-50" : ""} ${overId === tab.id && dragId !== tab.id ? "ring-1 ring-[var(--accent)]" : ""}`}
             >
               <FileCode size={16} className="shrink-0" style={{ color: "var(--icon-teal)" }} />
               {editingId === tab.id ? (
@@ -183,7 +205,22 @@ export function QueryTabsBar({
           </Alert>
         </div>
       )}
-      {menu && menuTab && <TabContextMenu x={menu.x} y={menu.y} items={menuItems(menuTab)} onClose={closeMenu} />}
+      {menu && menuTab
+        ? createPortal(
+            <Menu
+              items={menuItems(menuTab)}
+              onClose={closeMenu}
+              style={{
+                position: "fixed",
+                left: menu.x,
+                top: menu.y,
+                maxHeight: "calc(100vh - 16px)",
+                overflowY: "auto",
+              }}
+            />,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Badge, Button, Checkbox, ListRow, PanelHeader, SearchField } from "../../shared/ds";
+import { Badge, Button, Checkbox, ListRow, SearchField } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 
 interface Props {
@@ -30,14 +30,12 @@ export function TablePicker({ tables, selected, onChange }: Props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <PanelHeader
-        title={t("exportTablesLabel")}
-        badge={
-          <Badge size="xs" mono>
-            {t("exportSelectedCount").replace("{count}", String(selected.size)).replace("{total}", String(tables.length))}
-          </Badge>
-        }
-      />
+      <div className="flex items-center justify-between gap-2">
+        <span className="ed-field-label">{t("exportTablesLabel")}</span>
+        <Badge size="xs" mono>
+          {t("exportSelectedCount").replace("{count}", String(selected.size)).replace("{total}", String(tables.length))}
+        </Badge>
+      </div>
       <SearchField
         size="sm"
         value={filter}
@@ -49,7 +47,7 @@ export function TablePicker({ tables, selected, onChange }: Props) {
         <Button size="sm" variant="borderless" onClick={selectVisible}>{t("exportSelectAll")}</Button>
         <Button size="sm" variant="borderless" onClick={clearVisible}>{t("exportSelectNone")}</Button>
       </div>
-      <div className="min-h-[160px] flex-1 overflow-y-auto rounded-[var(--radius-surface-compact)] border border-[var(--separator)]">
+      <div className="max-h-[280px] min-h-[160px] flex-1 overflow-y-auto rounded-[var(--radius-surface-compact)] border border-[var(--separator)] p-1">
         {visible.length === 0 ? (
           <p className="ed-t-body m-0 p-3 text-[var(--text-tertiary)]">{t("exportNoTables")}</p>
         ) : (
@@ -58,7 +56,11 @@ export function TablePicker({ tables, selected, onChange }: Props) {
               key={name}
               density="compact"
               label={<span className="font-mono" title={name}>{name}</span>}
-              leading={<Checkbox checked={selected.has(name)} readOnly tabIndex={-1} aria-label={name} />}
+              leading={
+                <span onClick={(e) => e.stopPropagation()}>
+                  <Checkbox checked={selected.has(name)} onChange={() => toggle(name)} aria-label={name} />
+                </span>
+              }
               selected={selected.has(name)}
               onClick={() => toggle(name)}
             />

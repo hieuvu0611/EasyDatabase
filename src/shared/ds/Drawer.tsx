@@ -58,7 +58,7 @@ export function Drawer({
       ref={ref}
       role="complementary"
       aria-labelledby={id}
-      className={cx("ed-drawer", floating && "is-floating")}
+      className={cx("ed-drawer", floating && "is-floating", inline && "is-inline")}
       style={{ "--w": `${w}px` } as CSSProperties}
     >
       <div className="ed-drawer-resize" onMouseDown={startDrag} aria-hidden />

@@ -1,6 +1,7 @@
 /** i18n strings for the workspace/object-view redesign. Add keys here, not in mapping.ts. */
 export const objectEn = {
   shellToggleExplorer: "Toggle Explorer",
+  shellResizeSidebar: "Resize sidebar",
   objectAskAgentTip: "Ask the agent about the selected rows",
   objectToolbarLabel: "Table toolbar",
   // [grid]
@@ -134,6 +135,7 @@ export const objectEn = {
 
 export const objectVi = {
   shellToggleExplorer: "Ẩn/hiện cây thư mục",
+  shellResizeSidebar: "Đổi kích thước thanh bên",
   objectAskAgentTip: "Hỏi agent về các dòng đang chọn",
   objectToolbarLabel: "Thanh công cụ bảng",
   // [grid]

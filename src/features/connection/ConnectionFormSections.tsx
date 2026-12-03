@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { ConnectionConfig, DbType } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
-import { Alert, Checkbox, EnvironmentBadge, FormField, Input, ListRow, EngineBadge, SectionLabel, SegmentedControl, Select, Tabs } from "../../shared/ds";
+import { Alert, BrandIcon, Checkbox, FormField, Input, ListRow, SectionLabel, SegmentedControl, Select, Tabs, type BrandIconName } from "../../shared/ds";
+import type { Engine } from "../../shared/ds/types";
 import { ENV_COLORS, ENGINE_META, URI_PLACEHOLDER, toDsEngine } from "./engineMeta";
 import type { TranslationKey } from "../../lib/i18n/mapping";
 import type { UriSslResult } from "./uriSsl";
@@ -9,6 +10,18 @@ import type { UriSslResult } from "./uriSsl";
 export const ENGINE_IDS: DbType[] = ["postgres", "mysql", "mongodb", "redis"];
 const ENV_IDS = ["development", "staging", "production"] as const;
 type EnvId = (typeof ENV_IDS)[number];
+
+const ENV_DOT: Record<EnvId, string> = {
+  development: "success",
+  staging: "warning",
+  production: "destructive",
+};
+
+const ENV_LABEL: Record<EnvId, TranslationKey> = {
+  development: "dsEnvDevelopment",
+  staging: "dsEnvStaging",
+  production: "dsEnvProduction",
+};
 
 const ENGINE_DESC: Record<DbType, TranslationKey> = {
   postgres: "connEngineRelational",
@@ -32,6 +45,13 @@ interface FormProps {
   patch: (f: Partial<ConnectionConfig>) => void;
 }
 
+const ENGINE_ICON: Record<Engine, BrandIconName> = {
+  postgres: "engine-postgres",
+  mysql: "engine-mysql",
+  mongo: "engine-mongo",
+  redis: "engine-redis",
+};
+
 export function EngineList({ value, onChange }: { value: DbType; onChange: (id: DbType) => void }) {
   const { t } = useTranslation();
   return (
@@ -41,7 +61,8 @@ export function EngineList({ value, onChange }: { value: DbType; onChange: (id: 
           key={id}
           density="comfortable"
           selected={value === id}
-          label={<EngineBadge engine={toDsEngine(id)} label={ENGINE_META[id].label} />}
+          leading={<BrandIcon name={ENGINE_ICON[toDsEngine(id)]} />}
+          label={ENGINE_META[id].label}
           description={t(ENGINE_DESC[id])}
           onClick={() => onChange(id)}
         />
@@ -65,7 +86,7 @@ export function ConnectionSection({ form, patch }: FormProps) {
             label={t("connEnvironmentLabel")}
             size="sm"
             value={env}
-            options={ENV_IDS.map((id) => ({ value: id, label: <EnvironmentBadge env={id} /> }))}
+            options={ENV_IDS.map((id) => ({ value: id, dot: ENV_DOT[id], label: t(ENV_LABEL[id]) }))}
             onChange={(id) =>
               patch({
                 advanced: {
@@ -160,7 +181,7 @@ export function ServerSection({ form, patch, uriInput, onUriChange }: ServerProp
               <Input value={form.host} onChange={(e) => patch({ host: e.target.value })} {...TEXT_PROPS} />
             </FormField>
             <FormField label={t("portLabel")}>
-              <Input type="number" value={form.port} onChange={(e) => patch({ port: Number(e.target.value) })} {...TEXT_PROPS} />
+              <Input type="number" className="[&_input]:text-left" value={form.port} onChange={(e) => patch({ port: Number(e.target.value) })} {...TEXT_PROPS} />
             </FormField>
           </div>
           <FormField label={isRedis ? t("redisDbLabel") : t("databaseLabel")} required={!isRedis}>

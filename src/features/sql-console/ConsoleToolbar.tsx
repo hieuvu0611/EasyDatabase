@@ -56,25 +56,29 @@ export function ConsoleToolbar(p: ConsoleToolbarProps) {
 
   return (
     <div data-testid="sql-console-toolbar" className="shrink-0">
-      <Toolbar label={t("sqlToolbarLabel")}>
+      <Toolbar label={t("sqlToolbarLabel")} className="flex-wrap min-w-0 py-1">
         <Toolbar.Group>
-          <Select
-            size="sm"
-            value={p.connId}
-            options={connOptions}
-            disabled={p.noConn}
-            aria-label={t("sqlConnectionLabel")}
-            onChange={(e) => p.onConnChange(e.target.value)}
-          />
-          {p.isMongo && (
+          <div className="min-w-0 max-w-[180px]">
             <Select
               size="sm"
-              value={p.mongoDb}
-              options={p.mongoDbs}
-              placeholder={t("sqlMongoDbLabel")}
-              aria-label={t("sqlMongoDbLabel")}
-              onChange={(e) => p.onMongoDbChange(e.target.value)}
+              value={p.connId}
+              options={connOptions}
+              disabled={p.noConn}
+              aria-label={t("sqlConnectionLabel")}
+              onChange={(e) => p.onConnChange(e.target.value)}
             />
+          </div>
+          {p.isMongo && (
+            <div className="min-w-0 max-w-[140px]">
+              <Select
+                size="sm"
+                value={p.mongoDb}
+                options={p.mongoDbs}
+                placeholder={t("sqlMongoDbLabel")}
+                aria-label={t("sqlMongoDbLabel")}
+                onChange={(e) => p.onMongoDbChange(e.target.value)}
+              />
+            </div>
           )}
           {p.env ? <EnvironmentBadge env={p.env} /> : null}
         </Toolbar.Group>
@@ -86,13 +90,14 @@ export function ConsoleToolbar(p: ConsoleToolbarProps) {
             <Button
               variant="primary"
               icon="play"
+              aria-label={t("runQueryBtn")}
               loading={p.running}
               disabled={cannotRun}
               disabledReason={p.noConn ? t("sqlNoConnections") : undefined}
               onMouseDown={keepEditorFocus}
               onClick={p.onRun}
             >
-              {t("runQueryBtn")}
+              <span className="ed-toolbar-btn-label">{t("runQueryBtn")}</span>
             </Button>
           </Tooltip>
           {p.canStop && (
@@ -120,7 +125,7 @@ export function ConsoleToolbar(p: ConsoleToolbarProps) {
 
         <Toolbar.Group>
           <IconButton
-            icon={<Wand2 size={17} style={{ color: "var(--icon-purple)" }} />}
+            icon={<Wand2 size={16} style={p.noConn || !p.hasQueryText ? undefined : { color: "var(--icon-purple)" }} />}
             label={t("sqlFormatTip")}
             disabled={p.noConn || !p.hasQueryText}
             onMouseDown={keepEditorFocus}
@@ -128,7 +133,7 @@ export function ConsoleToolbar(p: ConsoleToolbarProps) {
           />
           {p.supportsSqlTools && (
             <IconButton
-              icon={<Zap size={17} style={{ color: "var(--icon-amber)" }} />}
+              icon={<Zap size={16} style={p.noConn || p.analyzingPlan || !p.hasQueryText ? undefined : { color: "var(--icon-amber)" }} />}
               label={t("sqlExplainPlanTip")}
               disabled={p.noConn || p.analyzingPlan || !p.hasQueryText}
               onMouseDown={keepEditorFocus}
@@ -146,7 +151,7 @@ export function ConsoleToolbar(p: ConsoleToolbarProps) {
           )}
           <IconButton icon="sparkles" label={t("sqlAiGenerateTip")} pressed={p.aiOpen} onClick={p.onToggleAi} />
           <IconButton
-            icon={<MessageSquareText size={17} style={{ color: "var(--icon-purple)" }} />}
+            icon={<MessageSquareText size={16} style={p.noConn || !p.hasQueryText ? undefined : { color: "var(--icon-purple)" }} />}
             label={t("sqlAskAgentTip")}
             data-testid="console-ask-agent-btn"
             disabled={p.noConn || !p.hasQueryText}
@@ -155,7 +160,7 @@ export function ConsoleToolbar(p: ConsoleToolbarProps) {
           />
           <Toolbar.Divider />
           <IconButton
-            icon={<Bookmark size={17} style={{ color: "var(--icon-amber)" }} />}
+            icon={<Bookmark size={16} style={{ color: "var(--icon-amber)" }} />}
             label={t("sqlSnippetsTip")}
             pressed={p.sidePanel === "snippets"}
             onClick={() => p.onToggleSidePanel("snippets")}

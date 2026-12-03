@@ -112,6 +112,8 @@ impl Driver for PostgresDriver {
         let rows = sqlx::query_as::<_, (String,)>(
             "SELECT schema_name FROM information_schema.schemata \
              WHERE schema_name NOT IN ('information_schema', 'pg_catalog', 'pg_toast') \
+               AND schema_name NOT LIKE 'pg_temp_%' \
+               AND schema_name NOT LIKE 'pg_toast_temp_%' \
              ORDER BY schema_name",
         )
         .fetch_all(&self.pool)
@@ -146,6 +148,8 @@ impl Driver for PostgresDriver {
              LEFT JOIN information_schema.columns c \
                ON c.table_schema = t.table_schema AND c.table_name = t.table_name \
              WHERE t.table_schema NOT IN ('information_schema', 'pg_catalog', 'pg_toast') \
+               AND t.table_schema NOT LIKE 'pg_temp_%' \
+               AND t.table_schema NOT LIKE 'pg_toast_temp_%' \
                AND t.table_type IN ('BASE TABLE', 'VIEW', 'FOREIGN TABLE') \
              ORDER BY t.table_schema, t.table_name, c.ordinal_position \
              LIMIT $1",

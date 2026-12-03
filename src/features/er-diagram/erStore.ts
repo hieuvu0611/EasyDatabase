@@ -253,7 +253,14 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
     get().saveLayout();
   },
 
-  setSelectedTableId: (selectedTableId) => set({ selectedTableId }),
+  setSelectedTableId: (selectedTableId) =>
+    set((state) => {
+      if (selectedTableId && state.aiArranging) return state;
+      return {
+        selectedTableId,
+        ...(selectedTableId ? { aiPanelOpen: false } : {}),
+      };
+    }),
   setHoveredTableId: (hoveredTableId) => set({ hoveredTableId }),
   setSelectedEdgeId: (selectedEdgeId) => set({ selectedEdgeId }),
 
@@ -486,7 +493,10 @@ export const erStoreCreator: StateCreator<ErState> = (set, get) => {
   },
 
   setAiPanelOpen: (aiPanelOpen) => {
-    set({ aiPanelOpen });
+    set(() => ({
+      aiPanelOpen,
+      ...(aiPanelOpen ? { selectedTableId: null } : {}),
+    }));
   },
 
   setAiCustomPrompt: (aiCustomPrompt) => {

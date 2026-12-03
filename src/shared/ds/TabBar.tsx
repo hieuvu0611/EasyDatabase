@@ -1,6 +1,7 @@
-import { useEffect, useRef, type HTMLAttributes } from "react";
+import { useCallback, useEffect, useRef, useState, type HTMLAttributes } from "react";
 import { Pin } from "lucide-react";
 import { useTranslation } from "../../hooks/useTranslation";
+import { cx } from "./cx";
 import { EnvironmentBadge } from "./EnvironmentBadge";
 import { Icon } from "./Icon";
 import { MenuButton } from "./Menu";
@@ -38,14 +39,47 @@ const STATUS_KEY = { ok: "dsDataStatusOk", connecting: "dsDataStatusConnecting",
 export function TabBar({ tabs, activeId, onSelect, onClose, onCloseOthers, onCloseAll, compact, tabProps }: TabBarProps) {
   const { t } = useTranslation();
   const scroll = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState({ left: false, right: false });
+
+  const updateOverflow = useCallback(() => {
+    const el = scroll.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
 
   useEffect(() => {
     scroll.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeId]);
+    updateOverflow();
+  }, [activeId, tabs.length, compact, updateOverflow]);
+
+  useEffect(() => {
+    const el = scroll.current;
+    if (!el) return;
+    el.addEventListener("scroll", updateOverflow, { passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(updateOverflow);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener("scroll", updateOverflow);
+      ro?.disconnect();
+    };
+  }, [updateOverflow]);
 
   return (
     <div className="ed-tabbar">
-      <div className="ed-tabbar-scroll" ref={scroll} role="tablist">
+      <div
+        className={cx(
+          "ed-tabbar-scroll",
+          overflow.left && "has-overflow-left",
+          overflow.right && "has-overflow-right",
+        )}
+        ref={scroll}
+        role="tablist"
+      >
         {tabs.map((tab) => {
           const on = tab.id === activeId;
           const statusLabel = tab.status ? t(STATUS_KEY[tab.status]) : "";
@@ -59,7 +93,7 @@ export function TabBar({ tabs, activeId, onSelect, onClose, onCloseOthers, onClo
               {...tabProps?.(tab.id)}
               title={tab.title + (tab.subtitle ? ` — ${tab.subtitle}` : "")}
               onClick={() => onSelect?.(tab.id)}
-              onAuxClick={(e) => { if (e.button === 1 && onClose) onClose(tab.id); }}
+              onAuxClick={(e) => { if (e.button === 1 && !tab.pinned && onClose) onClose(tab.id); }}
             >
               {tab.pinned ? (
                 <span className="ed-tabbar-close" aria-hidden="true">

@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({ toast: vi.fn(), t: (key: string) => key }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
 vi.mock("./mcpApprovalApi", () => ({ listMcpApprovals: vi.fn(), resolveMcpApproval: vi.fn() }));
 vi.mock("../../hooks/useTranslation", () => ({ useTranslation: () => ({ t: mocks.t }) }));
-vi.mock("../../shared/ui/Toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock("../../shared/ds/Toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 
 describe("MCP approval dialog", () => {
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
@@ -19,7 +19,7 @@ describe("MCP approval dialog", () => {
     render(<McpApprovalDialog />);
     expect(await screen.findByText("delete_row")).toBeTruthy();
     expect(screen.getByText("Orders")).toBeTruthy();
-    expect(screen.getByText(/"pk_value": 7/)).toBeTruthy();
+    expect(document.querySelector("code")?.textContent).toContain('"pk_value": 7');
     fireEvent.click(screen.getByRole("button", { name: label }));
     await waitFor(() => expect(resolveMcpApproval).toHaveBeenCalledWith("request-1", decision));
   });

@@ -124,7 +124,7 @@ describe("CellExpandModal", () => {
       });
     });
 
-    it("copies value to clipboard and closes on Copy button click", async () => {
+    it("copies value to clipboard without closing modal on Copy button click", async () => {
       const onClose = vi.fn();
       render(<CellExpandModal column="test_column" value="test value" onClose={onClose} />);
 
@@ -133,7 +133,7 @@ describe("CellExpandModal", () => {
 
       await waitFor(() => {
         expect(mockClipboard.writeText).toHaveBeenCalledWith("test value");
-        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(onClose).not.toHaveBeenCalled();
       });
     });
 

@@ -1,4 +1,4 @@
-import { Icon, StatusBar as DsStatusBar, type Engine, type Env } from "../shared/ds";
+import { Button, Icon, StatusBar as DsStatusBar, Tooltip, type Engine, type Env } from "../shared/ds";
 import { useTranslation } from "../hooks/useTranslation";
 import { changeAppZoom } from "../hooks/useSettings";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -58,34 +58,39 @@ export function StatusBar({ engine, connection, connected = false, env, object, 
       rows={rowCount}
     >
       {showUpdatePill ? (
-        <button
-          type="button"
+        <Button
+          size="sm"
+          variant="borderless"
           onClick={openUpdateModal}
-          className="ed-statusbar-item cursor-pointer hover:opacity-80"
           style={{
-            background: "transparent",
-            border: 0,
-            padding: 0,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-            color: "var(--accent)",
+            minHeight: 20,
+            height: 20,
+            padding: "0 6px",
+            fontSize: "var(--desc-font-size, 11px)",
+            color: "var(--accent-text)",
           }}
         >
-          <Icon name="download" size={16} />
+          <Icon name="download" size={14} />
           <span>{updatePillLabel}</span>
-        </button>
+        </Button>
       ) : null}
       {uiZoom !== 100 ? (
-        <button
-          type="button"
-          onClick={() => changeAppZoom("reset")}
-          title={t("uiZoomStatusTooltip")}
-          className="ed-statusbar-item cursor-pointer hover:opacity-80"
-          style={{ background: "transparent", border: 0, padding: 0 }}
-        >
-          {uiZoom}%
-        </button>
+        <Tooltip label={t("uiZoomStatusTooltip")}>
+          <Button
+            size="sm"
+            variant="borderless"
+            onClick={() => changeAppZoom("reset")}
+            style={{
+              minHeight: 20,
+              height: 20,
+              padding: "0 6px",
+              fontSize: "var(--desc-font-size, 11px)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            {uiZoom}%
+          </Button>
+        </Tooltip>
       ) : null}
     </DsStatusBar>
   );

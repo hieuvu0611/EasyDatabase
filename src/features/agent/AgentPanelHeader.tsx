@@ -1,5 +1,5 @@
 import { useTranslation } from "../../hooks/useTranslation";
-import { IconButton, MenuButton, type MenuEntry } from "../../shared/ds";
+import { Icon, IconButton, MenuButton, type MenuEntry } from "../../shared/ds";
 
 interface AgentPanelHeaderProps {
   onNewChat: () => void;
@@ -13,7 +13,7 @@ interface AgentPanelHeaderProps {
 export function AgentPanelHeader({ onNewChat, onHistory, menuItems, onClose }: AgentPanelHeaderProps) {
   const { t } = useTranslation();
   return (
-    <div className="ed-panelhead">
+    <div className="ed-panelhead ed-agent-header">
       <div className="ed-panelhead-title" title={t("agentPanelTitle")}>
         <span>{t("agentPanelTitle")}</span>
       </div>
@@ -28,7 +28,7 @@ export function AgentPanelHeader({ onNewChat, onHistory, menuItems, onClose }: A
         />
         <MenuButton icon="more-h" label={t("agentMoreActions")} items={menuItems} />
         {onClose && (
-          <IconButton icon="x" label={t("agentClosePanelTooltip")} data-testid="agent-close-btn" onClick={onClose} />
+          <IconButton icon={<Icon name="x" size={18} />} label={t("agentClosePanelTooltip")} data-testid="agent-close-btn" onClick={onClose} />
         )}
       </div>
     </div>

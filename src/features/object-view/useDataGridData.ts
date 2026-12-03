@@ -5,7 +5,7 @@ import { useDataGridStore } from "./dataGridStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import type { OpenObject } from "../../stores/workspaceStore";
 import { tableObject } from "../workspace/workspaceObjects";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import type { QueryResult, ColumnInfo, ForeignKeyInfo } from "../../shared/types";
 import { buildColumnIndex, cellAt } from "../../shared/resultSet";

@@ -40,6 +40,17 @@ export interface SavedLayout {
   aiPromptHistory?: string[];
 }
 
+export const DEFAULT_ER_TABLE_COLOR = "#3b82f6";
+
+export const ER_TABLE_COLOR_PRESETS = [
+  { key: "tdColorBlue" as const, value: "#3b82f6" },
+  { key: "tdColorEmerald" as const, value: "#10b981" },
+  { key: "tdColorPurple" as const, value: "#8b5cf6" },
+  { key: "tdColorOrange" as const, value: "#f97316" },
+  { key: "tdColorRed" as const, value: "#ef4444" },
+  { key: "tdColorSlate" as const, value: "#64748b" },
+];
+
 export const DOMAIN_PALETTE = [
   "#3b82f6", // Blue
   "#8b5cf6", // Violet

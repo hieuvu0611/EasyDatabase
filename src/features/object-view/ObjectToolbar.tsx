@@ -15,7 +15,7 @@ interface ObjectToolbarProps {
 export function ObjectToolbar({ viewSwitcher, children, trailing }: ObjectToolbarProps) {
   const { t } = useTranslation();
   return (
-    <Toolbar label={t("objectToolbarLabel")} style={{ flexShrink: 0 }}>
+    <Toolbar label={t("objectToolbarLabel")} className="ed-subtoolbar" style={{ flexShrink: 0 }}>
       <Toolbar.Group>{viewSwitcher}</Toolbar.Group>
       <div className="ed-toolbar-actions">{children}</div>
       <Toolbar.Group>{trailing}</Toolbar.Group>

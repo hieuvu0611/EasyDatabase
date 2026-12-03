@@ -334,14 +334,20 @@ export function drawErCanvasAndMinimap({
           mctx.fillRect(rx, ry, rw, rh);
         }
 
-        // Viewport rectangle
+        // Viewport rectangle clamped inside minimap canvas bounds
         const vx = offX + (-vp.x / vp.zoom - minX) * scale;
         const vy = offY + (-vp.y / vp.zoom - minY) * scale;
         const vw = (width / vp.zoom) * scale;
         const vh = (height / vp.zoom) * scale;
-        mctx.strokeStyle = palette.highlight;
-        mctx.lineWidth = 1.5;
-        mctx.strokeRect(vx, vy, vw, vh);
+        const cx1 = Math.max(1.5, Math.min(mw - 1.5, vx));
+        const cy1 = Math.max(1.5, Math.min(mh - 1.5, vy));
+        const cx2 = Math.max(1.5, Math.min(mw - 1.5, vx + vw));
+        const cy2 = Math.max(1.5, Math.min(mh - 1.5, vy + vh));
+        if (cx2 - cx1 >= 2 && cy2 - cy1 >= 2) {
+          mctx.strokeStyle = palette.highlight;
+          mctx.lineWidth = 1.5;
+          mctx.strokeRect(cx1, cy1, cx2 - cx1, cy2 - cy1);
+        }
       }
     }
 }

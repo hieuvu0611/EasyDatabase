@@ -1,4 +1,5 @@
 import type { KeyboardEvent, ReactNode } from "react";
+import { cx } from "./cx";
 import { CountBadge } from "./CountBadge";
 import { renderIcon } from "./Icon";
 import type { IconRef } from "./types";
@@ -15,11 +16,12 @@ export interface TabsProps {
   value: string;
   onChange: (v: string) => void;
   label?: string;
+  className?: string;
 }
 
 const ARROW_STEP: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1 };
 
-export function Tabs({ items, value, onChange, label }: TabsProps) {
+export function Tabs({ items, value, onChange, label, className }: TabsProps) {
   const list = items ?? [];
 
   const onKey = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -32,7 +34,7 @@ export function Tabs({ items, value, onChange, label }: TabsProps) {
   };
 
   return (
-    <div role="tablist" className="ed-tabs" aria-label={label}>
+    <div role="tablist" className={cx("ed-tabs", className)} aria-label={label}>
       {list.map((tab, i) => {
         const isOn = tab.value === value;
         return (

@@ -29,7 +29,8 @@ export function CheckpointModal({ connId, namespace, engine, onClose }: Props) {
   const isS3Available = useSettingsStore((s) => s.settings.backup.s3 != null);
   const config = useConnectionStore((s) => s.savedConnections.find((c) => c.id === connId));
   const isReadOnly = config?.advanced?.read_only ?? false;
-  const isProduction = config?.advanced?.environment_tag === "production";
+  const envTag = String(config?.advanced?.environment_tag ?? "");
+  const isProduction = envTag === "production" || envTag === "prod";
   const [section, setSection] = useState<Section>("create");
   const [mode, setMode] = useState<CheckpointMode>("backup");
   // Forms portal their primary action into the modal footer through this element.

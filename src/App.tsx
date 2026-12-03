@@ -1,4 +1,4 @@
-import { ToastProvider } from "./shared/ui/Toast";
+import { ToastProvider } from "./shared/ds";
 import { AppShell } from "./app/AppShell";
 import { DsGallery } from "./shared/ds/DsGallery";
 import "./App.css";

@@ -21,15 +21,22 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
     first?.focus({ preventScroll: true });
 
     const onKey = (e: KeyboardEvent) => {
-      // A non-empty SearchField consumes the first Escape to clear itself (its own handler); the next one closes.
-      const t = e.target;
-      const clearsSearch = t instanceof HTMLInputElement && t.type === "search" && t.value !== "";
-      if (e.key === "Escape" && escRef.current && !clearsSearch) {
+      if (e.key === "Escape") {
+        // A non-empty SearchField or open popup consumes the first Escape before closing the dialog.
+        const t = e.target;
+        const clearsSearch = t instanceof HTMLInputElement && t.type === "search" && t.value !== "";
+        const closesPopup = t instanceof HTMLElement && t.getAttribute("aria-expanded") === "true";
+        if (e.defaultPrevented || !escRef.current || clearsSearch || closesPopup) return;
+        const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]'))
+          .filter((n) => n.offsetParent !== null || getComputedStyle(n).position === "fixed");
+        const top = dialogs[dialogs.length - 1];
+        if (top && top !== el && !el.contains(top)) return;
+        e.preventDefault();
         e.stopPropagation();
         escRef.current();
         return;
       }
-      if (e.key !== "Tab") return;
+      if (e.key !== "Tab" || !el.contains(e.target as Node | null)) return;
       const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((n) => n.offsetParent !== null);
       if (!items.length) return;
       const a = items[0];
@@ -42,9 +49,9 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
         a.focus();
       }
     };
-    el.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey);
     return () => {
-      el.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey);
       prev?.focus?.({ preventScroll: true });
     };
   }, [ref, active]);

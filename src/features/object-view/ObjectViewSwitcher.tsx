@@ -16,7 +16,7 @@ const VIEW_OPTIONS: ViewOption[] = [
   { value: "text", iconColor: "var(--syntax-string)", icon: "terminal", label: "viewModeText" },
   { value: "structure", iconColor: "var(--syntax-keyword)", icon: "columns", label: "tabStructure" },
   { value: "indexes", iconColor: "var(--warning)", icon: "key", label: "tabIndexes" },
-  { value: "ddl", iconColor: "var(--syntax-number)", icon: "folder", label: "tabDdl" },
+  { value: "ddl", iconColor: "var(--syntax-number)", icon: "file-code", label: "tabDdl" },
 ];
 
 /** Single switch between the six views of an open table (more than five choices, so a Select rather than a SegmentedControl). */
@@ -30,7 +30,7 @@ export function ObjectViewSwitcher({ object }: { object: OpenObject }) {
 
   return (
     <Select
-      size="sm"
+      size="md"
       aria-label={t("viewModeLabel")}
       options={options}
       value={current}

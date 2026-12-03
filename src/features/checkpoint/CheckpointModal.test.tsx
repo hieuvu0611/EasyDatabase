@@ -17,7 +17,7 @@ const backup = vi.hoisted(() => ({ startDatabaseBackup: vi.fn(), startDatabaseRe
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("./checkpointApi", () => api);
 vi.mock("../explorer/backupApi", () => backup);
-vi.mock("../../shared/ui/Toast", () => ({ useToast: () => ({ toast }) }));
+vi.mock("../../shared/ds/Toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("../explorer/schemaApi", () => ({ switchMongoDb: vi.fn(() => Promise.resolve()) }));
 const s3 = vi.hoisted(() => ({
   newS3StagingPath: vi.fn(),

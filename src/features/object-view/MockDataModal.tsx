@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
-import { Alert, Button, ConfirmDialog, EnvironmentBadge, Input, Modal, Select, Skeleton, Switch, Toolbar, type Env } from "../../shared/ds";
+import { Alert, Button, ConfirmDialog, EnvironmentBadge, Input, Modal, Select, Skeleton, Switch, type Env } from "../../shared/ds";
 import { describeTable, listForeignKeys, generateMockData } from "./objectApi";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import type { ColumnInfo, ForeignKeyInfo } from "../../shared/types";
 import { useTranslation } from "../../hooks/useTranslation";
 import { useConnectionStore } from "../connection/connectionStore";
@@ -239,16 +239,20 @@ export function MockDataModal({ connId, table, database, onClose, onSuccess }: P
             </div>
           ) : (
             <>
-              <Toolbar label={t("mockDataModalTitle")}>
+              <div
+                role="toolbar"
+                aria-label={t("mockDataModalTitle")}
+                className="flex flex-wrap items-center gap-3 rounded-[var(--radius-surface-compact)] border border-[var(--separator)] bg-[var(--surface-secondary)] px-3 py-2"
+              >
                 <span className="ed-t-body">{t("mockDataCountLabel")}</span>
                 <Input
                   size="sm"
                   type="number"
                   min={1}
                   max={MAX_ROWS}
+                  className="w-24 [&_input]:text-left"
                   aria-label={t("mockDataCountLabel")}
                   value={count}
-                  style={{ width: 96 }}
                   onChange={(e) => setCount(Math.min(MAX_ROWS, Math.max(1, parseInt(e.target.value) || 0)))}
                 />
                 <span className="ed-t-body">{t("mockDataLocaleLabel")}</span>
@@ -264,7 +268,7 @@ export function MockDataModal({ connId, table, database, onClose, onSuccess }: P
                   ]}
                 />
                 <Switch checked={populateParents} onChange={setPopulateParents} label={t("mockDataPopulateParentsLabel")} />
-              </Toolbar>
+              </div>
               <MockColumnsTable columns={columns} onChange={handleColumnChange} />
             </>
           )}

@@ -81,26 +81,30 @@ export function GeneralSettingsTab({
     <SettingsPage title={t("generalSettingsTab")} description={t("stGeneralDesc")}>
       <SettingsGroup title={t("stAppearance")}>
         <FormField label={t("themeLabel")}>
-          <SegmentedControl
-            label={t("themeLabel")}
-            value={themePref}
-            onChange={(v) => setThemePref(v as ThemePref)}
-            options={[
-              { value: "light", label: t("themeLight"), icon: "sun" },
-              { value: "dark", label: t("themeDark"), icon: "moon" },
-              { value: "system", label: t("themeSystem"), icon: "monitor" },
-            ]}
-          />
+          <div className="w-fit max-w-full">
+            <SegmentedControl
+              label={t("themeLabel")}
+              value={themePref}
+              onChange={(v) => setThemePref(v as ThemePref)}
+              options={[
+                { value: "light", label: t("themeLight"), icon: "sun" },
+                { value: "dark", label: t("themeDark"), icon: "moon" },
+                { value: "system", label: t("themeSystem"), icon: "monitor" },
+              ]}
+            />
+          </div>
         </FormField>
         <FormField label={t("languageLabel")}>
-          <Select
-            value={draft.language || "en"}
-            onChange={(e) => set("language", e.target.value as "en" | "vi")}
-            options={[
-              { value: "en", label: t("languageEn") },
-              { value: "vi", label: t("languageVi") },
-            ]}
-          />
+          <div className="max-w-[240px]">
+            <Select
+              value={draft.language || "en"}
+              onChange={(e) => set("language", e.target.value as "en" | "vi")}
+              options={[
+                { value: "en", label: t("languageEn") },
+                { value: "vi", label: t("languageVi") },
+              ]}
+            />
+          </div>
         </FormField>
       </SettingsGroup>
 
@@ -109,6 +113,7 @@ export function GeneralSettingsTab({
           <FormField label={t("systemFontSizeLabel")} hint="9–24 px">
             <Input
               type="number"
+              className="w-28"
               min={9}
               max={24}
               value={draft.system_font_size || 12}
@@ -118,6 +123,7 @@ export function GeneralSettingsTab({
           <FormField label={t("tableFontSizeLabel")} hint="9–24 px">
             <Input
               type="number"
+              className="w-28"
               min={9}
               max={24}
               value={draft.table_font_size ?? 12}
@@ -127,6 +133,7 @@ export function GeneralSettingsTab({
           <FormField label={t("consoleFontSizeLabel")} hint="9–32 px">
             <Input
               type="number"
+              className="w-28"
               min={9}
               max={32}
               value={draft.editor_font_size || 14}
@@ -136,6 +143,7 @@ export function GeneralSettingsTab({
           <FormField label={t("descFontSizeLabel")} hint="8–24 px">
             <Input
               type="number"
+              className="w-28"
               min={8}
               max={24}
               value={draft.desc_font_size || 11}
@@ -145,6 +153,7 @@ export function GeneralSettingsTab({
           <FormField label={t("uiZoomLabel")} hint={t("uiZoomHint")}>
             <Input
               type="number"
+              className="w-28"
               min={70}
               max={200}
               step={10}
@@ -214,7 +223,7 @@ export function GeneralSettingsTab({
               <span
                 className={
                   updaterStatus === "error"
-                    ? "text-[var(--danger)]"
+                    ? "text-[var(--destructive-text)]"
                     : "text-[var(--text-secondary)]"
                 }
               >

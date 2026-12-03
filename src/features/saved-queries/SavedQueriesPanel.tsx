@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, EmptyState, FormField, Input, ListRow, SectionLabel } from "../../shared/ds";
+import { Button, EmptyState, FormField, Input, ListRow, MenuButton, SectionLabel, type MenuEntry } from "../../shared/ds";
 import { useSavedQueries } from "../../hooks/useSavedQueries";
 import { useTranslation } from "../../hooks/useTranslation";
 import type { SavedQuery } from "../../stores/savedQueriesStore";
@@ -139,18 +139,8 @@ export function SavedQueriesPanel({ search, currentSql, getCurrentSql, onReplace
                     onCancel={() => setRenamingId(null)}
                   />
                 ) : (
-                  <ListRow
-                    key={q.id}
-                    label={q.name}
-                    description={<span className="ed-t-mono-caption truncate">{firstLine(q.sql)}</span>}
-                    onClick={() => onReplace(q.sql)}
-                    confirm={deletingId === q.id ? {
-                      message: t("sqlDeleteSnippetBody"),
-                      confirmLabel: t("confirmDeleteBtn"),
-                      onConfirm: async () => { await remove(q.id); setDeletingId(null); },
-                      onCancel: () => setDeletingId(null),
-                    } : undefined}
-                    contextMenu={[
+                  (() => {
+                    const rowMenu: MenuEntry[] = [
                       { label: t("sqlInsertAtCursor"), icon: "plus", onSelect: () => onInsert(q.sql) },
                       { label: t("sqlReplaceEditor"), icon: "terminal", onSelect: () => onReplace(q.sql) },
                       { label: t("sqlRunSnippet"), icon: "play", onSelect: () => onRun(q.sql) },
@@ -158,8 +148,24 @@ export function SavedQueriesPanel({ search, currentSql, getCurrentSql, onReplace
                       { label: t("tabRename"), icon: "pencil", onSelect: () => setRenamingId(q.id) },
                       { separator: true },
                       { label: t("confirmDeleteBtn"), icon: "trash", danger: true, onSelect: () => setDeletingId(q.id) },
-                    ]}
-                  />
+                    ];
+                    return (
+                      <ListRow
+                        key={q.id}
+                        label={q.name}
+                        description={<span className="ed-t-mono-caption truncate">{firstLine(q.sql)}</span>}
+                        onClick={() => onReplace(q.sql)}
+                        confirm={deletingId === q.id ? {
+                          message: t("sqlDeleteSnippetBody"),
+                          confirmLabel: t("confirmDeleteBtn"),
+                          onConfirm: async () => { await remove(q.id); setDeletingId(null); },
+                          onCancel: () => setDeletingId(null),
+                        } : undefined}
+                        actions={<MenuButton icon="more-h" label={t("dsActions")} items={rowMenu} />}
+                        contextMenu={rowMenu}
+                      />
+                    );
+                  })()
                 ),
               )}
             </div>

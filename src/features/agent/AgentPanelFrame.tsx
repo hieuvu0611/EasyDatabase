@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { useLayoutStore } from "../../stores/layoutStore";
+import { useTranslation } from "../../hooks/useTranslation";
 import "./agent.css";
 
 const MIN_PANEL_WIDTH = 320;
@@ -13,6 +14,7 @@ interface AgentPanelFrameProps {
 
 /** Docked (resizable), maximized or pop-out shell around the agent content. */
 export function AgentPanelFrame({ isPopoutWindow, children }: AgentPanelFrameProps) {
+  const { t } = useTranslation();
   const { agentPanelWidth, agentLayoutMode, setAgentPanelWidth } = useLayoutStore();
   const [width, setWidth] = useState(agentPanelWidth);
   const draggingRef = useRef(false);
@@ -64,7 +66,7 @@ export function AgentPanelFrame({ isPopoutWindow, children }: AgentPanelFramePro
     <div data-testid="agent-chat-panel" className="ed-agent-panel" style={{ width, maxWidth: "55vw" }}>
       <div
         className="ed-agent-resize"
-        role="separator" aria-orientation="vertical"
+        role="separator" aria-orientation="vertical" aria-label={t("shellResizeSidebar")}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove}
         onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onDoubleClick={() => { setWidth(DEFAULT_PANEL_WIDTH); setAgentPanelWidth(DEFAULT_PANEL_WIDTH); }}

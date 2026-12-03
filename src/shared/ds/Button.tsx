@@ -33,6 +33,7 @@ export function Button({
 }: ButtonProps) {
   const resolved = resolveVariant(variant ?? "secondary");
   const iconSize = ICON_BY_SIZE[size];
+  const hasLabel = children != null && children !== false && children !== "";
   const btn = (
     <button
       type={type}
@@ -41,8 +42,8 @@ export function Button({
       disabled={disabled || loading}
       aria-busy={loading ? "true" : undefined}
     >
-      {loading ? <Spinner size={iconSize - 3} /> : renderIcon(icon, iconSize)}
-      <span className="ed-btn-label">{children}</span>
+      {loading ? <Spinner size={Math.max(14, iconSize - 2)} /> : renderIcon(icon, iconSize)}
+      {hasLabel ? <span className="ed-btn-label">{children}</span> : null}
       {renderIcon(iconEnd, iconSize)}
     </button>
   );

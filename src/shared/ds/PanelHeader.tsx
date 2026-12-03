@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useTranslation } from "../../hooks/useTranslation";
+import { cx } from "./cx";
 import { renderIcon } from "./Icon";
 import { IconButton } from "./IconButton";
 import { MenuButton, type MenuEntry } from "./Menu";
@@ -20,18 +21,20 @@ export interface PanelHeaderProps {
   /** priority order; beyond maxActions go to the overflow menu */
   actions?: ActionItem[];
   maxActions?: number;
+  className?: string;
+  style?: CSSProperties;
 }
 
-export function PanelHeader({ title, icon, badge, actions = [], maxActions = 3 }: PanelHeaderProps) {
+export function PanelHeader({ title, icon, badge, actions = [], maxActions = 3, className, style }: PanelHeaderProps) {
   const { t } = useTranslation();
   const shown = actions.slice(0, maxActions);
   const overflow: MenuEntry[] = actions.slice(maxActions).map((a) => ({
     label: a.label, icon: a.icon, shortcut: a.shortcut, onSelect: a.onSelect,
   }));
   return (
-    <div className="ed-panelhead">
+    <div className={cx("ed-panelhead", className)} style={style}>
       <div className="ed-panelhead-title" title={typeof title === "string" ? title : undefined}>
-        {icon ? renderIcon(icon, 15) : null}
+        {icon ? renderIcon(icon, 16) : null}
         <span>{title}</span>
         {badge}
       </div>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Toolbar } from "./Toolbar";
 import { StatusBar } from "./StatusBar";
 import { ResizableSplit } from "../shared/ui/ResizableSplit";
@@ -62,11 +62,20 @@ export function AppShell() {
   }, []);
 
   const setPaletteOpen = usePaletteStore((s) => s.setOpen);
-  const openPalette = useCallback(() => setPaletteOpen(true), [setPaletteOpen]);
+  const openPalette = useCallback(() => {
+    if (
+      typeof document !== "undefined" &&
+      document.querySelector('[aria-modal="true"]:not([data-testid="settings-page"])') !== null
+    ) {
+      return;
+    }
+    setPaletteOpen(true);
+  }, [setPaletteOpen]);
   const {
     explorerWidth,
     setExplorerWidth,
     explorerCollapsed,
+    setExplorerCollapsed,
     toggleExplorer,
     agentPanelOpen,
     toggleAgentPanel,
@@ -87,6 +96,15 @@ export function AppShell() {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  const prevAgentOpenRef = useRef(agentPanelOpen);
+  useEffect(() => {
+    if (!prevAgentOpenRef.current && agentPanelOpen && typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth <= 900) {
+      setExplorerCollapsed(true);
+      setMobileExplorerOpen(false);
+    }
+    prevAgentOpenRef.current = agentPanelOpen;
+  }, [agentPanelOpen, setExplorerCollapsed]);
 
   useEffect(() => {
     if (activeObjectId && isCompactViewport) {
@@ -110,11 +128,22 @@ export function AppShell() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("general");
   const { showConfirm, requestClose, cancelClose } = useAppCloseGuard();
 
-  const openNewConnection = useCallback(() => setDialog({ open: true }), []);
+  const openNewConnection = useCallback(() => {
+    setSettingsOpen(false);
+    setPaletteOpen(false);
+    setDialog({ open: true });
+  }, [setPaletteOpen]);
   const openSettingsAt = useCallback((tab: SettingsTabId) => {
+    setDialog({ open: false });
+    setPaletteOpen(false);
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
-  }, []);
+  }, [setPaletteOpen]);
+  const openEditConnection = useCallback((config: ConnectionConfig) => {
+    setSettingsOpen(false);
+    setPaletteOpen(false);
+    setDialog({ open: true, initial: config });
+  }, [setPaletteOpen]);
   const openGeneralSettings = useCallback(() => openSettingsAt("general"), [openSettingsAt]);
 
   const erPopoutParams = useMemo(() => {
@@ -220,7 +249,7 @@ export function AppShell() {
                   onClick={(e) => e.stopPropagation()}
                 >
                   <ExplorerTree
-                    onEdit={(config) => setDialog({ open: true, initial: config })}
+                    onEdit={openEditConnection}
                     onNewConnection={openNewConnection}
                     onOpenPalette={openPalette}
                   />
@@ -238,7 +267,7 @@ export function AppShell() {
             onLeftWidthChange={setExplorerWidth}
             left={
               <ExplorerTree
-                onEdit={(config) => setDialog({ open: true, initial: config })}
+                onEdit={openEditConnection}
                 onNewConnection={openNewConnection}
                 onOpenPalette={openPalette}
               />
@@ -251,7 +280,13 @@ export function AppShell() {
         )}
       </div>
       <StatusBar engine={active?.engine} connection={connectionName} connected={Boolean(activeConn)} env={savedConn?.advanced?.environment_tag} object={statusObjectLabel} rowCount={rowCount} />
-      {dialog.open && <ConnectionDialogShell initial={dialog.initial} onClose={() => setDialog({ open: false })} />}
+      {dialog.open && (
+        <ConnectionDialogShell
+          key={dialog.initial?.id ?? "new"}
+          initial={dialog.initial}
+          onClose={() => setDialog({ open: false })}
+        />
+      )}
       {settingsOpen && (
         <SettingsShell
           initialTab={settingsInitialTab}

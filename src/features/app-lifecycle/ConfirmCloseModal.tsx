@@ -60,10 +60,10 @@ export function ConfirmCloseModal({ onClose }: ConfirmCloseModalProps) {
         onConfirm={() => void handleConfirm()}
         onCancel={() => { if (!isExiting) onClose(); }}
       >
-        <div data-testid="confirm-close-modal">
-          {hasUnsaved && <p data-testid="confirm-close-unsaved-warning" className="ed-t-body" style={{ color: "var(--destructive)" }}>{t("workspaceExitUnsaved")}</p>}
+        <div data-testid="confirm-close-modal" className="flex flex-col gap-2.5">
+          {hasUnsaved && <p data-testid="confirm-close-unsaved-warning" className="ed-t-body" style={{ color: "var(--destructive-text)", margin: 0 }}>{t("workspaceExitUnsaved")}</p>}
           {runningJobsCount > 0 ? (
-            <p data-testid="confirm-close-running-jobs-warning" className="ed-t-body" style={{ color: "var(--destructive)", margin: 0 }}>
+            <p data-testid="confirm-close-running-jobs-warning" className="ed-t-body" style={{ color: "var(--destructive-text)", margin: 0 }}>
               {t(runningJobsCount === 1 ? "shellExitRunningOne" : "shellExitRunningMany").replace("{count}", String(runningJobsCount))}
             </p>
           ) : null}

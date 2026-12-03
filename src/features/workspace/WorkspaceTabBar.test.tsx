@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { ToastProvider } from "../../shared/ui/Toast";
+import { ToastProvider } from "../../shared/ds";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { registerUnsavedWork } from "./unsavedWork";
 import { WorkspaceTabBar } from "./WorkspaceTabBar";

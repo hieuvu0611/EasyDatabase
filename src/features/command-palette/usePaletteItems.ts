@@ -6,7 +6,7 @@ import { useViewStore } from "../../stores/viewStore";
 import { useThemeStore } from "../../stores/themeStore";
 import { useSavedQueries } from "../../hooks/useSavedQueries";
 import { useTranslation } from "../../hooks/useTranslation";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useCatalogStore, type CatalogSnapshot } from "./catalogStore";
 import { buildCommandItems, buildConnectionItems } from "./buildCommandItems";
 import { buildTabItems, getCatalogItems, buildSnippetItems, buildHistoryItems } from "./buildDataItems";

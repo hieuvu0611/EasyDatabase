@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef, useEffect, useCallback } from "react";
-import { Key, Link2, Pencil, ChevronDown, ChevronUp, Hash } from "lucide-react";
+import { Key, Link2, ChevronDown, ChevronUp, Hash } from "lucide-react";
 import { useErStore, type TableSchema } from "./erStore";
 import {
   analyzeTableColumns,
@@ -8,7 +8,7 @@ import {
   formatColumnType,
   NODE_MIN_WIDTH,
 } from "./erLayout";
-import { IconButton } from "../../shared/ds";
+import { Button, IconButton } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 
 export interface TableNodeTopology {
@@ -194,7 +194,7 @@ export const TableNode = memo(
       }
     }, [hoverRole, setHoveredTableId]);
 
-    const accentColor = color || "#3b82f6";
+    const accentColor = color || "var(--accent)";
     const totalCols = tableSchema.columns?.length || 0;
     const pkCount = useMemo(
       () => (tableSchema.columns || []).filter((c) => c.is_pk).length,
@@ -299,19 +299,18 @@ export const TableNode = memo(
                 toggleFocusedTable(tableName);
               }}
             />
-            <button
-              type="button"
+            <IconButton
+              size="sm"
+              icon="pencil"
+              tooltip={false}
+              label={t("tdDesignerTitle")}
+              title={t("tdDesignerTitle")}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 setSelectedTableId(tableName);
               }}
-              title={t("tdDesignerTitle")}
-              aria-label={t("tdDesignerTitle")}
-              className="p-1 rounded text-muted hover:text-fg hover:bg-hover cursor-pointer"
-            >
-              <Pencil size={14} style={{ color: "var(--icon-amber)" }} />
-            </button>
+            />
           </div>
         </div>
 
@@ -365,8 +364,8 @@ export const TableNode = memo(
                   }`}
                 >
                   {/* Left Connector Dot (for dragging new FK relations) */}
-                  <button
-                    type="button"
+                  <span
+                    role="presentation"
                     data-er-table={tableName}
                     data-er-col={col.name}
                     onPointerDown={(e) =>
@@ -460,8 +459,8 @@ export const TableNode = memo(
                   </div>
 
                   {/* Right Connector Dot (for dragging new FK relations) */}
-                  <button
-                    type="button"
+                  <span
+                    role="presentation"
                     data-er-table={tableName}
                     data-er-col={col.name}
                     onPointerDown={(e) =>
@@ -481,29 +480,19 @@ export const TableNode = memo(
 
             {/* Expand / Collapse Footer for large tables */}
             {canToggleExpand && (
-              <button
-                type="button"
+              <Button
+                size="sm"
+                variant="borderless"
+                icon={isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggleTableExpanded(tableName);
                 }}
-                className="w-full px-3 min-h-[28px] border-t border-border/50 bg-hover/40 hover:bg-hover text-desc font-medium text-muted hover:text-fg flex items-center justify-center gap-1 rounded-b-lg cursor-pointer"
+                className="w-full rounded-t-none rounded-b-lg border-t border-border/50"
               >
-                {isExpanded ? (
-                  <>
-                    <ChevronUp size={14} />
-                    <span>{t("erCollapseCols")}</span>
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown size={14} />
-                    <span>
-                      +{analysis.hiddenCount} {t("erMoreCols")}
-                    </span>
-                  </>
-                )}
-              </button>
+                {isExpanded ? t("erCollapseCols") : `+${analysis.hiddenCount} ${t("erMoreCols")}`}
+              </Button>
             )}
 
             {/* Keys-only mode subtle indicator if columns are hidden */}

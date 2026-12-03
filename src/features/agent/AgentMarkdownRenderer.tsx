@@ -21,7 +21,7 @@ export interface AgentMarkdownRendererProps {
 }
 
 const CHIP_CLASS =
-  "inline-flex items-center gap-1 mx-0.5 align-baseline max-w-full";
+  "ed-agent-table-pill inline-flex items-center gap-1 mx-0.5 align-baseline max-w-full";
 
 export function AgentMarkdownRenderer({
   content,
@@ -65,6 +65,7 @@ export function AgentMarkdownRenderer({
             <Button
               key={idx}
               size="sm"
+              variant="borderless"
               icon="table"
               data-testid="agent-table-chip"
               title={`${t("agentOpenTableTooltip")}: ${matchedTable}`}

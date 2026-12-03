@@ -4,6 +4,7 @@ import { useTranslation } from "../../hooks/useTranslation";
 import type { ColumnInfo, ForeignKeyInfo, Row } from "../../shared/types";
 import { cellByName, type ColumnIndex } from "../../shared/resultSet";
 import { COLUMN_COLORS } from "./columnOrderStore";
+import { CHECKBOX_COL_WIDTH } from "./gridLayout";
 import { DataGridCell } from "./DataGridCell";
 
 const EMPTY_FK_OPTIONS: { value: string; label: string }[] = [];
@@ -53,11 +54,18 @@ interface DataGridRowProps {
   handlers: GridRowHandlers;
 }
 
-function rowStateBg(isDeleted: boolean, isRowSelected: boolean, isNewRow: boolean, deleted: string, selected: string, added: string): string {
-  if (isDeleted) return deleted;
-  if (isRowSelected) return selected;
-  if (isNewRow) return added;
-  return "bg-surface";
+function rowStateBg(isDeleted: boolean, isRowSelected: boolean, isNewRow: boolean, isAltRow: boolean): string {
+  if (isDeleted) return "bg-[color-mix(in_srgb,var(--surface)_88%,var(--destructive))]";
+  if (isRowSelected) return "bg-[color-mix(in_srgb,var(--surface)_84%,var(--accent))]";
+  if (isNewRow) return "bg-[color-mix(in_srgb,var(--surface)_88%,var(--success))]";
+  return isAltRow ? "bg-[var(--row-alt)]" : "bg-[var(--surface)]";
+}
+
+function rowBaseColor(isDeleted: boolean, isRowSelected: boolean, isNewRow: boolean, isAltRow: boolean): string {
+  if (isDeleted) return "color-mix(in srgb, var(--surface) 88%, var(--destructive))";
+  if (isRowSelected) return "color-mix(in srgb, var(--surface) 84%, var(--accent))";
+  if (isNewRow) return "color-mix(in srgb, var(--surface) 88%, var(--success))";
+  return isAltRow ? "var(--row-alt)" : "var(--surface)";
 }
 
 export const DataGridRow = memo(function DataGridRow({
@@ -74,40 +82,57 @@ export const DataGridRow = memo(function DataGridRow({
   const { pinnedCols, windowCols, columnsByName, columnIndex, primaryKey, stickyLeftOffsets, lastPinnedCol, columnColors, fkMap, fkOptions } = layout;
   const hasTablePrimaryKey =
     Boolean(primaryKey) || Array.from(columnsByName.values()).some((col) => col.is_pk);
+  const isAltRow = i % 2 === 1;
 
-  let rowClass = "border-b border-border/60 hover:bg-hover";
+  let rowClass = "hover:bg-[var(--hover)]";
   if (isDeleted) {
-    rowClass += " bg-danger/10 text-danger/60 line-through opacity-70";
+    rowClass += " bg-[color-mix(in_srgb,var(--surface)_90%,var(--destructive))] text-danger/60 line-through opacity-75";
   } else if (isRowSelected) {
-    rowClass += " bg-accent/10";
+    rowClass += " bg-[color-mix(in_srgb,var(--surface)_88%,var(--accent))]";
   } else if (isNewRow) {
-    rowClass += " bg-ok/10";
-  } else if (i % 2 === 1) {
-    rowClass += " bg-surface/40";
+    rowClass += " bg-[color-mix(in_srgb,var(--surface)_90%,var(--success))]";
+  } else if (isAltRow) {
+    rowClass += " bg-[var(--row-alt)]";
   }
 
   const renderCell = (c: string) => {
     const isSticky = stickyLeftOffsets.has(c);
     const assignedColor = columnColors[c];
     const colorDef = assignedColor ? COLUMN_COLORS.find((def) => def.id === assignedColor) : null;
-    const stickyBg = isSticky ? rowStateBg(isDeleted, isRowSelected, isNewRow, "bg-danger/10", "bg-accent/15", "bg-ok/10") : "";
+    const isSelectedCol = selectedColumn === c;
+    const baseBg = rowBaseColor(isDeleted, isRowSelected, isNewRow, isAltRow);
+    const stickyStyle = isSticky
+      ? {
+          position: "sticky" as const,
+          left: stickyLeftOffsets.get(c) ?? 0,
+          zIndex: 20,
+          backgroundColor: isSelectedCol
+            ? `color-mix(in srgb, ${baseBg} 95%, var(--accent))`
+            : colorDef
+              ? `color-mix(in srgb, ${baseBg} 96%, ${colorDef.tintVar})`
+              : baseBg,
+        }
+      : undefined;
+    const cellBgCls = isSticky
+      ? ""
+      : `${colorDef ? colorDef.cellBgClass : ""} ${isSelectedCol ? "bg-accent/5" : ""}`;
     const isForeignKey = fkMap.has(c);
 
     return (
       <td
         key={c}
         // Widths come from the table's <colgroup>; per-cell widths would make a resize restyle every cell.
-        style={isSticky ? { position: "sticky", left: stickyLeftOffsets.get(c) ?? 0, zIndex: 20 } : undefined}
+        style={stickyStyle}
         onClick={() => handlers.onCellClick(i, c)}
         onContextMenu={(e) => handlers.onCellContextMenu(e, i, c, row)}
-        className={`px-3 py-0.5 text-table font-mono text-fg/90 select-text ${stickyBg} ${
+        className={`px-3 py-0.5 text-table font-mono text-fg/90 select-text border-b border-border/50 ${
           lastPinnedCol === c
             ? "border-r-2 border-r-accent/70 shadow-[3px_0_6px_-2px_var(--separator)]"
             : isSticky
             ? "border-r border-border/40"
-            : "border-r border-border/10"
-        } ${colorDef ? `${colorDef.cellBgClass} ${colorDef.cellBorderClass}` : ""} ${
-          selectedColumn === c ? "outline outline-1 -outline-offset-1 outline-accent bg-accent/5" : ""
+            : "border-r border-border/15"
+        } ${colorDef ? colorDef.cellBorderClass : ""} ${cellBgCls} ${
+          isSelectedCol ? "outline outline-1 -outline-offset-1 outline-accent" : ""
         }`}
       >
         <div className="w-full overflow-hidden">
@@ -130,17 +155,19 @@ export const DataGridRow = memo(function DataGridRow({
   return (
     <tr className={rowClass}>
       <td
-        style={{ position: "sticky", left: 0, zIndex: 25 }}
-        className={`px-3 py-0.5 w-8 shrink-0 text-center leading-none select-none border-r border-border/20 ${rowStateBg(
-          isDeleted, isRowSelected, isNewRow, "bg-danger/20", "bg-accent/20", "bg-ok/20"
+        style={{ position: "sticky", left: 0, zIndex: 25, width: CHECKBOX_COL_WIDTH, minWidth: CHECKBOX_COL_WIDTH }}
+        className={`p-0 shrink-0 leading-none select-none border-r border-b border-border/40 ${rowStateBg(
+          isDeleted, isRowSelected, isNewRow, isAltRow
         )}`}
       >
-        <Checkbox
-          checked={isRowSelected}
-          onClick={(e) => handlers.onCheckboxClick(e, i)}
-          onChange={() => {}}
-          aria-label={t("gridSelectRow")}
-        />
+        <div className="flex items-center justify-center w-full h-full py-0.5">
+          <Checkbox
+            checked={isRowSelected}
+            onClick={(e) => handlers.onCheckboxClick(e, i)}
+            onChange={() => {}}
+            aria-label={t("gridSelectRow")}
+          />
+        </div>
       </td>
       {pinnedCols.map(renderCell)}
       <SpacerCell />

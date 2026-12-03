@@ -41,6 +41,7 @@ export function EditorSettingsTab({
           <FormField label={t("tabSizeLabel")} hint={t("stTabSizeHint")}>
             <Input
               type="number"
+              className="w-28"
               min={2}
               max={8}
               value={draft.editor.tab_size}
@@ -73,6 +74,7 @@ export function EditorSettingsTab({
           <FormField label={t("defaultLimitLabel")} hint={t("stDefaultLimitHint")}>
             <Input
               type="number"
+              className="w-36"
               min={1}
               value={draft.query.default_limit}
               onChange={(e) => setQuery("default_limit", Number(e.target.value))}
@@ -81,6 +83,7 @@ export function EditorSettingsTab({
           <FormField label={t("maxRowsInMemoryLabel")} hint={t("stMaxRowsHint")}>
             <Input
               type="number"
+              className="w-36"
               min={100}
               value={draft.query.max_rows_in_memory}
               onChange={(e) =>

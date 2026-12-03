@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useErStore, type TableSchema } from "./erStore";
+import { DEFAULT_ER_TABLE_COLOR, ER_TABLE_COLOR_PRESETS } from "./erStoreHelpers";
 import {
   Alert,
   Button,
@@ -37,14 +38,7 @@ const COMMON_TYPES = [
   "mixed",    // MongoDB
 ];
 
-const PRESETS = [
-  { key: "tdColorBlue" as const, value: "#3b82f6" },
-  { key: "tdColorEmerald" as const, value: "#10b981" },
-  { key: "tdColorPurple" as const, value: "#8b5cf6" },
-  { key: "tdColorOrange" as const, value: "#f97316" },
-  { key: "tdColorRed" as const, value: "#ef4444" },
-  { key: "tdColorSlate" as const, value: "#64748b" },
-];
+const PRESETS = ER_TABLE_COLOR_PRESETS;
 
 type EditableColumn = ColumnInfo & { _origName?: string };
 
@@ -63,7 +57,7 @@ export function TableDesignerDrawer() {
   );
   const [tableName, setTableName] = useState("");
   const [columns, setColumns] = useState<EditableColumn[]>([]);
-  const [color, setColor] = useState("#3b82f6");
+  const [color, setColor] = useState(DEFAULT_ER_TABLE_COLOR);
   const [showDeleteConfirmModal, setShowDeleteConfirmModal] = useState(false);
 
   // Load selected table schema when selectedTableId changes
@@ -72,10 +66,7 @@ export function TableDesignerDrawer() {
       const table = currentSchema.tables[selectedTableId];
       setTableName(table.name);
       setColumns(table.columns.map((c) => ({ ...c, _origName: c.name })));
-
-      if (selectedNodeColor) {
-        setColor(selectedNodeColor);
-      }
+      setColor(selectedNodeColor || DEFAULT_ER_TABLE_COLOR);
     }
   }, [selectedTableId, currentSchema, selectedNodeColor]);
 

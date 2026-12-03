@@ -9,7 +9,7 @@ import { SettingsShell, sanitize } from "./SettingsShell";
 import { useExplorerGroups } from "../explorer/useExplorerGroups";
 import { useUpdaterStore } from "../updater/updaterStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/settingsStore";
-import { ToastProvider } from "../../shared/ui/Toast";
+import { ToastProvider } from "../../shared/ds";
 import type { ConnectionConfig } from "../../shared/types";
 
 vi.mock("@tauri-apps/api/core", () => ({

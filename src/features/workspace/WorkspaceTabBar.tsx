@@ -1,15 +1,14 @@
-import { useState, useCallback, useMemo, type MouseEvent } from "react";
-import { Pin, PinOff, Copy, X, XSquare } from "lucide-react";
-import { ConfirmDialog, TabBar, type WorkspaceTab, type Env } from "../../shared/ds";
+import { useState, useCallback, useEffect, useMemo, useSyncExternalStore, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
+import { ConfirmDialog, Menu, TabBar, type MenuEntry, type WorkspaceTab, type Env } from "../../shared/ds";
 import { useWorkspaceStore, type OpenObject } from "../../stores/workspaceStore";
 import { useConnectionStore } from "../connection/connectionStore";
 import { useTranslation } from "../../hooks/useTranslation";
-import { useToast } from "../../shared/ui/Toast";
-import { TabContextMenu, type TabMenuItem } from "../../shared/ui/tabs/TabContextMenu";
+import { useToast } from "../../shared/ds";
 import { useTabDrag } from "../../shared/ui/tabs/useTabDrag";
 import { idsToClose, type CloseMode } from "../../shared/ui/tabs/tabOps";
 import { getTabContextBadge, type TabConnectionInfo } from "./workspaceObjects";
-import { hasUnsavedWork } from "./unsavedWork";
+import { getUnsavedWorkVersion, hasUnsavedWork, subscribeUnsavedWork } from "./unsavedWork";
 
 const MIDDLE_BUTTON = 1;
 
@@ -35,6 +34,7 @@ export function WorkspaceTabBar() {
   const savedConnections = useConnectionStore((s) => s.savedConnections);
   const activeConnections = useConnectionStore((s) => s.activeConnections);
   const setActiveConnectionId = useConnectionStore((s) => s.setActiveConnectionId);
+  const unsavedVersion = useSyncExternalStore(subscribeUnsavedWork, getUnsavedWorkVersion);
   const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const [pendingClose, setPendingClose] = useState<string[] | null>(null);
   const { dragProps } = useTabDrag(moveObject);
@@ -90,37 +90,64 @@ export function WorkspaceTabBar() {
           kind: toKind(o),
           title: o.label,
           subtitle: getTabContextBadge(o, openObjects, tabConnections, activeConnections.length) ?? undefined,
+          dirty: unsavedVersion >= 0 && hasUnsavedWork([o.id]),
           env: toEnv(conn?.environment),
           pinned: o.pinned,
         };
       }),
-    [openObjects, tabConnections, activeConnections.length]
+    [openObjects, tabConnections, activeConnections.length, unsavedVersion]
   );
 
-  const menuItems = (o: OpenObject): TabMenuItem[] => {
+  const menuItems = (o: OpenObject): MenuEntry[] => {
     const index = openObjects.findIndex((x) => x.id === o.id);
     return [
-      { key: "pin", label: o.pinned ? t("tabUnpin") : t("tabPin"), icon: o.pinned ? PinOff : Pin, onSelect: () => togglePinObject(o.id) },
+      { label: o.pinned ? t("tabUnpin") : t("tabPin"), icon: "pin", onSelect: () => togglePinObject(o.id) },
       {
-        key: "copy", label: t("tabCopyName"), icon: Copy,
+        label: t("tabCopyName"),
+        icon: "copy",
         onSelect: () => navigator.clipboard.writeText(o.label).then(() => toast(t("copiedNameSuccess"), "success")),
       },
-      { key: "close", label: t("tabClose"), icon: X, separated: true, onSelect: () => close(o.id, "self") },
-      { key: "others", label: t("tabCloseOthers"), disabled: idsToClose(openObjects, o.id, "others").length === 0, onSelect: () => close(o.id, "others") },
-      { key: "right", label: t("tabCloseRight"), disabled: index === openObjects.length - 1, onSelect: () => close(o.id, "right") },
-      { key: "all", label: t("tabCloseAll"), icon: XSquare, onSelect: () => close(o.id, "all") },
+      { separator: true },
+      { label: t("tabClose"), icon: "x", onSelect: () => close(o.id, "self") },
+      { label: t("tabCloseOthers"), disabled: idsToClose(openObjects, o.id, "others").length === 0, onSelect: () => close(o.id, "others") },
+      { label: t("tabCloseRight"), disabled: index === openObjects.length - 1, onSelect: () => close(o.id, "right") },
+      { label: t("tabCloseAll"), icon: "x-circle", danger: true, onSelect: () => close(o.id, "all") },
     ];
   };
+
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e: globalThis.MouseEvent) => {
+      const target = e.target as Element | null;
+      if (!target?.closest?.(".ed-menu")) closeMenu();
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") closeMenu();
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", closeMenu);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", closeMenu);
+    };
+  }, [menu, closeMenu]);
 
   const tabProps = (id: string) => ({
     ...dragProps(id),
     onContextMenu: (e: MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      setMenu({ x: e.clientX, y: e.clientY, id });
+      const left = Math.max(8, Math.min(e.clientX, window.innerWidth - 228));
+      const top = Math.max(8, Math.min(e.clientY, window.innerHeight - 240));
+      setMenu({ x: left, y: top, id });
     },
     onAuxClick: (e: MouseEvent) => {
-      if (e.button === MIDDLE_BUTTON) close(id, "self");
+      if (e.button === MIDDLE_BUTTON) {
+        const target = openObjects.find((x) => x.id === id);
+        if (!target?.pinned) close(id, "self");
+      }
     },
   });
 
@@ -138,7 +165,16 @@ export function WorkspaceTabBar() {
         onCloseAll={() => close(anchorId, "all")}
         tabProps={tabProps}
       />
-      {menu && menuObject && <TabContextMenu x={menu.x} y={menu.y} items={menuItems(menuObject)} onClose={closeMenu} />}
+      {menu && menuObject
+        ? createPortal(
+            <Menu
+              items={menuItems(menuObject)}
+              onClose={closeMenu}
+              style={{ position: "fixed", left: menu.x, top: menu.y, maxHeight: "calc(100vh - 16px)", overflowY: "auto" }}
+            />,
+            document.body,
+          )
+        : null}
       {pendingClose && <ConfirmDialog open title={t("workspaceUnsavedTitle")} subtitle={t("workspaceUnsavedDesc")}
         confirmLabel={t("tabDiscardBtn")} cancelLabel={t("cancelButton")}
         onCancel={() => setPendingClose(null)} onConfirm={() => { closeObjects(pendingClose); setPendingClose(null); }} />}

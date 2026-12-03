@@ -5,7 +5,7 @@ import { cellAt } from "../../shared/resultSet";
 import { explainQuery, listTables } from "../explorer/schemaApi";
 import { buildSchemaContext, buildTableListContext } from "../../lib/schemaContext";
 import { currentEgressPolicy, findBlockedReference } from "../../lib/egressPolicy";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { useTranslation } from "../../hooks/useTranslation";
 import type { TableInfo } from "../../shared/types";
 import { explainSql, fixSqlError, generateSql } from "./aiApi";

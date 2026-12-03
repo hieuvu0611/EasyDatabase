@@ -48,5 +48,6 @@ export * from "./Toast";
 export * from "./Toolbar";
 export * from "./Tooltip";
 export * from "./TypeChip";
+export * from "./useFocusTrap";
 export * from "./WindowFrame";
 export type * from "./types";

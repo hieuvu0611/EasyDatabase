@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Auto-wires newly created git worktrees to share Cargo target-dir and node_modules
+# from the primary checkout, preventing multi-GB disk duplication per worktree.
+set -uo pipefail
+
+# Only act on branch/worktree checkouts (flag $3 == 1), never file checkouts.
+if [ "${3:-1}" != "1" ]; then
+  exit 0
+fi
+
+# Linked worktrees have a `.git` file; the primary checkout has a `.git` directory.
+if [ ! -f ".git" ]; then
+  exit 0
+fi
+
+COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+if [ -z "$COMMON_DIR" ]; then
+  exit 0
+fi
+MAIN_WT="$(cd "$COMMON_DIR/.." && pwd)"
+CUR_WT="$(pwd)"
+
+if [ "$CUR_WT" = "$MAIN_WT" ]; then
+  exit 0
+fi
+
+# 1. Shared Cargo target-dir
+# Worktrees inside `$MAIN_WT/.worktrees/*` automatically inherit `$MAIN_WT/.cargo/config.toml`.
+# Worktrees created outside `$MAIN_WT` get a local gitignored `.cargo/config.toml`.
+case "$CUR_WT" in
+  "$MAIN_WT"/*)
+    # Inherits $MAIN_WT/.cargo/config.toml if it exists; create main one if missing.
+    if [ ! -f "$MAIN_WT/.cargo/config.toml" ]; then
+      mkdir -p "$MAIN_WT/.cargo"
+      cat > "$MAIN_WT/.cargo/config.toml" <<EOF
+# Local-only Cargo config (gitignored).
+[build]
+target-dir = "$MAIN_WT/src-tauri/target"
+EOF
+    fi
+    ;;
+  *)
+    if [ ! -f "$CUR_WT/.cargo/config.toml" ]; then
+      mkdir -p "$CUR_WT/.cargo"
+      cat > "$CUR_WT/.cargo/config.toml" <<EOF
+# Local-only Cargo config (gitignored).
+[build]
+target-dir = "$MAIN_WT/src-tauri/target"
+EOF
+      echo "[wt] Linked shared Cargo target-dir -> $MAIN_WT/src-tauri/target"
+    fi
+    ;;
+esac
+
+# 2. Zero-copy node_modules symlink when bun.lock matches primary checkout
+if [ -d "$MAIN_WT/node_modules" ] && [ -f "$CUR_WT/bun.lock" ] && [ -f "$MAIN_WT/bun.lock" ]; then
+  if cmp -s "$CUR_WT/bun.lock" "$MAIN_WT/bun.lock"; then
+    if [ ! -e "$CUR_WT/node_modules" ] && [ ! -L "$CUR_WT/node_modules" ]; then
+      ln -s "$MAIN_WT/node_modules" "$CUR_WT/node_modules"
+      echo "[wt] Symlinked node_modules -> $MAIN_WT/node_modules (0 bytes)"
+    fi
+  else
+    if [ -L "$CUR_WT/node_modules" ]; then
+      echo "[wt] Notice: bun.lock differs from main checkout while node_modules is symlinked."
+      echo "[wt] Run 'bun run wt install-deps' for isolated same-volume dependencies."
+    elif [ ! -e "$CUR_WT/node_modules" ]; then
+      echo "[wt] Notice: bun.lock differs from main checkout; skipped symlink."
+      echo "[wt] Run 'bun run wt install-deps' to install using same-volume Bun cache."
+    fi
+  fi
+fi
+
+exit 0

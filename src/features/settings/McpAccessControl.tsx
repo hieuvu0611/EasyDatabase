@@ -103,21 +103,23 @@ export function McpAccessControl({ draft, setDraft, set }: McpAccessControlProps
   return (
     <div className="flex flex-col gap-3">
       <FormField label={t("mcpAccessModeLabel")}>
-        <SegmentedControl
-          label={t("mcpAccessModeLabel")}
-          value={isWhitelist ? "whitelist" : "all"}
-          onChange={(v) => set("mcp_filter_mode", v as "all" | "whitelist")}
-          options={[
-            { value: "all", label: t("mcpAllowAllOption") },
-            { value: "whitelist", label: t("mcpWhitelistOption") },
-          ]}
-        />
+        <div className="w-fit max-w-full">
+          <SegmentedControl
+            label={t("mcpAccessModeLabel")}
+            value={isWhitelist ? "whitelist" : "all"}
+            onChange={(v) => set("mcp_filter_mode", v as "all" | "whitelist")}
+            options={[
+              { value: "all", label: t("mcpAllowAllOption") },
+              { value: "whitelist", label: t("mcpWhitelistOption") },
+            ]}
+          />
+        </div>
       </FormField>
 
       {isWhitelist && (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center gap-2">
-            <div className="flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-[160px] flex-1">
               <SearchField
                 value={search}
                 onValueChange={setSearch}

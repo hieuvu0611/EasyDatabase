@@ -8,7 +8,7 @@ import { useSettings } from "../../hooks/useSettings";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { consoleObject, tableObject } from "../workspace/workspaceObjects";
 import { useTranslation } from "../../hooks/useTranslation";
-import { useToast } from "../../shared/ui/Toast";
+import { useToast } from "../../shared/ds";
 import { Alert, Button, ConfirmDialog, EmptyState, ListRow, Spinner, type MenuEntry } from "../../shared/ds";
 import { useAgentStore } from "./agentStore";
 import { MAX_TOOL_STEPS } from "./agentRun";
@@ -189,6 +189,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
         onClose={isPopoutWindow ? undefined : () => setAgentPanelOpen(false)}
       />
 
+      <div className="ed-drawer-host flex-1 min-h-0 flex flex-col">
       <div className="ed-agent-stream" role="log" aria-label={t("agentMessagesLabel")}>
         {(!activeThread || activeThread.messages.length === 0) && (
           <div className="flex flex-col gap-2 py-4">
@@ -316,6 +317,7 @@ export function AgentChatPanel({ onOpenSettings, isPopoutWindow = false }: Agent
           onOpenSettings={() => onOpenSettings("ai")} onClose={() => setDrawer(null)}
         />
       )}
+      </div>
 
       <ConfirmDialog
         open={confirmClear}

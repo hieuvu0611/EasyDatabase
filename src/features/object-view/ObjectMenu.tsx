@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MenuButton, type MenuEntry } from "../../shared/ds";
 import { useWorkspaceStore, type OpenObject } from "../../stores/workspaceStore";
 import { useTranslation } from "../../hooks/useTranslation";
@@ -19,9 +19,14 @@ interface Props {
 export function ObjectMenu({ object, extraItems }: Props) {
   const { t } = useTranslation();
   const bumpDataVersion = useWorkspaceStore((s) => s.bumpDataVersion);
+  const activeObjectId = useWorkspaceStore((s) => s.activeObjectId);
   const [modal, setModal] = useState<OpenModal>(null);
   const close = () => setModal(null);
   const reload = () => bumpDataVersion(object.id);
+
+  useEffect(() => {
+    if (activeObjectId !== object.id) setModal(null);
+  }, [activeObjectId, object.id]);
 
   const items: MenuEntry[] = [
     { label: t("exportTableAction"), icon: "download", onSelect: () => setModal("export") },
@@ -34,7 +39,7 @@ export function ObjectMenu({ object, extraItems }: Props) {
 
   return (
     <>
-      <MenuButton items={items} label={t("dataActionsLabel")} />
+      <MenuButton items={items} icon="more-h" label={t("dataActionsLabel")} />
       {modal === "export" && (
         <ExportModal
           connId={object.connId}

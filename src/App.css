@@ -2,9 +2,10 @@
  * floor: 0 FAIL · reflex: 0 open (24b, 39b waived in ds.css) · fixed: 10a, 19, 24a, 26a, 33, 34, 39a, 40, 47a, 48, 63, 64, 67, 74, 75, F16
  * finish-review: subagent · fix · 5 findings · 4 resolved, 1 printed (375px layout is structural; main window now has minWidth 760)
  * built: the project · redesign: polish · v2.0.0 */
+@layer theme, base, components, utilities;
 @import "tailwindcss";
-@import "./shared/ds/tokens.css";
-@import "./shared/ds/ds.css";
+@import "./shared/ds/tokens.css" layer(components);
+@import "./shared/ds/ds.css" layer(components);
 @import "@fontsource-variable/jetbrains-mono";
 @import "@fontsource-variable/fira-code";
 @import "@fontsource-variable/source-code-pro";
@@ -13,6 +14,7 @@
 
 /* Default monospace = bundled JetBrains Mono; Settings overrides --font-mono on <html>. */
 @theme {
+  --spacing: 4px;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -75,6 +77,13 @@
   --color-ok:            var(--ok);
   --color-warn:          var(--warn);
   --color-danger:        var(--danger);
+  --color-separator:     var(--separator);
+  --color-surface-secondary: var(--surface-secondary);
+  --color-selection:     var(--selection);
+  --color-text-primary:  var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-tertiary: var(--text-tertiary);
+  --color-row-alt:       var(--row-alt);
 
   --radius-sm: var(--radius-sm);
   --radius-md: var(--radius-md);
@@ -185,11 +194,11 @@ th { user-select: none; }
   font-size: inherit !important;
 }
 
-/* ── Tables: all headers and cell data use the monospace font setting.
-   Unlayered, so it beats Tailwind font-* utilities inside tables. ── */
-table,
-table * {
-  font-family: var(--font-mono);
+/* ── Grid data cells use the monospace font setting without overriding UI controls/headers. ── */
+@layer base {
+  .ed-grid-table td {
+    font-family: var(--font-mono);
+  }
 }
 
 /* ── Dynamic Description & Table Font Size ────────────────────────── */

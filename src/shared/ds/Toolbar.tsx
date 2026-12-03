@@ -5,12 +5,13 @@ import { Divider } from "./Divider";
 export interface ToolbarProps {
   label?: string;
   children: ReactNode;
+  className?: string;
   style?: CSSProperties;
 }
 
-function ToolbarRoot({ label, children, style }: ToolbarProps) {
+function ToolbarRoot({ label, children, className, style }: ToolbarProps) {
   return (
-    <div role="toolbar" aria-label={label} className="ed-toolbar" style={style}>
+    <div role="toolbar" aria-label={label} className={cx("ed-toolbar", className)} style={style}>
       {children}
     </div>
   );
@@ -24,8 +25,8 @@ function ToolbarGroup({ grouped, label, children }: { grouped?: boolean; label?:
   );
 }
 
-function ToolbarGrow({ children }: { children?: ReactNode }) {
-  return <div className="ed-toolbar-grow">{children}</div>;
+function ToolbarGrow({ children, className, style }: { children?: ReactNode; className?: string; style?: CSSProperties }) {
+  return <div className={cx("ed-toolbar-grow", className)} style={style}>{children}</div>;
 }
 
 function ToolbarSpacer() {
